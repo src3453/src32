@@ -122,6 +122,12 @@
 #define FND_CON_DISPLAY_40 0u   /* 40x30, 8x8 */
 #define FND_CON_DISPLAY_80 1u   /* 80x30, 8x8 (default) */
 #define FND_CON_DISPLAY_8X16 3u /* 80x30, 8x16 */
+/* Keyboard layout of the PeC keyboard (UART input is unaffected). */
+#define FND_CON_SET_LAYOUT 0x100Bu
+#define FND_CON_GET_LAYOUT 0x100Cu
+#define FND_KBD_EN_US 0u /* default */
+#define FND_KBD_JA_JP 1u /* JIS */
+#define FND_KBD_LAYOUTS 2u
 
 /* §11.6 */
 #define FND_EXEC_IMAGE_MAX 0x300000u

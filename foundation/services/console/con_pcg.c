@@ -450,9 +450,26 @@ static uint32_t mods(void) {
     return m;
 }
 
-/* US layout: usages 30..56 without and with Shift (0 = no character). */
-static const char plain[] = "1234567890\0\0\0\0 -=[]\\\0;'`,./";
-static const char shifted[] = "!@#$%^&*()\0\0\0\0 _+{}|\0:\"~<>?";
+/* Layouts: usages 30..56 without and with Shift (0 = no character).
+ * ja_JP is the JIS keyboard. Its "]" key is usage 50 on USB but usage 49 from
+ * the GUI's scancode mapping, so both give "]". The Ro (135) and Yen (137)
+ * keys exist only there; Yen gives ASCII 0x5C like the JIS fonts show it. */
+static const char plain_us[] = "1234567890\0\0\0\0 -=[]\\\0;'`,./";
+static const char shifted_us[] = "!@#$%^&*()\0\0\0\0 _+{}|\0:\"~<>?";
+static const char plain_jp[] = "1234567890\0\0\0\0 -^@[]];:\0,./";
+static const char shifted_jp[] = "!\"#$%&'()\0\0\0\0\0 =~`{}}+*\0<>?";
+static uint32_t layout_id;
+
+uint32_t con_pcg_layout(void) {
+    return layout_id;
+}
+
+int32_t con_pcg_set_layout(uint32_t id) {
+    if (id >= FND_KBD_LAYOUTS)
+        return FND_E_BAD_ARG;
+    layout_id = id;
+    return FND_OK;
+}
 
 static uint32_t key_code(uint32_t usage) {
     switch (usage) {
@@ -491,8 +508,15 @@ static uint32_t key_char(uint32_t usage, uint32_t m) {
         /* §8.3: Ctrl with a letter reports the letter itself (Ctrl+C = 'c'). */
         return !(m & FND_MOD_CTRL) && (shift ^ caps_lock) ? ch - 32u : ch;
     }
+    int jp = layout_id == FND_KBD_JA_JP;
     if (usage >= 30u && usage <= 56u)
-        return (uint8_t)(shift ? shifted : plain)[usage - 30u];
+        return (uint8_t)(shift ? (jp ? shifted_jp : shifted_us) : (jp ? plain_jp : plain_us))[usage - 30u];
+    if (jp) {
+        if (usage == 135u) /* Ro */
+            return shift ? '_' : '\\';
+        if (usage == 137u) /* Yen */
+            return shift ? '|' : '\\';
+    }
     return 0;
 }
 

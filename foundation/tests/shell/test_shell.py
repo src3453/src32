@@ -249,6 +249,19 @@ class ShellTests(unittest.TestCase):
             '/>',
         ])
 
+    def test_keymap(self):
+        # The testbench types US keys; ja_JP reinterprets the same usages as
+        # JIS keys ([ -> @, = -> ^, Shift+- -> =). Keys are decoded when typed,
+        # so each batch waits for the previous command. Typing "_" (Shift+-)
+        # cannot restore en_US here: on JIS it is Shift+Ro, which the
+        # testbench cannot type.
+        rows = self.screen('keymap\\n', 'echo [=-\\n', 'keymap fr_FR\\n', 'keymap ja_JP\\n', 'keymap\\n',
+                           'echo [=-\\n', step=40)
+        self.assertEqual(rows[2:], [
+            '/> keymap', 'en_US', '/> echo [=-', '[=-',
+            '/> keymap fr_FR', 'usage: keymap [en_US|ja_JP]',
+            '/> keymap ja_JP', '/> keymap', 'ja_JP', '/> echo @^-', '@^-', '/>'])
+
     def test_ls(self):
         # §10.3, §10.4: names sorted ignoring case, -l with the totals, a
         # file path lists just that file, errors use the §11.1 format.

@@ -296,6 +296,8 @@ SGR は `0`（属性初期化）、`1`／`22`（前景の高輝度化／解除�
 | `0x1008` | `CON_KEY_STATE` | — | `fnd_keyboard`（96 bytes）。READ 権限が必要 |
 | `0x1009` | `CON_SET_DISPLAY` | `a0` = 表示モード（§8.1.2） | — |
 | `0x100A` | `CON_GET_DISPLAY` | — | `a0` = 現在の表示モード（0／1／3） |
+| `0x100B` | `CON_SET_LAYOUT` | `a0` = キーボードレイアウト（0 = `en_US`、1 = `ja_JP`） | —。範囲外は `FND_E_BAD_ARG` |
+| `0x100C` | `CON_GET_LAYOUT` | — | `a0` = 現在のレイアウト |
 
 キーコード：
 
@@ -312,6 +314,12 @@ SGR は `0`（属性初期化）、`1`／`22`（前景の高輝度化／解除�
 
 - 範囲外の座標と色は `FND_E_BAD_ARG` です。
 - 入力の順序は、`ST_READ` と `CON_READ_KEY` で共通の 1 本の待ち行列です。両方を同時に待つクライアントがいる場合、先に届いた要求から順に満たします。
+
+キーボードレイアウトは PeC キーボードの HID usage を文字へ変換する表で、起動時は `en_US`（US 配列）です。`ja_JP` は JIS 配列で、`CON_SET_LAYOUT` 以降に押されたキーから適用されます（押下時に変換するため、すでに待ち行列にあるキーは変わりません）。設定は console サービスが保持し、全クライアントで共有します。永続化はしません。UART 入力と、物理キーの状態を返す `CON_KEY_STATE`（HID usage）には影響しません。
+
+- `ja_JP` が US と変わるキー：Shift+2 は `"`、Shift+6 は `&`、Shift+7 は `'`、Shift+8 は `(`、Shift+9 は `)`、Shift+0 は文字なし、`-` の右隣（usage 46）は `^`／Shift で `~`、usage 47 は `@`／`` ` ``、usage 48 は `[`／`{`、`]`（usage 50。GUI は scancode の都合で usage 49 として渡すため、両方）は `]`／`}`、usage 51 は `;`／`+`、usage 52 は `:`／`*`、Shift+usage 46 は `~`、Shift+`-`（usage 45）は `=`、usage 53（半角／全角）は文字なし。
+- JIS 専用キー：ろ（usage 135）は `\`／Shift で `_`、￥（usage 137）は `\`／Shift で `|`（どちらも ASCII 0x5C。字形が ￥ になるフォントでも ASCII として扱います）。
+- 英字・数字・Enter などのキーコード、Shift／CapsLock／Ctrl の扱いは両レイアウトで共通です。
 
 `<foundation/keyboard.h>` の `fnd_con_key_state` は物理 HID page 7 の usage 0〜255 を返します。
 構造体は `uint32_t down[8], pressed[8], released[8]` の順で、usage `u` は word `u/32` の bit `u%32` です。
