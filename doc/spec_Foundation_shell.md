@@ -324,6 +324,7 @@ WAX v3 の WAL を必要とするプログラムでは、`fnd_proc_exec` と同�
 | `ssh` | `ssh [-b ADDR[:SOCK]] [-t TERM] [-p PORT] [USER@]HOST` | `telnet` と同じクライアントで `ssh://[USER@]HOST:PORT`（既定 22）をブリッジに開かせる。ブリッジが SSH クライアントになり、ホスト鍵の確認・ログイン名・パスワードを画面で尋ねる（spec_NET_bridge §5） |
 | `echo` | `echo [word...]` | 語を空白 1 つでつなぎ、改行を付けて書く。引数がなければ改行だけ |
 | `chip8` | `chip8 [-c N\|--cycles N] ROM.ch8` | オリジナル CHIP-8 を /dev/fb0 と /dev/sgu で実行。Nは60 Hz換算の1 VSyncあたりの命令数（1〜10000）、省略時700命令/秒。1234/QWER/ASDF/ZXCV、Esc で終了。[詳細](spec_Foundation_chip8.md) |
+| `uxn` | `uxn ROM.rom [args...]` | Uxn/Varvara 仮想マシンを実行。320×240 の Screen、Console、Audio、Controller、File、Datetime、System。Esc で終了。[詳細](spec_Foundation_uxn.md) |
 | `sgubplay` | `sgubplay FILE` | FS2のSGUB v1〜v4（SGU/PCM target）を /dev/sgu へ再生。v4はフレーム周期に従う。repeatフラグに従い、Esc/qで停止。拡張カード・34SI22 targetは事前拒否。[詳細](spec_Foundation_sgubplay.md) |
 | `wavplay` | `wavplay FILE` | PCM WAV（8/16bit、mono/stereo）をSGU v2.1 FIFO DACへ再生。ステレオは2chを左右へ振り切る。Esc/qで停止。[詳細](spec_Foundation_wavplay.md) |
 | `uname` | `uname` | OS の版 `Foundation OS (kernel ABI <major>.<minor>)`（`sys_info` sel 0）を 1 行表示する |

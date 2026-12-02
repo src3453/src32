@@ -79,7 +79,7 @@ DISK_INODES = 256
 MODE_EXEC = 0x003D  # owner RWX, other RX (doc/spec_FS2.md §8): /bin and /lib
 
 COMMANDS = ["cat", "clear", "cp", "echo", "free", "hex", "keymap", "ls", "mkdir", "mode", "mv", "ps", "pwd", "rm", "rmdir", "top",
-            "tree", "uname", "tinybasic", "chip8", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "netfs"]
+            "tree", "uname", "tinybasic", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "netfs"]
 
 INCLUDES = ["-I", str(ROOT / "sdk/cpt32/include"), "-I", str(FOUNDATION / "include"),
             "-I", str(FOUNDATION / "lib/fnd")]
@@ -94,7 +94,7 @@ KERNEL = [FOUNDATION / "kernel" / name for name in ("sched.c", "proc.c", "mm.c",
 LZMA_DIR = FOUNDATION / "lib/lzma"
 SGC_DIR = FOUNDATION / "lib/sgc"
 # Commands that import /lib/sgc.1.wal (libsgc) as well as fnd.
-SGC_COMMANDS = {"chip8"}
+SGC_COMMANDS = {"chip8", "uxn"}
 CNET_DIR = FOUNDATION / "lib/cnet"
 # Commands that import /lib/cnet.1.wal (libcnet) as well as fnd.
 CNET_COMMANDS = {"cnet"}

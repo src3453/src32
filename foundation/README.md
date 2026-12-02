@@ -66,6 +66,7 @@ RTL側の `python scripts/check_foundation_vdp_golden.py` は実コンソール�
 CPT32 用の OS です。契約は [Foundation 仕様](../doc/spec_Foundation.md)、構成と開発順序は [実装案](../doc/foundation_os_plan.md) にあります。カーネルは C（[LLVM/SRC32 ツールチェーン](../tools/llvm-src32/README.md)）で書き、S モードで動きます。
 
 CHIP-8 エミュレータの起動・キー配列・互換性は [CHIP-8 仕様と使い方](../doc/spec_Foundation_chip8.md) を参照してください。
+Uxn/Varvara 仮想マシンの ROM、デバイス、制限は [Uxn 仕様と使い方](../doc/spec_Foundation_uxn.md) を参照してください。
 外部 DOOMGeneric と手元の WAD から `doom` をビルド・起動する手順は [DOOMGeneric 移植](../doc/spec_Foundation_doom.md) を参照してください。
 `/dev/sgc` は SGC の2Dコマンド FIFO を公開します（[API §9.3](../doc/spec_Foundation_API.md#93-sgc-2d-コマンド-fifo-devsgc)）。
 
@@ -219,7 +220,7 @@ python foundation/run.py --bin-dir target/foundation-doom --bin-dir target/busyb
 
 指定ディレクトリ直下の `.wax`（拡張子の大文字小文字は不問）を `/bin/<ファイル名>` に実行可能な mode `0x003D` で取り込みます。サブディレクトリ、WAL、WAD などは対象外です。存在しないディレクトリや WAX のないディレクトリは、コンパイル開始前にエラーになります。標準ファイル、`--root`、`--bin-dir` の順に適用し、同名のファイルは後の指定を優先します。元の WAX はビルド開始時に読み取るため、ビルドで生成先が上書きされる場合も取り込めます。標準コマンドも上書きできるので、専用の外部コマンド出力ディレクトリを指定してください。
 
-ビルドするモジュールは `--commands LIST`（`/bin` のコマンド）と `--libs LIST`（`/lib` の任意 WAL。lzma、rle、code、crypt、sgc）でカンマ区切りに絞れます。省略すると全部、空文字列 `""` で「なし」です。シェルと libfnd は常にビルドします。`chip8` は `sgc` を import するので、`--commands chip8` には `--libs` に `sgc` が必要です（足りなければコンパイル前にエラー）。`OUT` を使い回しても、選ばなかったモジュールの前回の出力は `root/` から取り除きます。
+ビルドするモジュールは `--commands LIST`（`/bin` のコマンド）と `--libs LIST`（`/lib` の任意 WAL。lzma、rle、code、crypt、sgc）でカンマ区切りに絞れます。省略すると全部、空文字列 `""` で「なし」です。シェルと libfnd は常にビルドします。`chip8` と `uxn` は `sgc` を import するので、`--commands chip8` や `--commands uxn` には `--libs` に `sgc` が必要です（足りなければコンパイル前にエラー）。`OUT` を使い回しても、選ばなかったモジュールの前回の出力は `root/` から取り除きます。
 
 ```sh
 python foundation/run.py --commands ls,cat,tinybasic --libs ""
@@ -229,7 +230,7 @@ python foundation/run.py --commands ls,cat,tinybasic --libs ""
 
 `python foundation/launcher.py`（Python 3.10+、Tkinter、標準ライブラリのみ）は、上のモジュールの選択と起動オプションをリストとチェックボックスで設定して `run.py` を実行します。`tools/cpt32-launcher`（任意のゲストを起動する汎用ランチャー）とは別物で、Foundation のビルドと起動だけを扱います。
 
-- モジュール一覧は `boot/build.py` の `COMMANDS` / `LIBS` から読むので、コマンドを足せば自動で一覧に出ます（説明は `launcher.py` の `DESCRIPTIONS` に足します）。`chip8` を選ぶと `sgc` も選ばれ、`sgc` を外すと `chip8` も外れます。
+- モジュール一覧は `boot/build.py` の `COMMANDS` / `LIBS` から読むので、コマンドを足せば自動で一覧に出ます（説明は `launcher.py` の `DESCRIPTIONS` に足します）。`chip8`／`uxn` を選ぶと `sgc` も選ばれ、`sgc` を外すと両方とも外れます。
 - オプション：ディスク起動（`--disk`）、nommu（`FND_MM=nommu`）、ビルドのみ、Main RAM、ディスクブロック数、並列数、Clang、`--root`、外部 `--bin-dir`（複数）、Lua 5.5（`--lua` とソースの場所。空欄なら環境変数 `SRC32_LUA_SOURCE`／`SRC32_NEWLIB_SOURCE`）、エミュレータ引数（`--arg`）。実行する前に「コマンドをコピー」で実際のコマンドラインを取り出せます。
 - 設定は起動時に `~/.config/CPT32/Launcher/foundation.json`（Windows は `%LOCALAPPDATA%\CPT32\Launcher\foundation.json`）へ保存します。前回の保存後に増えたモジュールは有効で始まります。「停止」はビルドとエミュレータのプロセスをまとめて終了します。
 
@@ -395,7 +396,7 @@ src32_testbench /absolute/path/target/foundation-wax/test.wax 42 --cpu pipeline 
 外部 C ライブラリを WAL 化する例は [LZMA SDK デモ](../examples/lzma-wal/README.md) を参照してください。
 `liblzma.wal` の圧縮・展開 API、export 定義、WAX 側の import、ディスクへの配置を説明しています。
 `liblzma.wal` は `/lib/lzma.1.wal` として既定のディスクイメージに含まれます（`boot/build.py` が `-O` の指定に従って作ります）。
-`libsgc`（SGC の2Dコマンド構築と FIFO 投入、[API §9.3](../doc/spec_Foundation_API.md#93-sgc-2d-コマンド-fifo-devsgc)）は `/lib/sgc.1.wal` として同様に含まれ、`fnd` WAL を import します。`chip8` が利用しています。
+`libsgc`（SGC の2Dコマンド構築と FIFO 投入、[API §9.3](../doc/spec_Foundation_API.md#93-sgc-2d-コマンド-fifo-devsgc)）は `/lib/sgc.1.wal` として同様に含まれ、`fnd` WAL を import します。`chip8` と `uxn` が利用しています。
 
 ### 圧縮ライブラリ共通 API「conde」
 
