@@ -3,12 +3,14 @@ use crate::{Fx, vec::{Vec2, Vec3}};
 use alloc::vec::Vec;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(C)]
 pub struct Aabb2 { pub min: Vec2, pub max: Vec2 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Circle { pub center: Vec2, pub radius: Fx }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(C)]
 pub struct Aabb3 { pub min: Vec3, pub max: Vec3 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -66,6 +68,8 @@ impl Grid {
     fn range(&self, lo: Fx, hi: Fx, n: i32) -> (i32, i32) {
         ((lo.floor() / self.cell).clamp(0, n - 1), (hi.floor() / self.cell).clamp(0, n - 1))
     }
+
+    pub fn cell_count(&self) -> usize { self.cells.len() }
 
     pub fn clear(&mut self) { for c in &mut self.cells { c.clear(); } }
 

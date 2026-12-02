@@ -9,8 +9,10 @@ pub mod float;
 pub mod fx;
 pub mod mat;
 pub mod pack;
+pub mod resolution;
 mod tables;
 pub mod trig;
 pub mod vec;
 
 pub use fx::Fx;
+pub use resolution::Resolution;

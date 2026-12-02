@@ -3,9 +3,11 @@ use crate::{Fx, fx::isqrt};
 use core::ops::{Add, Neg, Sub};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[repr(C)]
 pub struct Vec2 { pub x: Fx, pub y: Fx }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[repr(C)]
 pub struct Vec3 { pub x: Fx, pub y: Fx, pub z: Fx }
 
 impl Vec2 {

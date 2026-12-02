@@ -2,6 +2,7 @@
 use crate::{Fx, float::fx_to_f32_bits, trig, vec::Vec3};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(transparent)]
 pub struct Mat4(pub [[Fx; 4]; 4]);
 
 impl Mat4 {
