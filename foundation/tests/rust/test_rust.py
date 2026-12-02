@@ -69,6 +69,12 @@ class RustCommandTests(unittest.TestCase):
                       '--target-dir', str(cls.work / 'cargo-cge'), '--build-std', 'core,alloc',
                       '--foundation-wal', str(out / 'root/lib/fnd.1.wal'), *clang_option,
                       '-o', str(bins / 'cge2d.wax')])
+        # CGE phase 3 example (examples/cge-3d: /dev/vpu, 64 objects, VIEW/PROJECTION/DRAW_MODEL).
+        cls.run_tool([sys.executable, str(ROOT / 'tools/llvm-src32/cargo_src32.py'),
+                      '--manifest-path', str(ROOT / 'examples/cge-3d/Cargo.toml'),
+                      '--target-dir', str(cls.work / 'cargo-cge'), '--build-std', 'core,alloc',
+                      '--foundation-wal', str(out / 'root/lib/fnd.1.wal'), *clang_option,
+                      '-o', str(bins / 'cge3d.wax')])
         # The disk again, now with /bin/rsdemo.wax.
         cls.run_tool([*build, '--bin-dir', str(bins)])
         cls.image = out / 'foundation.wax'
@@ -85,14 +91,14 @@ class RustCommandTests(unittest.TestCase):
         if result.returncode != 0:
             raise RuntimeError(' '.join(command) + '\n' + result.stdout + result.stderr)
 
-    def screen(self, *batches):
+    def screen(self, *batches, frames=FRAMES):
         run = Path(tempfile.mkdtemp(dir=self.work))
         (run / 'disk.img').write_bytes(self.disk)
         (run / 'config.yaml').write_text(
             'memory:\n  ram_mib: 16\n  vram_mib: 4\n'
             'disk:\n  - slot: 0\n    type: "hdd"\n    image: "disk.img"\n    read_only: false\n',
             encoding='utf-8')
-        command = [str(self.harness), str(self.image), '42', '--cpu', 'cached', '--frames', str(FRAMES), '--dump-pcg']
+        command = [str(self.harness), str(self.image), '42', '--cpu', 'cached', '--frames', str(frames), '--dump-pcg']
         for i, text in enumerate(batches):
             command += ['--type', f'{30 + 6 * i}={text}']
         result = subprocess.run(command, cwd=run, capture_output=True, text=True, encoding='utf-8',
@@ -124,6 +130,38 @@ class RustCommandTests(unittest.TestCase):
         result = subprocess.run(command, cwd=run, capture_output=True, text=True, encoding='utf-8',
                                 errors='replace', timeout=600)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_cge_3d_keeps_30fps_with_64_objects(self):
+        # 64 objects for 120 frames. The frame budget allows one dropped VSync
+        # per frame on average: effective >= 30 fps (spec_CGE.md 14, phase 3).
+        rows = self.screen('cge3d 120\\n', 'echo status=$?\\n', frames=900)
+        summary = next(row for row in rows if row.startswith('cge-3d '))
+        self.assertIn('objects=64', summary)
+        missed = int(re.search(r'missed=(\d+)', summary).group(1))
+        self.assertLessEqual(missed, 120, summary)
+        self.assertIn('status=0', rows)
+
+    def test_cge_3d_renders_the_scene(self):
+        run = Path(tempfile.mkdtemp(dir=self.work))
+        (run / 'disk.img').write_bytes(self.disk)
+        (run / 'config.yaml').write_text(
+            'memory:\n  ram_mib: 16\n  vram_mib: 4\n'
+            'disk:\n  - slot: 0\n    type: "hdd"\n    image: "disk.img"\n    read_only: false\n',
+            encoding='utf-8')
+        dump = run / 'fb.ppm'
+        command = [str(self.harness), str(self.image), '42', '--cpu', 'cached', '--frames', '300',
+                   '--allow-running', '--type', '30=cge3d 20 hold\\n', '--dump-framebuffer', str(dump)]
+        result = subprocess.run(command, cwd=run, capture_output=True, text=True, encoding='utf-8',
+                                errors='replace', timeout=600)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        magic, size, _depth, pixels = dump.read_bytes().split(b'\n', 3)
+        self.assertEqual(magic, b'P6')
+        self.assertEqual(size, b'320 240')
+        colors = {pixels[i:i + 3] for i in range(0, len(pixels), 3)}
+        lit = [c for c in colors if c != b'\0\0\0']
+        self.assertGreater(len(lit), 8, f'only {len(lit)} colours; the VPU scene is blank')
+        lit_pixels = sum(1 for i in range(0, len(pixels), 3) if pixels[i:i + 3] != b'\0\0\0')
+        self.assertGreater(lit_pixels, 10_000, 'the VPU scene covers too little of the screen')
 
     def test_rsdemo_args_alloc_and_files(self):
         self.assertEqual(self.screen('rsdemo pear apple fig\\n', 'rsdemo; echo $?\\n'), BANNER + [

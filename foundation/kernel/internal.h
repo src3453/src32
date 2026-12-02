@@ -76,7 +76,7 @@ int32_t sys_irq_ack(struct fnd_proc *proc, uint32_t irq);
 int ipc_irq_notify(uint32_t irq); /* masks bound IRQ, leaves PENDING latched */
 void ipc_irq_proc_exited(struct fnd_proc *proc);
 /* Kernel channel kinds for PeC streams; the factory kind is stream - 1. */
-enum { KDEV_TRNG = 8u, KDEV_PRNG = 10u, KDEV_UART0 = 12u, KDEV_CNET = 14u, KDEV_INPUT = 16u, KDEV_CONINPUT = 18u };
+enum { KDEV_TRNG = 8u, KDEV_PRNG = 10u, KDEV_UART0 = 12u, KDEV_CNET = 14u, KDEV_INPUT = 16u, KDEV_CONINPUT = 18u, KDEV_VPU = 20u };
 /* /dev/input (input.c) and the console's raw event feed dev.coninput: the kernel is the only reader of the PeC event FIFO. */
 int32_t input_open(uint32_t kind, struct fnd_proc *proc, uint32_t flags);
 void input_close(uint32_t kind);
@@ -116,6 +116,9 @@ void sgu_close(void);
 int32_t sgc_open(uint32_t flags);
 void sgc_close(void);
 int32_t sgc_call(struct fnd_proc *proc, const fnd_msg *req, fnd_msg *rep, uint32_t cap);
+int32_t vpu_open(uint32_t flags);
+void vpu_close(void);
+int32_t vpu_call(struct fnd_proc *proc, const fnd_msg *req, fnd_msg *rep, uint32_t cap);
 int32_t sgu_call(struct fnd_proc *proc, const fnd_msg *req, fnd_msg *rep, uint32_t cap);
 void fb_close(void);
 int32_t fb_call(struct fnd_proc *proc, const fnd_msg *req, fnd_msg *rep, uint32_t cap);

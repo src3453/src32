@@ -475,6 +475,8 @@ C API は `<foundation/input.h>` の `fnd_input_get_state`、`fnd_input_grab`、
 
 ### 12.4 VPU `/dev/vpu`
 
+**実装済み（フェーズ 3）。正は [Foundation API §9.9](spec_Foundation_API.md#99-vpu-3d-コマンド-fifo-devvpu)、実装は `foundation/kernel/vpu.c`、テストは `foundation/tests/vpu`。以下は設計の経緯です。差分: 色・Z ターゲットはドライバだけが設定し、ユーザーの `SET_TARGET` は BAD_ARG。`ST_WRITE` はコマンドの先頭からのみ受け付け、FIFO が埋まったときはコマンド境界で短く書く（1 コマンドは 1 回の IPC に収まる必要がある）。**
+
 新しいカーネルドライバ `foundation/kernel/vpu.c` です。
 
 - UID 0、mode `0x0036`。READ／WRITE のどちらか以上で開け、同時に 1 ストリーム（2 個目は BUSY）。WRITE 付きの open で VPU を soft reset し、色と Z のターゲットを §10.1 の領域に設定します。最後の参照が閉じると soft reset し、出力 GP を戻します。
@@ -538,7 +540,7 @@ palettes: assets/main.pal
 | 0 | Rust で書けるかの確認（§3.3） | §3.3 の表をすべて計測し、結果をこの文書に書く。C に戻す範囲を決める |
 | 1 | §12.1 `/dev/input`、§12.2 `FB_WAIT_VSYNC` | testbench でキーボードとパッドの状態・イベント・GRAB を確かめる。console の既存テスト（`foundation/tests/shell`、`FND_MM=nommu` も）が通る |
 | 2 | `cge` の 2D、§12.3 SGC スプライト、`examples/cge-2d` | 見本の 2D ゲームが 60 fps（VSync の取りこぼしなし）で動く。**スプライトの影（`cge::sprite`）、プラットフォーム層（`sdk/rust/cge-fnd`）、見本（64 枚）は済み。タイルマップ（BG）は未実装** |
-| 3 | §12.4 `/dev/vpu`、`cge` の 3D、`examples/cge-3d` | 64 オブジェクトのシーンが 30 fps 以上で動く（計測で確定） |
+| 3 | §12.4 `/dev/vpu`、`cge` の 3D、`examples/cge-3d` | **済み**。64 オブジェクトのシーンが 30 fps 以上で動く（計測で確定）。2026-12-03、`--cpu cached`、`examples/cge-3d` の 120 フレームは 227 VSync（31.7 fps）、`missed=107`、`max_gap=2` |
 | 4 | エディタ | 見本のゲームをエディタだけで作り直せる |
 | 5 | スクリプト言語の決定 | Lua 5.5 と専用のバイトコードについて、1 命令あたりのサイクル数と典型的なゲームループのコストを測って選ぶ |
 

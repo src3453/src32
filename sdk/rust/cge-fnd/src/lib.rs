@@ -14,6 +14,12 @@ const OP_FB_WAIT_VSYNC: u32 = 0x1104;
 const OP_ST_WRITE: u32 = 0x0002;
 const OP_INPUT_GET_STATE: u32 = 0x1500;
 const OP_INPUT_GRAB: u32 = 0x1501;
+const OP_VPU_GET_STATUS: u32 = 0x1600;
+const OP_VPU_SET_OUTPUT: u32 = 0x1601;
+const OP_VPU_RESET: u32 = 0x1602;
+const OP_VPU_WAIT_IDLE: u32 = 0x1603;
+const OP_VPU_SET_RESOLUTION: u32 = 0x1604;
+const VPU_SUBMIT_WORDS: usize = 4096 / 4;
 pub const INPUT_STATE_BYTES: usize = 352;
 const FOREVER: u32 = 0xFFFF_FFFF;
 const SGC_FIFO_WORDS: usize = 256;
@@ -191,5 +197,80 @@ impl Input {
 
     pub fn state(&self, out: &mut [u8; INPUT_STATE_BYTES]) -> Result<()> {
         self.dev.call(OP_INPUT_GET_STATE, [0; 4], &[], out).map(|_| ())
+    }
+}
+
+/// VPU の状態（`VPU_GET_STATUS` の `a0`〜`a2`）。
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct VpuStatus {
+    pub status: u32,
+    pub fifo_level: u32,
+    pub fifo_capacity: u32,
+}
+
+/// `/dev/vpu`（3D コマンド FIFO）。WRITE で開く。
+pub struct Vpu {
+    dev: Device,
+}
+
+impl Vpu {
+    pub fn open() -> Result<Vpu> {
+        Ok(Vpu { dev: Device::open(c"/dev/vpu", sys::FND_OPEN_READ | sys::FND_OPEN_WRITE)? })
+    }
+
+    pub fn status(&self, clear: u32) -> Result<VpuStatus> {
+        let rep = self.dev.call(OP_VPU_GET_STATUS, [clear, 0, 0, 0], &[], &mut [])?;
+        Ok(VpuStatus { status: rep.a0, fifo_level: rep.a1, fifo_capacity: rep.a2 })
+    }
+
+    pub fn set_output(&self, gp: u32) -> Result<()> {
+        self.dev.call(OP_VPU_SET_OUTPUT, [gp, 0, 0, 0], &[], &mut []).map(|_| ())
+    }
+
+    pub fn reset(&self) -> Result<()> {
+        self.dev.call(OP_VPU_RESET, [0; 4], &[], &mut []).map(|_| ())
+    }
+
+    /// 1 tick の粒度で待つ。`timeout` は tick。
+    pub fn wait_idle(&self, timeout: u32) -> Result<()> {
+        self.dev.call(OP_VPU_WAIT_IDLE, [0, timeout, 0, 0], &[], &mut []).map(|_| ())
+    }
+
+    pub fn set_resolution(&self, high: bool) -> Result<()> {
+        self.dev.call(OP_VPU_SET_RESOLUTION, [high as u32, 0, 0, 0], &[], &mut []).map(|_| ())
+    }
+
+    /// コマンド語を投入する。短い結果はコマンドの境界で止まるので、返り値の
+    /// 語数から再開できる。FIFO が満杯なら 0 を返す（待たない）。
+    pub fn submit(&self, words: &[u32]) -> Result<usize> {
+        let mut sent = 0;
+        while sent < words.len() {
+            // The driver parses each call from a command header, so only split
+            // between commands. A command larger than one IPC message (4096
+            // bytes) cannot be sent with this API.
+            let mut end = sent;
+            while end < words.len() {
+                let len = 1 + (words[end] & 0x00FF_FFFF) as usize;
+                if end + len > words.len() { return Err(fnd::Error::BAD_ARG); }
+                if end + len - sent > VPU_SUBMIT_WORDS { break; }
+                end += len;
+            }
+            if end == sent { return Err(fnd::Error::BAD_ARG); }
+            let n = end - sent;
+            let mut bytes = [0u8; VPU_SUBMIT_WORDS * 4];
+            for (i, w) in words[sent..sent + n].iter().enumerate() {
+                bytes[i * 4..i * 4 + 4].copy_from_slice(&w.to_ne_bytes());
+            }
+            match self.dev.call(OP_ST_WRITE, [0; 4], &bytes[..n * 4], &mut []) {
+                Ok(rep) => {
+                    let got = (rep.a0 as usize / 4).min(n);
+                    sent += got;
+                    if got < n { break; }
+                }
+                Err(fnd::Error(-9)) => break, // WOULD_BLOCK
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(sent)
     }
 }

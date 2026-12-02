@@ -373,6 +373,7 @@ impl Vdp {
         assert!((MIN_VDP_VRAM_SIZE..=MAX_VDP_VRAM_SIZE).contains(&vram_size));
         let vram = Rc::new(RefCell::new(vec![0; vram_size as usize]));
         let vpu = Rc::new(RefCell::new(Vpu::new()));
+        vpu.borrow_mut().set_vram_size(vram_size);
         let sgc = Sgc::new(Rc::clone(&vram));
         let gp0 = Gp0::new(Rc::clone(&vram));
         let pcg = PcgRenderer::new(Rc::clone(&vram));
@@ -1030,6 +1031,18 @@ mod tests {
     }
 
     #[test]
+    fn vpu_fifo_word_from_a_32bit_store_executes() {
+        let mut bus = Bus::new();
+        let vdp = connect_vdp(&mut bus);
+        for word in [0x0400_0003u32, 1, 0xFF00_0000, 0] {
+            bus.write_u32_be(VPU_MMIO_BASE + 0x2C, word);
+        }
+        let (r, g, b, _) = vdp.borrow().vpu.borrow().pixel(1, 1);
+        assert_eq!((r, g, b), (255, 0, 0));
+        assert_eq!(vdp.borrow().vpu.borrow().status & (1 << 3), 0);
+    }
+
+    #[test]
     fn sgc_fifo_rect_is_composited_on_its_selected_graphics_plane() {
         let mut vdp = Vdp::new();
         vdp.vram.borrow_mut()[CLUT_START_ADDR + 3..CLUT_START_ADDR + 6]
@@ -1156,6 +1169,7 @@ impl Device for VpuRegisterDevice {
                 _ => v.status |= 1 << 3,
             },
             0x2c if shift == 0 => {
+                /* The last byte of a 32-bit store; the first three set bits 0..2. */
                 if v.write_mask == 0x07 {
                     let word = v.write_latch | value as u32;
                     v.write_latch = 0;

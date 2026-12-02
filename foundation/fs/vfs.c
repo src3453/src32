@@ -15,6 +15,7 @@ const vfs_devnode vfs_devnodes[] = {
     {"fb0", VFS_DEV_SERVICE, "dev.fb0", FND_TYPE_DEVICE, 0, 0x0036u},
     {"sgu", VFS_DEV_SERVICE, "dev.sgu", FND_TYPE_DEVICE, 0, 0x0036u},
     {"sgc", VFS_DEV_SERVICE, "dev.sgc", FND_TYPE_DEVICE, 0, 0x0036u},
+    {"vpu", VFS_DEV_SERVICE, "dev.vpu", FND_TYPE_DEVICE, 0, 0x0036u},
     {"trng", VFS_DEV_SERVICE, "dev.trng", FND_TYPE_DEVICE, 0, 0x0024u},
     {"prng", VFS_DEV_SERVICE, "dev.prng", FND_TYPE_DEVICE, 0, 0x0024u},
     {"uart0", VFS_DEV_SERVICE, "dev.uart0", FND_TYPE_DEVICE, 0, 0x0036u},

@@ -69,6 +69,19 @@ impl Mat4 {
         Mat4(r)
     }
 
+    /// 同次座標 `(x, y, z, w)` を変換する。射影行列の `w` を保つ。
+    pub fn transform4(&self, p: [Fx; 4]) -> [Fx; 4] {
+        let mut out = [Fx::ZERO; 4];
+        for (r, cell) in out.iter_mut().enumerate() {
+            let mut acc: i64 = 0;
+            for k in 0..4 {
+                acc += self.0[r][k].0 as i64 * p[k].0 as i64;
+            }
+            *cell = Fx((acc >> 16) as i32);
+        }
+        out
+    }
+
     pub fn transform_point(&self, p: Vec3) -> Vec3 {
         let row = |r: usize| {
             let m = &self.0[r];

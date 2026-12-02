@@ -3,6 +3,7 @@
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 
+pub mod camera;
 pub mod collide;
 pub mod entity;
 pub mod float;
@@ -14,6 +15,7 @@ pub mod sprite;
 mod tables;
 pub mod trig;
 pub mod vec;
+pub mod vpu;
 
 pub use fx::Fx;
 pub use resolution::Resolution;

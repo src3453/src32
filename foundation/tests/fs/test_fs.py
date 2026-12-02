@@ -434,7 +434,7 @@ class DirectoryTests(FsTestBase):
         self.assertEqual(names, ["dd", "dev", "home", "net", "os"])  # no RAM volume: no /tmp
         self.assertEqual(sorted(n for n, _, _ in fs.list("/dd/0")), ["DEV", "home"])
         self.assertEqual([n for n, _, _ in fs.list("/dd")], ["0"])
-        self.assertEqual(sorted(n for n, _, _ in fs.list("/dev")), ["cnet", "con", "fb0", "null", "prng", "sgc", "sgu", "trng", "uart0"])
+        self.assertEqual(sorted(n for n, _, _ in fs.list("/dev")), ["cnet", "con", "fb0", "null", "prng", "sgc", "sgu", "trng", "uart0", "vpu"])
         self.assertEqual(fs.list("/os"), [])
         st = stat_of(fs.ok(SESSION, FS_STAT, data="/DD").data)
         self.assertEqual((st["type"], st["mode"], st["flags"]), (2, 0x2D, 1))
