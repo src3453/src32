@@ -83,6 +83,7 @@ void input_close(uint32_t kind);
 int32_t input_call(struct fnd_proc *proc, uint32_t kind, const fnd_msg *req, fnd_msg *rep, uint32_t cap);
 void input_poll(void);
 uint32_t fb_vsync_count(void);
+void fb_vram_write(uint32_t address, const uint8_t *data, uint32_t n); /* absolute address; word accesses when aligned */
 void fb_vsync_acquire(void), fb_vsync_release(void), fb_vsync_refresh(void);
 int ipc_irq_owned(uint32_t irq);
 void fb_vsync_irq(void);

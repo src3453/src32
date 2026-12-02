@@ -457,7 +457,9 @@ C API は `<foundation/input.h>` の `fnd_input_get_state`、`fnd_input_grab`、
 
 ### 12.3 SGC スプライト
 
-`/dev/sgc`（[API §9.3](spec_Foundation_API.md#93-sgc-2d-コマンド-fifo-devsgc)）に、スプライトの操作を足します。今は SAT を扱わず、sprite count が 0 のままです。
+**実装済み（フェーズ 2）。正は [Foundation API §9.3](spec_Foundation_API.md#93-sgc-2d-コマンド-fifo-devsgc)、実装は `foundation/kernel/sgc.c`、テストは `foundation/tests/sgc`。以下は設計の経緯です。差分: pattern offset は「プールの先頭」ではなく「SAT の後ろのパターン領域の先頭」からで、SAT は 256 エントリ分（4096 byte）を固定で取ります。**
+
+`/dev/sgc` に、スプライトの操作を足します。
 
 | op | 名前 | 要求 | 応答 |
 |---|---|---|---|
@@ -535,7 +537,7 @@ palettes: assets/main.pal
 |---|---|---|
 | 0 | Rust で書けるかの確認（§3.3） | §3.3 の表をすべて計測し、結果をこの文書に書く。C に戻す範囲を決める |
 | 1 | §12.1 `/dev/input`、§12.2 `FB_WAIT_VSYNC` | testbench でキーボードとパッドの状態・イベント・GRAB を確かめる。console の既存テスト（`foundation/tests/shell`、`FND_MM=nommu` も）が通る |
-| 2 | `cge` の 2D、§12.3 SGC スプライト、`examples/cge-2d` | 見本の 2D ゲームが 60 fps（VSync の取りこぼしなし）で動く |
+| 2 | `cge` の 2D、§12.3 SGC スプライト、`examples/cge-2d` | 見本の 2D ゲームが 60 fps（VSync の取りこぼしなし）で動く。**スプライトの影（`cge::sprite`）、プラットフォーム層（`sdk/rust/cge-fnd`）、見本（64 枚）は済み。タイルマップ（BG）は未実装** |
 | 3 | §12.4 `/dev/vpu`、`cge` の 3D、`examples/cge-3d` | 64 オブジェクトのシーンが 30 fps 以上で動く（計測で確定） |
 | 4 | エディタ | 見本のゲームをエディタだけで作り直せる |
 | 5 | スクリプト言語の決定 | Lua 5.5 と専用のバイトコードについて、1 命令あたりのサイクル数と典型的なゲームループのコストを測って選ぶ |

@@ -1,0 +1,13 @@
+[package]
+name = "cge-fnd"
+version = "0.1.0"
+edition = "2024"
+description = "CGE platform layer for Foundation OS (/dev/sgc, /dev/fb0, /dev/input); doc/spec_CGE.md 4.2"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+fnd = { path = "../fnd" }
+cge = { path = "../cge" }

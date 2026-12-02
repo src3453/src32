@@ -63,6 +63,12 @@ class RustCommandTests(unittest.TestCase):
                       '--target-dir', str(cls.work / 'cargo'), '--build-std', 'core,alloc',
                       '--foundation-wal', str(out / 'root/lib/fnd.1.wal'), *clang_option,
                       '-o', str(bins / 'rsdemo.wax')])
+        # CGE phase 2 example (examples/cge-2d: cge, cge-fnd, /dev/sgc sprites, FB_WAIT_VSYNC).
+        cls.run_tool([sys.executable, str(ROOT / 'tools/llvm-src32/cargo_src32.py'),
+                      '--manifest-path', str(ROOT / 'examples/cge-2d/Cargo.toml'),
+                      '--target-dir', str(cls.work / 'cargo-cge'), '--build-std', 'core,alloc',
+                      '--foundation-wal', str(out / 'root/lib/fnd.1.wal'), *clang_option,
+                      '-o', str(bins / 'cge2d.wax')])
         # The disk again, now with /bin/rsdemo.wax.
         cls.run_tool([*build, '--bin-dir', str(bins)])
         cls.image = out / 'foundation.wax'
@@ -97,6 +103,27 @@ class RustCommandTests(unittest.TestCase):
         while rows and not rows[-1]:
             rows.pop()
         return rows
+
+    def test_cge_2d_keeps_up_with_vsync(self):
+        # 64 sprites for 120 frames: no VSync is missed (spec_CGE.md 14, phase 2).
+        rows = self.screen('cge2d 120\\n', 'echo status=$?\\n')
+        self.assertIn('cge-2d frames=120 missed=0 max_gap=1', rows)
+        self.assertIn('status=0', rows)
+
+    def test_cge_2d_sprite_reaches_the_display(self):
+        run = Path(tempfile.mkdtemp(dir=self.work))
+        (run / 'disk.img').write_bytes(self.disk)
+        (run / 'config.yaml').write_text(
+            'memory:\n  ram_mib: 16\n  vram_mib: 4\n'
+            'disk:\n  - slot: 0\n    type: "hdd"\n    image: "disk.img"\n    read_only: false\n',
+            encoding='utf-8')
+        command = [str(self.harness), str(self.image), '42', '--cpu', 'cached', '--frames', '300', '--allow-running',
+                   '--type', '30=cge2d 20 hold\\n',
+                   # Sprite 0 is a still 8x8 white block at (10,10); a CLUT color 0 (black) is behind it.
+                   '--expect-pixel', '10:10=0xffffff', '--expect-pixel', '17:17=0xffffff']
+        result = subprocess.run(command, cwd=run, capture_output=True, text=True, encoding='utf-8',
+                                errors='replace', timeout=600)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_rsdemo_args_alloc_and_files(self):
         self.assertEqual(self.screen('rsdemo pear apple fig\\n', 'rsdemo; echo $?\\n'), BANNER + [

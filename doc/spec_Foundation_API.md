@@ -56,7 +56,7 @@ Revision 0.1、2026-10-24。Status: **ドラフト（主要な設計判断は確
 | `0x0500–0x05FF` | fs と netfs の間、netfs の操作（§9.7） |
 | `0x1000–0x10FF` | コンソール操作（§8） |
 | `0x1100–0x11FF` | VDPビットマップ／CLUT操作（§9.1） |
-| `0x1200–0x12FF` | SGC 状態・出力GP・リセット操作（§9.3） |
+| `0x1200–0x12FF` | SGC 状態・出力GP・リセット・スプライト・解像度（§9.3） |
 | `0x1300–0x13FF` | SGU FIFO DAC 操作（§9.2） |
 | `0x1400–0x14FF` | CNET ソケット操作（§9.6） |
 | `0x1500–0x15FF` | PeC 入力 `/dev/input`（§9.8） |
@@ -436,7 +436,7 @@ close（強制終了を含む）は従来通り全chを消音・停止します�
 
 `foundation/kernel/sgc.c` が提供するカーネルドライバです。UID 0、mode `0x0036`。fs が予約サービス `dev.sgc`（`svc_register` は EXISTS）へ `DEV_OPEN` を送り、ストリーム CHANNEL を転送します。ハードウェアは [SGC 仕様](spec_SGC.md)。`READ`／`WRITE` のどちらか一方以上で開け、同時に開けるストリームは1個（2個目は BUSY）。dup・転送は権限と寿命を共有します。SGC の ID が `SGC1` でなければ NO_MEDIA です。
 
-初版は **コマンド FIFO だけ**を公開します（線分・矩形・三角形・Unifont glyph・全面塗り・色指定）。スプライト（SAT／パターン）は扱わず、sprite count は 0 のままです。表示の有効化とCLUTは `/dev/fb0`（§9.1）か既存の仕組みで行い、SGC の色は 6-bit の CLUT index（先頭64色）です。SGC の描画面は GP に供給されるので、`/dev/fb0` のビットマップ（GP0）の上に重なります。
+コマンド FIFO（線分・矩形・三角形・Unifont glyph・全面塗り・色指定）と、スプライト（SAT／パターン、下の `0x1204`〜）、描画面の解像度を公開します。`SGC_SPRITE_INIT` を呼ぶまで sprite count は 0 のままです。表示の有効化とCLUTは `/dev/fb0`（§9.1）か既存の仕組みで行い、SGC の色は 6-bit の CLUT index（先頭64色）です。SGC の描画面は GP に供給されるので、`/dev/fb0` のビットマップ（GP0）の上に重なります。
 
 - WRITE 付き open でレジスタ（CONTROL、SAT_BASE、SPRITE_COUNT、OUTPUT_GP）を保存し、SGC を soft reset して有効化します（FIFO 空、描画面は透明、出力 GP 1、現在色0）。最後の参照が閉じる（正常終了・fault・kill・ハンドル確保失敗を含む）と、soft reset で FIFO と描画済み画素を捨て、保存したレジスタを戻します。READ だけの open は SGC を変更しません。
 - `ST_WRITE` は SGC の FIFO word 列（big-endian、[SGC §7](spec_SGC.md)）を投入します。長さは4の倍数で、そうでなければ BAD_ARG。FIFO の空きに入る分だけ（word 単位）を投入し、`a0` に投入した byte 数を返します。要求より少ない場合があります（短い書き込み）。空きがなければ WOULD_BLOCK で、待ちません。コマンドの途中でも分割して投入できます。コマンドの内容はカーネルが検査せず、不正なコマンドは SGC の FIFO_ERROR になります。
@@ -449,10 +449,16 @@ close（強制終了を含む）は従来通り全chを消音・停止します�
 | `0x1201` | `SGC_SET_OUTPUT` | `a0` = 出力 GP 0〜7（範囲外は BAD_ARG） | — |
 | `0x1202` | `SGC_RESET` | — | soft reset して有効化。open 直後と同じ状態に戻す |
 | `0x1203` | `SGC_FIFO_CLEAR` | — | FIFO と未完コマンドを捨てる。描画済み画素は残す |
+| `0x1204` | `SGC_SPRITE_INIT` | `a0` = 枚数（1〜256。範囲外は BAD_ARG） | `a0` = パターン領域の大きさ（byte、905,216）。SAT を置き、全エントリを無効にして SAT_BASE と SPRITE_COUNT を設定する。VRAM が 1 MiB 未満なら NO_MEDIA |
+| `0x1205` | `SGC_SAT_WRITE` | `a0` = 先頭エントリ、データ = 16 byte × 件数（`ST_WRITE` と違い全件を書く。長さが 16 の倍数でない、`先頭 + 件数 > 枚数`、`SPRITE_INIT` 前は BAD_ARG） | — |
+| `0x1206` | `SGC_PATTERN_WRITE` | `a0` = パターン領域内のオフセット（byte）、データ = パターン（領域の外にはみ出す、長さ 0、`SPRITE_INIT` 前は BAD_ARG） | — |
+| `0x1207` | `SGC_SET_RESOLUTION` | `a0` = 0（320×240）か 1（640×480）。他は BAD_ARG | SGC の `RESOLUTION` を設定する。描画面は透明に戻る（SAT とパターンは残る） |
+
+スプライトのプール（VRAM `0x22000〜0xFFFFF`）は、先頭の 4096 byte が SAT（256 エントリ分、枚数によらず固定）、その後ろ（`0x23000〜`）がパターン領域です。**SAT のエントリの pattern offset（`+0x06`）と `SGC_PATTERN_WRITE` の `a0` は、パターン領域の先頭からのオフセット**です。`SGC_SAT_WRITE` は、有効なエントリ（flags の bit0）について幅・高さが 1〜64 で、パターン（`ceil(幅×高さ/2)` byte）が領域に収まるかを確かめ、満たさなければ全体を書かずに BAD_ARG を返します（無効なエントリは検査せず、オフセットだけを直す）。ドライバが VRAM の絶対オフセットへ直し、予約 byte（`+0x0F`）は 0 にします。一度に送れるデータは 4096 byte（SAT は 256 エントリまで）です。4 つとも WRITE が必要です（READ だけなら ACCESS）。soft reset（open、`SGC_RESET`、最後の close）で枚数は 0 に戻ります。
 
 `fnd_sgc_status` は big-endian u32 の `{id, control, status, fifo_used, fifo_free, output_gp}`。権限不足は ACCESS、応答容量不足は LIMIT、未知の操作は UNSUPPORTED。
 
-C API は `<foundation/sgc.h>` の `fnd_sgc_get_status`、`fnd_sgc_set_output`、`fnd_sgc_reset`、`fnd_sgc_fifo_clear`、`fnd_sgc_submit`（空きの分だけ投入し、word 数を返す。空きが全くなければ WOULD_BLOCK）とコマンド定数。既存 `fnd_call` を使う header helper で、WAL ABI は追加しません。`fnd_write` は短い書き込みを IO にするので、`/dev/sgc` には `fnd_sgc_submit` を使ってください。
+C API は `<foundation/sgc.h>` の `fnd_sgc_get_status`、`fnd_sgc_set_output`、`fnd_sgc_reset`、`fnd_sgc_fifo_clear`、`fnd_sgc_sprite_init`、`fnd_sgc_sat_write`、`fnd_sgc_pattern_write`、`fnd_sgc_set_resolution`、`fnd_sgc_submit`（空きの分だけ投入し、word 数を返す。空きが全くなければ WOULD_BLOCK）とコマンド定数。既存 `fnd_call` を使う header helper で、WAL ABI は追加しません。`fnd_write` は短い書き込みを IO にするので、`/dev/sgc` には `fnd_sgc_submit` を使ってください。
 
 #### libsgc（WAL `sgc` 1.0、`/lib/sgc.1.wal`）
 

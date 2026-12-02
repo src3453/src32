@@ -10,6 +10,7 @@ pub mod fx;
 pub mod mat;
 pub mod pack;
 pub mod resolution;
+pub mod sprite;
 mod tables;
 pub mod trig;
 pub mod vec;

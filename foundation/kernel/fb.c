@@ -29,7 +29,7 @@ static void read_vram(uint8_t *data, uint32_t address, uint32_t n) {
  * accept its display copy (doc/vram-sdram.md), so each access is expensive:
  * use word accesses where address and data are aligned. Memory order is kept,
  * which is all the byte-lane protocol needs. */
-static void write_vram(uint32_t address, const uint8_t *data, uint32_t n) {
+void fb_vram_write(uint32_t address, const uint8_t *data, uint32_t n) {
     uint32_t i = 0;
     if (!((address | (uintptr_t)data) & 3u))
         for (; i + 4u <= n; i += 4u)
@@ -95,8 +95,8 @@ int32_t fb_open(uint32_t flags) {
 
 void fb_close(void) {
     if (access_flags & FND_OPEN_WRITE) {
-        write_vram(VRAM, saved_text, sizeof saved_text);
-        write_vram(CLUT, saved_clut, sizeof saved_clut);
+        fb_vram_write(VRAM, saved_text, sizeof saved_text);
+        fb_vram_write(CLUT, saved_clut, sizeof saved_clut);
         REG8(FORMAT) = saved_format;
         REG8(OVERLAY) = saved_overlay;
         REG8(DISPLAY) = saved_display;
@@ -169,7 +169,7 @@ int32_t fb_call(struct fnd_proc *proc, const fnd_msg *m, fnd_msg *r, uint32_t ca
         if (m->op == FND_ST_WRITE) {
             if (m->len > size_bytes() - position) return FND_E_NO_SPACE;
             mm_copy_from_user(data, proc, m->buf, m->len);
-            write_vram(address, data, m->len);
+            fb_vram_write(address, data, m->len);
             position += m->len;
             r->a0 = m->len;
         } else {
@@ -191,7 +191,7 @@ int32_t fb_call(struct fnd_proc *proc, const fnd_msg *m, fnd_msg *r, uint32_t ca
         if (m->op == FND_FB_CLUT_WRITE) {
             if (m->len != n) return FND_E_BAD_ARG;
             mm_copy_from_user(data, proc, m->buf, n);
-            write_vram(address, data, n);
+            fb_vram_write(address, data, n);
             r->a0 = n;
         } else {
             if (cap < n) return FND_E_LIMIT;
