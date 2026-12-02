@@ -7,6 +7,7 @@
 #define FND_FB_SET_FORMAT 0x1101u
 #define FND_FB_CLUT_READ 0x1102u
 #define FND_FB_CLUT_WRITE 0x1103u
+#define FND_FB_WAIT_VSYNC 0x1104u
 #define FND_FB_INDEX8 0u
 #define FND_FB_RGB555 1u
 #define FND_FB_RGB888 2u
@@ -49,5 +50,15 @@ static inline fnd_status fnd_fb_clut_write(fnd_handle h, uint32_t first, uint32_
     if (first > 256u || count > 256u - first) return FND_E_BAD_ARG;
     uint32_t args[4] = {first, count, 0, 0};
     return fnd_call(h, FND_FB_CLUT_WRITE, args, rgb, count * 3u, 0, 0, 0);
+}
+
+/* FB_WAIT_VSYNC (spec_CGE.md 12.2): returns when the frame counter differs from `last`.
+ * timeout is in ticks (FND_FOREVER allowed; 0 never waits and gives FND_E_WOULD_BLOCK). */
+static inline fnd_status fnd_fb_wait_vsync(fnd_handle h, uint32_t last, uint32_t timeout, uint32_t *now) {
+    uint32_t args[4] = {last, timeout, 0, 0};
+    fnd_msg rep;
+    fnd_status st = fnd_call(h, FND_FB_WAIT_VSYNC, args, 0, 0, 0, 0, &rep);
+    if (st == FND_OK && now) *now = rep.a0;
+    return st;
 }
 #endif

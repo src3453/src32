@@ -65,6 +65,58 @@ fn integer(text: &str) -> u32 {
         text.parse().expect("invalid integer")
     }
 }
+fn signed(text: &str) -> i32 {
+    text.parse().expect("invalid signed integer")
+}
+
+/// `--pad` spec after FRAME: `SLOT:connect|disconnect|button:N:0|1|axis:N:V|trigger:N:V`.
+fn pad_event(parts: &[&str]) -> HostInputEvent {
+    let slot = u8::try_from(integer(parts[0])).expect("pad slot must fit u8");
+    match (parts[1], parts.len()) {
+        ("connect", 2) => HostInputEvent::PadConnected { slot },
+        ("disconnect", 2) => HostInputEvent::PadDisconnected { slot },
+        ("button", 4) => HostInputEvent::PadButton {
+            slot,
+            button: u8::try_from(integer(parts[2])).expect("button must fit u8"),
+            down: integer(parts[3]) != 0,
+        },
+        ("axis", 4) => HostInputEvent::PadAxis {
+            slot,
+            axis: u8::try_from(integer(parts[2])).expect("axis must fit u8"),
+            value: i16::try_from(signed(parts[3])).expect("axis value must fit i16"),
+        },
+        ("trigger", 4) => HostInputEvent::PadTrigger {
+            slot,
+            trigger: u8::try_from(integer(parts[2])).expect("trigger must fit u8"),
+            value: u16::try_from(integer(parts[3])).expect("trigger value must fit u16"),
+        },
+        _ => panic!("--pad requires FRAME:SLOT:connect|disconnect|button:N:0|1|axis:N:V|trigger:N:V"),
+    }
+}
+
+/// `--mouse` spec after FRAME: `button:N:0|1|pos:X:Y|rel:DX:DY|wheel:V:H`.
+fn mouse_event(parts: &[&str]) -> HostInputEvent {
+    match (parts[0], parts.len()) {
+        ("button", 3) => HostInputEvent::MouseButton {
+            button: u8::try_from(integer(parts[1])).expect("button must fit u8"),
+            down: integer(parts[2]) != 0,
+        },
+        ("pos", 3) => HostInputEvent::MousePosition {
+            x: u16::try_from(integer(parts[1])).expect("x must fit u16"),
+            y: u16::try_from(integer(parts[2])).expect("y must fit u16"),
+        },
+        ("rel", 3) => HostInputEvent::MouseRelative {
+            dx: i16::try_from(signed(parts[1])).expect("dx must fit i16"),
+            dy: i16::try_from(signed(parts[2])).expect("dy must fit i16"),
+        },
+        ("wheel", 3) => HostInputEvent::MouseWheel {
+            vertical: i16::try_from(signed(parts[1])).expect("vertical must fit i16"),
+            horizontal: i16::try_from(signed(parts[2])).expect("horizontal must fit i16"),
+        },
+        _ => panic!("--mouse requires FRAME:button:N:0|1|pos:X:Y|rel:DX:DY|wheel:V:H"),
+    }
+}
+
 /// HID keyboard usages (page 0x07, US layout) that type `text`. Escapes:
 /// `\n` Enter, `\b` Backspace, `\t` Tab, `\e` Esc, `\\` a backslash,
 /// `\L` `\R` `\U` `\D` arrows, `\H` Home, `\E` End, `\X` Delete, `\C` Ctrl+C.
@@ -178,7 +230,7 @@ fn main() {
     cpt32::init_logging();
 
     let args: Vec<String> = env::args().skip(1).collect();
-    let path = args.first().expect("usage: src32_testbench PROGRAM.bin [expected] [--allow-running] [--music-stream PATH] [--frames N] [--irq-drain-cycles N] [--profile-cpu] [--skip-render-checks] [--expect-mem-u8 ADDRESS=VALUE] [--expect-final-mem-u8 ADDRESS=VALUE] [--type FRAME=TEXT] [--uart-rx FRAME=PATH] [--dump-uart PATH] [--key FRAME:USAGE:0|1] [--dump-pcg] [--dump-audio PATH] [--expect-pixel X:Y=0xRRGGBB] [--dump-framebuffer PATH.ppm] [--cpu scalar|cached|cached-relaxed|jit|pipeline]");
+    let path = args.first().expect("usage: src32_testbench PROGRAM.bin [expected] [--allow-running] [--music-stream PATH] [--frames N] [--irq-drain-cycles N] [--profile-cpu] [--skip-render-checks] [--expect-mem-u8 ADDRESS=VALUE] [--expect-final-mem-u8 ADDRESS=VALUE] [--type FRAME=TEXT] [--uart-rx FRAME=PATH] [--dump-uart PATH] [--key FRAME:USAGE:0|1] [--pad FRAME:SLOT:connect|disconnect|button:N:0|1|axis:N:V|trigger:N:V] [--mouse FRAME:button:N:0|1|pos:X:Y|rel:DX:DY|wheel:V:H] [--dump-pcg] [--dump-audio PATH] [--expect-pixel X:Y=0xRRGGBB] [--dump-framebuffer PATH.ppm] [--cpu scalar|cached|cached-relaxed|jit|pipeline]");
     let (args, cli_cpu) = split_cpu_arg(&args).expect("invalid --cpu option");
     let cpu_kind =
         resolve_cpu_kind(cli_cpu, Path::new("config.yaml")).expect("Invalid CPU configuration");
@@ -279,6 +331,17 @@ fn main() {
                         down: down != 0,
                     }],
                 ));
+            }
+            "--pad" | "--mouse" => {
+                let spec = options.next().expect("--pad/--mouse requires a spec");
+                let parts: Vec<_> = spec.split(':').collect();
+                assert!(parts.len() >= 3, "{option} requires FRAME:...");
+                let event = if option == "--pad" {
+                    pad_event(&parts[1..])
+                } else {
+                    mouse_event(&parts[1..])
+                };
+                typed.push((integer(parts[0]) as usize, vec![event]));
             }
             "--dump-pcg" => dump_pcg = true,
             "--uart-rx" => {

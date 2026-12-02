@@ -8,6 +8,7 @@
  * scanning the thread table, which is small: the queue of a port is its
  * callers in SEND ordered by seq. */
 #include "internal.h"
+#include <foundation/fb.h>
 #include <foundation/api.h>
 
 #define MAX_PORTS 32u
@@ -66,6 +67,8 @@ static void irq_release(uint32_t irq) {
     irqs[irq].port = 0;
     irq_set_pending(irq, 0);
     irqs[irq].delivered = 0;
+    if (irq == FND_IRQ_VSYNC)
+        fb_vsync_refresh(); /* the kernel's frame counter, if a stream needs it */
 }
 
 void ipc_irq_proc_exited(struct fnd_proc *proc) {
@@ -129,6 +132,7 @@ static void chan_last_closed(struct fnd_chan *chan) {
         if (chan->kernel == 4u) sgu_close();
         if (chan->kernel == 6u) sgc_close();
         if (chan->kernel == KDEV_CNET) cnet_close(chan->badge);
+        if (chan->kernel == KDEV_INPUT || chan->kernel == KDEV_CONINPUT) input_close(chan->kernel);
         chan->used = 0;
         return;
     }
@@ -384,6 +388,8 @@ static void deliver_irq(struct fnd_thread *receiver, uint32_t irq) {
     irqs[irq].delivered = 1;
 }
 
+int ipc_irq_owned(uint32_t irq) { return irq < 16u && irqs[irq].owner; }
+
 int ipc_irq_notify(uint32_t irq) {
     if (irq >= 16u || !irqs[irq].owner)
         return 0;
@@ -498,11 +504,11 @@ int32_t sys_ipc_call(struct fnd_thread *thread, uint32_t ch, uint32_t req, uint3
             uint32_t kind = chan->kernel + 1u;
             status = FND_E_UNSUPPORTED;
             if (msg.op == FND_DEV_OPEN)
-                status = kind == KDEV_CNET ? cnet_open(msg.a0) : kind >= KDEV_TRNG ? pec_open(kind, msg.a0) : kind == 4u ? sgu_open(msg.a0) : kind == 6u ? sgc_open(msg.a0) : fb_open(msg.a0);
+                status = kind == KDEV_CNET ? cnet_open(msg.a0) : kind >= KDEV_INPUT ? input_open(kind, proc, msg.a0) : kind >= KDEV_TRNG ? pec_open(kind, msg.a0) : kind == 4u ? sgu_open(msg.a0) : kind == 6u ? sgc_open(msg.a0) : fb_open(msg.a0);
             if (status == FND_OK) {
                 int32_t h = kernel_channel(proc, kind);
                 if (h < 0) {
-                    if (kind == 4u) sgu_close(); else if (kind == 6u) sgc_close(); else if (kind == 2u) fb_close();
+                    if (kind == 4u) sgu_close(); else if (kind == 6u) sgc_close(); else if (kind == 2u) fb_close(); else if (kind >= KDEV_INPUT) input_close(kind);
                     status = h;
                 } else {
                     ((struct fnd_chan *)proc->handles[h - 1u].object)->badge = msg.a0;
@@ -523,18 +529,20 @@ int32_t sys_ipc_call(struct fnd_thread *thread, uint32_t ch, uint32_t req, uint3
                 return FND_OK;
             }
         } else {
-            status = chan->kernel >= KDEV_TRNG ? pec_call(proc, chan->kernel, chan->badge, &msg, &r, cap) :
+            status = chan->kernel >= KDEV_INPUT ? input_call(proc, chan->kernel, &msg, &r, cap) :
+                chan->kernel >= KDEV_TRNG ? pec_call(proc, chan->kernel, chan->badge, &msg, &r, cap) :
                 chan->kernel == 4u ? sgu_call(proc, &msg, &r, cap) :
                 chan->kernel == 6u ? sgc_call(proc, &msg, &r, cap) : fb_call(proc, &msg, &r, cap);
         }
-        if (status == FND_E_WOULD_BLOCK && chan->kernel >= KDEV_TRNG && chan->kernel <= KDEV_UART0) {
+        int vsync_wait = chan->kernel == 2u && msg.op == FND_FB_WAIT_VSYNC && msg.a1 != 0;
+        if (status == FND_E_WOULD_BLOCK && ((chan->kernel >= KDEV_TRNG && chan->kernel <= KDEV_UART0) || vsync_wait)) {
             thread->req = msg;
             thread->req.a3 = chan->badge; /* saved stream rights */
             thread->badge = chan->kernel;
             thread->rep = rep;
             thread->rep_buf = r.buf;
             thread->rep_cap = cap;
-            sched_block(thread, B_PEC_READ, FND_FOREVER);
+            sched_block(thread, B_PEC_READ, vsync_wait ? msg.a1 : FND_FOREVER);
             return FND_OK;
         }
         r.op = (uint32_t)status;
@@ -679,6 +687,7 @@ int32_t sys_svc_register(struct fnd_proc *proc, uint32_t name_addr, uint32_t h) 
     if (name_equal(name, "dev.prng")) return FND_E_EXISTS;
     if (name_equal(name, "dev.uart0")) return FND_E_EXISTS;
     if (name_equal(name, "dev.sgc")) return FND_E_EXISTS;
+    if (name_equal(name, "dev.input") || name_equal(name, "dev.coninput")) return FND_E_EXISTS;
     if (name_equal(name, "dev.cnet")) return FND_E_EXISTS;
     struct fnd_handle_entry *e = entry(proc, h);
     if (!e || e->kind != FND_OBJ_PORT)
@@ -722,6 +731,8 @@ int32_t sys_svc_lookup(struct fnd_proc *proc, uint32_t name_addr) {
 #endif
     if (name_equal(name, "dev.uart0")) return kernel_channel(proc, KDEV_UART0 - 1u);
     if (name_equal(name, "dev.sgc")) return kernel_channel(proc, 5u);
+    if (name_equal(name, "dev.input")) return kernel_channel(proc, KDEV_INPUT - 1u);
+    if (name_equal(name, "dev.coninput")) return kernel_channel(proc, KDEV_CONINPUT - 1u);
     for (unsigned i = 0; i < MAX_SERVICES; ++i) {
         if (services[i].port && name_equal(services[i].name, name)) {
             next_lookup_badge = (next_lookup_badge + 1u) & 0x7FFFFFFFu;
@@ -857,6 +868,9 @@ void ipc_pec_poll(void) {
             uint32_t badge = t->req.a3;
             status = cnet_call(t->proc, &badge, &t->req, &r, t->rep_cap);
             if (status == CNET_PARK) continue;
+        } else if (t->badge == 2u) {
+            status = fb_call(t->proc, &t->req, &r, t->rep_cap);
+            if (status == FND_E_WOULD_BLOCK) continue;
         } else {
             status = pec_call(t->proc, t->badge, t->req.a3, &t->req, &r, t->rep_cap);
             if (status == FND_E_WOULD_BLOCK) continue;

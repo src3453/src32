@@ -55,6 +55,12 @@ void cnet_close(uint32_t b) { (void)b; }
 int32_t cnet_call(struct fnd_proc *p, uint32_t *b, const fnd_msg *m, fnd_msg *r, uint32_t c) {
     (void)b; return fb_call(p,m,r,c);
 }
+int32_t input_open(uint32_t k, struct fnd_proc *p, uint32_t f) { (void)k; (void)p; return fb_open(f); }
+void input_close(uint32_t k) { (void)k; }
+int32_t input_call(struct fnd_proc *p, uint32_t k, const fnd_msg *m, fnd_msg *r, uint32_t c) {
+    (void)k; return fb_call(p,m,r,c);
+}
+void fb_vsync_refresh(void) {}
 void proc_release(struct fnd_proc *p) { (void)p; }
 int mm_vm = 1;
 void kmem_copy(uint32_t d, uint32_t s, uint32_t n) { (void)d; (void)s; (void)n; assert(0); }

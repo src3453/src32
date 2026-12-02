@@ -364,13 +364,16 @@ VRAM の各領域の持ち主はカーネルのドライバです。ユーザー
 
 ### 12.1 PeC 入力 `/dev/input`
 
+**実装済み（フェーズ 1）。正は [Foundation API §9.8](spec_Foundation_API.md) と §9.1 の `FB_WAIT_VSYNC`、実装は `foundation/kernel/input.c`、テストは `foundation/tests/input`。以下は設計の経緯です。**
+
 #### 12.1.1 FIFO の持ち主
 
 - 今は console サービスが PeC のイベント FIFO（`0x80040030`）を直接読んでいます（`foundation/services/console/con_pcg.c`）。`/dev/input` を入れると、**カーネルのドライバ（`foundation/kernel/input.c`）が FIFO の唯一の読み手**になります。
-- ドライバは IRQC の source 3（FIFO 非空）で FIFO を空にし、キーボード・マウス・パッドの状態を更新して、イベントを次の 2 つへ配ります。
-  1. console: キーボードのイベントを、今と同じ順で console の待ち行列へ渡します（ドライバと console の間の受け渡し方は実装で決めます。console の外から見た動作（§8 の `CON_READ_KEY`、`CON_KEY_STATE`、Ctrl+C）は変えません）。
+- ドライバは FIFO を**スケジューラの tick（100 Hz）ごと、およびデバイス API の呼び出しごと**に空にします（FIFO は 256 件、tick は 10 ms なので溢れません。IRQC source 3 は使いません）。console か `/dev/input` のどちらかが開いているときだけ読みます。読んだイベントでキーボード・マウス・パッドの状態を更新し、次の 2 つへ配ります。
+  1. console: キーボードのイベントを、同じ順で生のイベント（PeC の EVENT_DATA そのまま、4 byte）として渡します。受け渡しには、予約サービス `dev.coninput`（カーネルのドライバ、`FND_CAP_SVC` を持つプロセスだけが 1 ストリーム開ける。ST_READ は空なら WOULD_BLOCK）を使います。console はこれを読んで従来どおり decode します。console の外から見た動作（§8 の `CON_READ_KEY`、`CON_KEY_STATE`、Ctrl+C）は変わりません。
   2. `/dev/input` を開いているストリーム: すべてのイベント。
-- FPGA の構成（`FND_CON_TANG`）には PeC のイベント FIFO がありません。そこでは `/dev/input` は NO_MEDIA を返します（§15）。
+- FPGA の構成（`FND_PLATFORM_TANG`）には PeC のイベント FIFO がありません。そこでは `/dev/input` と `dev.coninput` は NO_MEDIA を返し、ドライバは FIFO を読みません（§15）。
+- マウスの有無は PeC から分からないので、`INPUT_GET_INFO` は常に 1 を返します。パッドの `down`、スティック、トリガー、CAPS は取得時に PeC のレジスタを読み、`pressed`／`released` はイベントから積みます。
 
 #### 12.1.2 開き方
 
@@ -428,8 +431,8 @@ VRAM の各領域の持ち主はカーネルのドライバです。ユーザー
 
 #### 12.1.4 GRAB
 
-- `INPUT_GRAB(1)` の間、ドライバはキーボードのイベントを console へ渡しません。ゲームの操作でシェルに文字が溜まらないようにするためです。
-- GRAB 中も Ctrl+C は console へ渡します（`CON_BREAK_WAIT` による中断を効かせるため）。
+- `INPUT_GRAB(1)` の間、ドライバはキーボードのイベントを console へ渡しません。ゲームの操作でシェルに文字が溜まらないようにするためです。console が押下を見たキーの解放だけは渡します（console の修飾キーの状態が食い違わないように）。
+- GRAB 中も Ctrl+C は console へ渡します（`CON_BREAK_WAIT` による中断を効かせるため）。そのとき、押されている Ctrl を先に console へ渡してから C を渡します。
 - 解除は `INPUT_GRAB(0)` か、最後の参照が閉じたときです。GRAB 中に押されていたキーの解放イベントは console へ渡しません。
 
 #### 12.1.5 イベント `ST_READ`
@@ -447,10 +450,10 @@ C API は `<foundation/input.h>` の `fnd_input_get_state`、`fnd_input_grab`、
 |---|---|---|---|
 | `0x1104` | `FB_WAIT_VSYNC` | `a0` = 前回受け取った通し番号、`a1` = タイムアウト（tick、`FND_FOREVER` 可） | `a0` = 現在の VSync の通し番号 |
 
-- カーネルは IRQ0（VSync）の回数を u32 で数えます（起動時 0、wrap する）。これは時刻ではなくフレームの通し番号です。tick と時刻には今どおり PeC タイマーを使います（[Foundation §10.1](spec_Foundation.md#101-スケジューラ) の「IRQ0 を時刻に使ってはならない」と矛盾しません）。
+- カーネルは IRQ0（VSync）の回数を u32 で数えます（wrap する）。**数えるのは `/dev/fb0` か `/dev/input` のストリームが開いている間だけ**で、そのときだけ IRQ0 を有効にします（サービスが IRQ0 を `IRQ_BIND` する契約を保つため。IRQ0 を束縛したサービスがあるときはそちらが優先で、カウンターは止まります）。これは時刻ではなくフレームの通し番号です。tick と時刻には今どおり PeC タイマーを使います（[Foundation §10.1](spec_Foundation.md#101-スケジューラ) の「IRQ0 を時刻に使ってはならない」と矛盾しません）。
 - 現在の番号が `a0` と異なれば、待たずにすぐ返ります。同じなら、次の VSync まで待ちます。呼び出し側は戻り値と `a0` の差で、落としたフレームの数が分かります。
 - `/dev/fb0` のストリームで、READ か WRITE のどちらかがあれば使えます。
-- タイムアウトの扱いは [Foundation §7.1](spec_Foundation.md#71-タイムアウト) と同じです（0 は待たず、条件を満たさなければ WOULD_BLOCK）。
+- タイムアウトの扱いは [Foundation §7.1](spec_Foundation.md#71-タイムアウト) と同じです（0 は待たず、条件を満たさなければ WOULD_BLOCK）。待つ呼び出しは、IRQ0 の割り込みの中で起こされます（tick の 10 ms 刻みではなくフレームの内側で返る）。時間切れは呼び出しの結果 `FND_E_TIMEOUT` です。
 
 ### 12.3 SGC スプライト
 

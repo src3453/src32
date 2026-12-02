@@ -37,6 +37,35 @@ static void write_vram(uint32_t address, const uint8_t *data, uint32_t n) {
     for (; i < n; ++i) REG8(address + i) = data[i];
 }
 
+/* Frame counter, not time (§10.1). */
+static volatile uint32_t vsync_frames;
+
+uint32_t fb_vsync_count(void) { return vsync_frames; }
+
+/* IRQ0 stays disabled (a service may bind it, doc/spec_IRQC.md) unless a /dev/fb0 or /dev/input
+ * stream is open: only then the kernel counts frames. */
+static uint32_t vsync_users;
+
+void fb_vsync_acquire(void) {
+    if (!vsync_users++ && !ipc_irq_owned(FND_IRQ_VSYNC))
+        FND_REG16(FND_IRQC_ENABLE) |= (uint16_t)(1u << FND_IRQ_VSYNC);
+}
+
+void fb_vsync_release(void) {
+    if (vsync_users && !--vsync_users && !ipc_irq_owned(FND_IRQ_VSYNC))
+        FND_REG16(FND_IRQC_ENABLE) &= (uint16_t)~(1u << FND_IRQ_VSYNC);
+}
+
+void fb_vsync_refresh(void) {
+    if (vsync_users)
+        FND_REG16(FND_IRQC_ENABLE) |= (uint16_t)(1u << FND_IRQ_VSYNC);
+}
+
+void fb_vsync_irq(void) {
+    ++vsync_frames;
+    ipc_pec_poll(); /* wakes FB_WAIT_VSYNC callers within the frame */
+}
+
 int32_t fb_open(uint32_t flags) {
     if (!flags || (flags & ~(FND_OPEN_READ | FND_OPEN_WRITE))) return FND_E_BAD_ARG;
     if (opened) return FND_E_BUSY;
@@ -49,6 +78,7 @@ int32_t fb_open(uint32_t flags) {
     saved_format = REG8(FORMAT);
     saved_overlay = REG8(OVERLAY);
     opened = 1;
+    fb_vsync_acquire();
     access_flags = flags;
     position = format = 0;
     /* Read-only opens inspect INDEX8/CLUT without changing display state. */
@@ -73,6 +103,7 @@ void fb_close(void) {
         REG8(ENABLE) = saved_enable;
     }
     opened = 0;
+    fb_vsync_release();
 }
 
 /* r.buf is validated writable memory, cap is its capacity. The dispatcher
@@ -88,6 +119,11 @@ int32_t fb_call(struct fnd_proc *proc, const fnd_msg *m, fnd_msg *r, uint32_t ca
         r->len = sizeof info;
         return FND_OK;
     }
+    case FND_FB_WAIT_VSYNC:
+        /* The dispatcher parks a WOULD_BLOCK result with a nonzero timeout and retries it each frame. */
+        if (m->a0 == vsync_frames) return FND_E_WOULD_BLOCK;
+        r->a0 = vsync_frames;
+        return FND_OK;
     case FND_FB_SET_FORMAT:
         if (!(access_flags & FND_OPEN_WRITE)) return FND_E_ACCESS;
         if (m->a0 > FND_FB_RGB888) return FND_E_BAD_ARG;

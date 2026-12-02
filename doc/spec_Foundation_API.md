@@ -59,6 +59,7 @@ Revision 0.1、2026-10-24。Status: **ドラフト（主要な設計判断は確
 | `0x1200–0x12FF` | SGC 状態・出力GP・リセット操作（§9.3） |
 | `0x1300–0x13FF` | SGU FIFO DAC 操作（§9.2） |
 | `0x1400–0x14FF` | CNET ソケット操作（§9.6） |
+| `0x1500–0x15FF` | PeC 入力 `/dev/input`（§9.8） |
 | `0x8000–0xFFFEFFFF` | 各サービスの独自操作 |
 | `0xFFFF0000–` | カーネルの通知（[Foundation §8.5](spec_Foundation.md)） |
 
@@ -369,6 +370,9 @@ SGR は `0`（属性初期化）、`1`／`22`（前景の高輝度化／解除�
 | `0x1101` | `FB_SET_FORMAT` | `a0` = 0 INDEX8／1 RGB555／2 RGB888 | 位置を0へ戻す。画素は消去しない |
 | `0x1102` | `FB_CLUT_READ` | `a0` = 先頭エントリ、`a1` = 件数 | RGB888列（件数×3 bytes） |
 | `0x1103` | `FB_CLUT_WRITE` | `a0` = 先頭エントリ、`a1` = 件数、データ = RGB888列 | `a0` = 書いたbyte数 |
+| `0x1104` | `FB_WAIT_VSYNC` | `a0` = 前回受け取った通し番号、`a1` = タイムアウト（tick、`FND_FOREVER` 可） | `a0` = 現在の通し番号 |
+
+`FB_WAIT_VSYNC` は READ か WRITE のどちらかで使えます。カーネルは IRQ0（VSync）の回数を u32 で数え（wrap する）、現在の番号が `a0` と異なれば待たずに返し、同じなら次の VSync の割り込みの中で起こして返します。`a1` = 0 は待たず WOULD_BLOCK、時間切れは `FND_E_TIMEOUT` です。数えるのは `/dev/fb0` か `/dev/input` が開いている間だけで（それ以外は IRQ0 を無効のまま保ち、サービスが `IRQ_BIND` できる）、値はフレームの通し番号であり時刻ではありません。C API は `fnd_fb_wait_vsync`。
 
 `fnd_fb_info` は big-endian u32 の `{width, height, stride, size, format, clut_entries}`。幅320、高さ240、CLUT256色です。strideは320／640／960、sizeは76800／153600／230400。画素byte順とVRAM配置は [VDP §2.2](spec_VDP.md#22-ビットマップgp) に従い、RGB555はbig-endian、RGB888はR,G,B順です。
 
@@ -565,6 +569,24 @@ CNET の上のトランスポート層 [L3P](spec_NET_L3P.md) のうち、開始
 - mount の同時数は 4、netfs の開いたオブジェクトは 32 個です。1 本のスレッドで順に処理するので、応答の遅いサーバーは他の mount の操作も待たせます。
 - `NET_MOUNT` の `ENC` は libl3p が暗号化に対応するまで UNSUPPORTED です。
 - テスト: fs の転送の規則は `foundation/tests/fs`（NetTests）、シェルからの操作は `foundation/tests/cfp`（testbench と同じプロセスの `cfp_server.py`）。
+
+### 9.8 PeC 入力 `/dev/input`
+
+`<foundation/input.h>`。カーネルのドライバ（`kernel/input.c`）が PeC のイベント FIFO の唯一の読み手で、tick（100 Hz）とデバイス呼び出しのたびに FIFO を空にします。console には生のイベントを予約サービス `dev.coninput`（`FND_CAP_SVC` を持つプロセスだけ、1 ストリーム）で渡します。FPGA（`FND_PLATFORM_TANG`）では `/dev/input` と `dev.coninput` は NO_MEDIA です。
+
+UID 0、mode `0x0024`。READ のみで開け（WRITE は BAD_ARG）、同時に 1 ストリーム（2 個目は BUSY）。最後の参照が閉じると GRAB を解除します。
+
+| op | 名前 | 要求 | 応答 |
+|---|---|---|---|
+| `0x1500` | `INPUT_GET_STATE` | — | データ = 状態（352 bytes、big-endian u32。容量不足は LIMIT で何も消費しない） |
+| `0x1501` | `INPUT_GRAB` | `a0` = 1 で占有、0 で解除（他は BAD_ARG） | — |
+| `0x1502` | `INPUT_GET_INFO` | — | `a0` = 接続中のパッドの bit（0〜3）、`a1` = マウスの有無（常に 1） |
+
+状態のオフセット（`FND_INPUT_OFF_*`）: `0x04` フラグ（bit 0 overflow、bit 1 GRAB 中）、`0x08` VSync の通し番号、`0x10`／`0x30`／`0x50` キーボードの `down`／`pressed`／`released`（HID usage `u` は word `u/32` の bit `u%32`）、`0x70`〜`0x90` マウス（X、Y、DX と DY と縦横ホイールの累積、ボタンの down／pressed／released）、`0xA0 + slot × 0x30` パッド（STATUS、down、pressed、released、LEFT_X、LEFT_Y、RIGHT_X、RIGHT_Y、TRIGGERS、CAPS）。`pressed`／`released`／累積値は、このストリームで前回 `INPUT_GET_STATE` を呼んでからの変化で、取得すると 0 に戻ります（console の `CON_KEY_STATE` とは独立）。同じ間隔で押して離したキーは両方が立ち、`down` は 0 です。
+
+`ST_READ` は 8 byte のレコード `{u32 tick, u32 event}`（event は PeC の EVENT_DATA そのまま）を返します。長さは 8 の倍数（他は BAD_ARG）、空なら WOULD_BLOCK、待ち行列は 256 件で、溢れたら新しいイベントを捨ててフラグ bit 0 を立てます。
+
+`INPUT_GRAB(1)` の間、キーボードのイベントは console へ渡りません。例外は、console が押下を見たキーの解放と、Ctrl+C（押されている Ctrl を先に渡す）です。C API は `fnd_input_get_state`、`fnd_input_grab`、`fnd_input_get_info`。
 
 ## 10. 構造体
 
