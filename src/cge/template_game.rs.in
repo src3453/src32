@@ -1,0 +1,34 @@
+//! CGE のゲーム。エディタで置いたシーンを表示し、tag 1 のエンティティを矢印キーで動かす。Esc で終了。
+//! ロジックは `update` に書く（doc/spec_CGE.md §13）。
+#![no_std]
+
+extern crate alloc;
+
+use cge::Fx;
+use cge::world::World;
+use cge_fnd::player::{self, Game, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_UP, Keys};
+
+fnd::main!(run);
+
+struct MyGame;
+
+impl Game for MyGame {
+    fn update(&mut self, world: &mut World, keys: &Keys) {
+        let step = Fx::from_int(2);
+        let axis = |plus: u8, minus: u8| match (keys.down(plus), keys.down(minus)) {
+            (true, false) => step,
+            (false, true) => -step,
+            _ => Fx::ZERO,
+        };
+        let (dx, dy) = (axis(KEY_RIGHT, KEY_LEFT), axis(KEY_DOWN, KEY_UP));
+        for actor in world.tagged(1) {
+            actor.position[0] += dx;
+            actor.position[1] += dy;
+        }
+    }
+}
+
+fn run() -> i32 {
+    // CGE_PACK_PATH はビルドが与える（ディスク上の data.cgp の場所）。
+    player::run(env!("CGE_PACK_PATH"), None, &mut MyGame)
+}

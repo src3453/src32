@@ -32,7 +32,7 @@ fn capacity() -> u32 {
     DEFAULT_CAPACITY
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EntityDef {
     /// スプライトのアセット名（`sprite` か `model` のどちらか一方、または両方なし）。
@@ -65,18 +65,42 @@ pub struct EntityDef {
     pub flip_v: bool,
 }
 
+/// 何も指定しないエンティティ。`scale` は YAML の省略時と同じ 1（0 だとモデルが描けない）。
+impl Default for EntityDef {
+    fn default() -> Self {
+        EntityDef {
+            sprite: None,
+            model: None,
+            tag: 0,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            rot: [0.0; 3],
+            scale: one(),
+            palette: 0,
+            priority: 0,
+            frame: 0,
+            flip_h: false,
+            flip_v: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SceneFile {
     #[serde(default = "capacity")]
     pub capacity: u32,
+    /// 背景にするタイルマップの名前（`cge.yaml` の `maps` のファイル名）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map: Option<String>,
     #[serde(default)]
     pub entities: Vec<EntityDef>,
 }
 
 impl Default for SceneFile {
     fn default() -> Self {
-        SceneFile { capacity: DEFAULT_CAPACITY, entities: Vec::new() }
+        SceneFile { capacity: DEFAULT_CAPACITY, map: None, entities: Vec::new() }
     }
 }
 
@@ -150,6 +174,12 @@ pub fn encode(scene: &SceneFile, mut exists: impl FnMut(u32, &str) -> bool) -> R
         out.push(e.priority);
         out.extend_from_slice(&e.frame.to_be_bytes());
     }
+    if let Some(map) = &scene.map {
+        if !exists(super::kind::TILEMAP, map) {
+            return Err(format!("unknown tile map {map:?}"));
+        }
+        out.extend_from_slice(&name_id(map).to_be_bytes());
+    }
     Ok(out)
 }
 
@@ -172,6 +202,7 @@ mod tests {
     fn record_layout() {
         let s = SceneFile {
             capacity: 16,
+            map: None,
             entities: vec![EntityDef {
                 sprite: Some("ship".into()),
                 tag: 7,
@@ -204,7 +235,7 @@ mod tests {
     #[test]
     fn validation() {
         let base = EntityDef { sprite: Some("a".into()), ..Default::default() };
-        let scene = |e: EntityDef| SceneFile { capacity: 4, entities: vec![e] };
+        let scene = |e: EntityDef| SceneFile { capacity: 4, map: None, entities: vec![e] };
         assert!(encode(&scene(base.clone()), |_, _| false).unwrap_err().contains("unknown sprite"));
         let both = EntityDef { model: Some("m".into()), ..base.clone() };
         assert!(encode(&scene(both), |_, _| true).unwrap_err().contains("exclusive"));
@@ -212,7 +243,7 @@ mod tests {
         assert!(encode(&scene(bad), |_, _| true).unwrap_err().contains("palette"));
         let far = EntityDef { x: 1e6, ..base.clone() };
         assert!(encode(&scene(far), |_, _| true).is_err());
-        let over = SceneFile { capacity: 1, entities: vec![base.clone(), base] };
+        let over = SceneFile { capacity: 1, map: None, entities: vec![base.clone(), base] };
         assert!(encode(&over, |_, _| true).unwrap_err().contains("capacity"));
     }
 }

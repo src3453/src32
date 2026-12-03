@@ -2,6 +2,10 @@
 //! `/dev/sgc`、`/dev/fb0`、`/dev/input` の呼び出しを Rust の型で包む。エンジン本体（`cge`）はここに依存しない。
 #![no_std]
 
+extern crate alloc;
+
+pub mod player;
+
 use cge::sprite::{ENTRY_BYTES, SpriteTable};
 use fnd::{Result, check, sys};
 
@@ -9,7 +13,10 @@ const OP_SGC_SPRITE_INIT: u32 = 0x1204;
 const OP_SGC_SAT_WRITE: u32 = 0x1205;
 const OP_SGC_PATTERN_WRITE: u32 = 0x1206;
 const OP_SGC_SET_RESOLUTION: u32 = 0x1207;
+const OP_FB_SET_FORMAT: u32 = 0x1101;
 const OP_FB_CLUT_WRITE: u32 = 0x1103;
+const OP_SGC_SET_OUTPUT: u32 = 0x1201;
+const OP_ST_SEEK: u32 = 0x0003;
 const OP_FB_WAIT_VSYNC: u32 = 0x1104;
 const OP_ST_WRITE: u32 = 0x0002;
 const OP_INPUT_GET_STATE: u32 = 0x1500;
@@ -113,6 +120,11 @@ impl Sgc {
         self.dev.call(OP_SGC_PATTERN_WRITE, [offset, 0, 0, 0], data, &mut []).map(|_| ())
     }
 
+    /// 出力 GP 0〜7（大きいほど手前）。
+    pub fn set_output(&self, gp: u32) -> Result<()> {
+        self.dev.call(OP_SGC_SET_OUTPUT, [gp, 0, 0, 0], &[], &mut []).map(|_| ())
+    }
+
     pub fn set_resolution(&self, high: bool) -> Result<()> {
         self.dev.call(OP_SGC_SET_RESOLUTION, [high as u32, 0, 0, 0], &[], &mut []).map(|_| ())
     }
@@ -155,7 +167,7 @@ impl Sgc {
     }
 }
 
-/// `/dev/fb0`（CLUT と VSync 待ち）。
+/// `/dev/fb0`（背景ビットマップ、CLUT、VSync 待ち）。
 pub struct Frame {
     dev: Device,
 }
@@ -163,6 +175,21 @@ pub struct Frame {
 impl Frame {
     pub fn open() -> Result<Frame> {
         Ok(Frame { dev: Device::open(c"/dev/fb0", sys::FND_OPEN_WRITE)? })
+    }
+
+    /// 320×240 の RGB555 ビットマップにする（位置は 0 に戻る）。
+    pub fn set_format_rgb555(&self) -> Result<()> {
+        self.dev.call(OP_FB_SET_FORMAT, [1, 0, 0, 0], &[], &mut []).map(|_| ())
+    }
+
+    /// 画素の書き込み位置（byte、先頭から）。
+    pub fn seek(&self, offset: u32) -> Result<()> {
+        self.dev.call(OP_ST_SEEK, [0, 0, offset, 0], &[], &mut []).map(|_| ())
+    }
+
+    /// 現在の位置へ画素を書く。1 回は 4096 byte まで。
+    pub fn write(&self, pixels: &[u8]) -> Result<()> {
+        self.dev.call(OP_ST_WRITE, [0; 4], pixels, &mut []).map(|_| ())
     }
 
     /// `rgb` は 3 byte × 色数。

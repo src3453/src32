@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use super::convert::{self, TileFormat};
 use super::png;
-use super::project::{self, AssetKind, Project};
+use super::project::{self, AssetDef, AssetKind, Project};
 use super::scene::{EntityDef, SceneFile};
 use super::tilemap::{self, MapFile};
 
@@ -80,7 +80,7 @@ impl Editor {
         if dir.join("cge.yaml").exists() {
             return Err(format!("{} already has a cge.yaml", dir.display()));
         }
-        for d in ["assets", "scenes"] {
+        for d in ["assets", "scenes", "game/src"] {
             std::fs::create_dir_all(dir.join(d)).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         let project = Project {
@@ -94,6 +94,7 @@ impl Editor {
         };
         let w = |p: PathBuf, t: String| std::fs::write(&p, t).map_err(|e| format!("{}: {e}", p.display()));
         w(dir.join("scenes/main.yaml"), SceneFile::default().to_yaml()?)?;
+        w(dir.join("game/src/lib.rs"), super::game::template().to_string())?;
         w(dir.join("cge.yaml"), project.to_yaml()?)?;
         Editor::open(dir)
     }
@@ -425,6 +426,87 @@ impl Editor {
         Ok(())
     }
 
+    /// ファイルをアセットとして加える。`source` がプロジェクトの外なら `assets/` へコピーする。
+    /// 変換できることを確かめてから `cge.yaml` に足す（失敗したら何も変えない）。
+    /// 最初のパレットは、プロジェクトの既定のパレット（`palettes:`）になる。
+    pub fn import_asset(&mut self, mut def: AssetDef, source: &Path) -> Result<(), String> {
+        let name = def.name.clone();
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            return Err("an asset needs a name without spaces".into());
+        }
+        if self.project.assets.iter().any(|a| a.name == name) {
+            return Err(format!("asset {name:?} already exists"));
+        }
+        let data = std::fs::read(source).map_err(|e| format!("{}: {e}", source.display()))?;
+        let dir = std::path::absolute(&self.dir).map_err(|e| e.to_string())?;
+        let full = std::path::absolute(source).map_err(|e| e.to_string())?;
+        let mut copied = None;
+        def.source = match full.strip_prefix(&dir) {
+            Ok(inside) => inside.to_path_buf(),
+            Err(_) => {
+                let file = full.file_name().ok_or("the source has no file name")?;
+                let relative = Path::new("assets").join(file);
+                let target = self.dir.join(&relative);
+                match std::fs::read(&target) {
+                    Ok(old) if old == data => {}
+                    Ok(_) => return Err(format!("{} already exists with other contents", target.display())),
+                    Err(_) => {
+                        std::fs::create_dir_all(self.dir.join("assets")).map_err(|e| e.to_string())?;
+                        std::fs::write(&target, &data).map_err(|e| format!("{}: {e}", target.display()))?;
+                        copied = Some(target);
+                    }
+                }
+                relative
+            }
+        };
+        // Paths in cge.yaml use '/' on every host.
+        def.source = PathBuf::from(def.source.to_string_lossy().replace('\\', "/"));
+        let mut candidate = self.project.clone();
+        if def.kind == AssetKind::Pal && candidate.palettes.is_none() {
+            candidate.palettes = Some(def.source.clone());
+        } else {
+            candidate.assets.push(def);
+        }
+        let assets_only = Project { scenes: vec![], maps: vec![], ..candidate.clone() };
+        if let Err(e) = project::build_project(&assets_only, &self.dir) {
+            if let Some(file) = copied {
+                let _ = std::fs::remove_file(file);
+            }
+            return Err(e);
+        }
+        self.project = candidate;
+        self.project_dirty = true;
+        Ok(())
+    }
+
+    /// アセットを `cge.yaml` から外す（ファイルは残す）。シーンやマップが使っていれば拒む。
+    pub fn remove_asset(&mut self, name: &str) -> Result<(), String> {
+        let Some(i) = self.project.assets.iter().position(|a| a.name == name) else {
+            return Err(format!("unknown asset {name:?}"));
+        };
+        let kind = self.project.assets[i].kind;
+        let used = match kind {
+            AssetKind::Spr => self.scenes.iter().any(|s| s.file.entities.iter().any(|e| e.sprite.as_deref() == Some(name))),
+            AssetKind::Model => self.scenes.iter().any(|s| s.file.entities.iter().any(|e| e.model.as_deref() == Some(name))),
+            AssetKind::Tileset => self.maps.iter().any(|m| m.file.tileset == name),
+            AssetKind::Pal => self.project.assets.iter().any(|a| a.palette.as_deref() == Some(name)),
+            AssetKind::Tex | AssetKind::Music => false,
+        };
+        if used {
+            return Err(format!("asset {name:?} is in use"));
+        }
+        self.project.assets.remove(i);
+        self.project_dirty = true;
+        Ok(())
+    }
+
+    /// 現在のシーンの背景にするマップ。
+    pub fn set_scene_map(&mut self, map: Option<String>) {
+        if self.scene().is_some_and(|d| d.file.map != map) {
+            self.edit(|s| s.map = map);
+        }
+    }
+
     /// 保存してから `build/data.cgp` を作る。報告の行を返す。
     pub fn build(&mut self) -> Result<Vec<String>, String> {
         self.save()?;
@@ -507,6 +589,54 @@ mod tests {
 
     fn sprite_def(name: &str) -> EntityDef {
         EntityDef { sprite: Some(name.into()), ..Default::default() }
+    }
+
+    #[test]
+    fn import_remove_assets_and_scene_map() {
+        let d = tmpdir("assets");
+        let outside = tmpdir("assets-src");
+        std::fs::create_dir_all(&outside).unwrap();
+        let mut e = Editor::create(&d, "demo").unwrap();
+        assert!(d.join("game/src/lib.rs").is_file());
+        std::fs::write(outside.join("main.pal"), "#000000\n#ff0000\n").unwrap();
+        std::fs::write(outside.join("ship.png"), png::encode_rgba(4, 4, &[255u8; 64])).unwrap();
+        std::fs::write(outside.join("bad.obj"), "v 0 0 0\n").unwrap();
+        let def = |name: &str, kind| AssetDef {
+            name: name.into(),
+            kind,
+            source: PathBuf::new(),
+            frame_w: None,
+            frame_h: None,
+            palette: None,
+            group: 0,
+            collider: None,
+            texture: 0,
+            tile_w: None,
+            tile_h: None,
+            format: None,
+            attrs: Default::default(),
+            color: "#FFFFFFFF".into(),
+        };
+        e.import_asset(def("main", AssetKind::Pal), &outside.join("main.pal")).unwrap();
+        assert_eq!(e.project.palettes, Some(PathBuf::from("assets/main.pal")));
+        e.import_asset(def("ship", AssetKind::Spr), &outside.join("ship.png")).unwrap();
+        assert_eq!(e.project.assets[0].source, PathBuf::from("assets/ship.png"));
+        assert!(e.import_asset(def("ship", AssetKind::Spr), &outside.join("ship.png")).is_err());
+        // A file that cannot be converted is not added and not left in assets/.
+        assert!(e.import_asset(def("bad", AssetKind::Model), &outside.join("bad.obj")).is_err());
+        assert!(!d.join("assets/bad.obj").exists());
+        e.add_entity(sprite_def("ship"));
+        assert!(e.remove_asset("ship").unwrap_err().contains("in use"));
+        e.set_scene_map(Some("level".into()));
+        assert_eq!(e.scene().unwrap().file.map.as_deref(), Some("level"));
+        assert!(e.undo());
+        assert_eq!(e.scene().unwrap().file.map, None);
+        assert!(e.undo());
+        e.remove_asset("ship").unwrap();
+        e.save().unwrap();
+        assert!(Editor::open(&d).unwrap().project.assets.is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     #[test]

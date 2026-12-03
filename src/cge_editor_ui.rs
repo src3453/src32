@@ -2,14 +2,46 @@
 //! All state changes go through `cpt32::cge::editor::Editor`, which is covered by host tests.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::mpsc;
 
 use cpt32::cge::editor::{Editor, Preview};
-use cpt32::cge::project::AssetKind;
+use cpt32::cge::game;
+use cpt32::cge::preview::{self, ModelSet};
+use cpt32::cge::project::{AssetDef, AssetKind};
 use cpt32::cge::scene::EntityDef;
 use imgui::{Condition, Key, MouseButton, Ui};
 
 /// 2D view size in scene pixels (spec §2.1: 320x240 or 640x480).
 const SCREEN: [f32; 2] = [320.0, 240.0];
+
+const KINDS: [(&str, AssetKind); 6] = [
+    ("sprite (png)", AssetKind::Spr),
+    ("tileset (png)", AssetKind::Tileset),
+    ("model (obj)", AssetKind::Model),
+    ("texture (png)", AssetKind::Tex),
+    ("palette (pal/png)", AssetKind::Pal),
+    ("music (sgub)", AssetKind::Music),
+];
+
+/// The "Add asset" window.
+#[derive(Default)]
+struct ImportForm {
+    open: bool,
+    kind: usize,
+    name: String,
+    source: String,
+    width: i32,
+    height: i32,
+    group: i32,
+    error: String,
+}
+
+enum JobMessage {
+    Line(String),
+    Done(Result<Child, String>),
+}
 
 pub struct App {
     pub ed: Editor,
@@ -24,11 +56,18 @@ pub struct App {
     show_attrs: bool,
     new_map: String,
     resize_to: [i32; 2],
+    import: ImportForm,
+    /// A running "build and run".
+    job: Option<mpsc::Receiver<JobMessage>>,
+    emulator: Option<Child>,
+    models: Option<Result<ModelSet, String>>,
+    /// The entities the model preview was rendered from, and its RGBA.
+    model_view: (Vec<EntityDef>, Vec<u8>),
 }
 
 impl App {
     pub fn new(ed: Editor) -> Self {
-        App { ed, previews: HashMap::new(), zoom: 2.0, new_scene: String::new(), log: vec![], drag: None, tilesets: HashMap::new(), tile_sel: 1, fill_tool: false, show_attrs: true, new_map: String::new(), resize_to: [0, 0] }
+        App { ed, previews: HashMap::new(), zoom: 2.0, new_scene: String::new(), log: vec![], drag: None, tilesets: HashMap::new(), tile_sel: 1, fill_tool: false, show_attrs: true, new_map: String::new(), resize_to: [0, 0], import: ImportForm { width: 16, height: 16, ..Default::default() }, job: None, emulator: None, models: None, model_view: Default::default() }
     }
 
     fn say(&mut self, line: impl Into<String>) {
@@ -64,9 +103,16 @@ impl App {
         }
     }
 
-    fn build(&mut self) {
+    /// Forget everything converted from asset files.
+    fn reload_assets(&mut self) {
         self.previews.clear();
         self.tilesets.clear();
+        self.models = None;
+        self.model_view = Default::default();
+    }
+
+    fn build(&mut self) {
+        self.reload_assets();
         match self.ed.build() {
             Ok(lines) => {
                 self.say("--- build ok ---");
@@ -78,7 +124,162 @@ impl App {
         }
     }
 
+    /// Saves, then builds the game and starts the emulator on a worker thread.
+    fn build_and_run(&mut self) {
+        if self.job.is_some() {
+            self.say("a build is already running");
+            return;
+        }
+        if let Err(e) = self.ed.save() {
+            self.say(format!("save failed: {e}"));
+            return;
+        }
+        self.stop_emulator();
+        let (tx, rx) = mpsc::channel();
+        let dir = self.ed.dir.clone();
+        std::thread::spawn(move || {
+            let options = game::Options::from_env();
+            let lines = tx.clone();
+            let mut log = move |line: &str| {
+                let _ = lines.send(JobMessage::Line(line.to_string()));
+            };
+            let result = game::build_game(&dir, &options, &mut log)
+                .and_then(|built| game::launch(&dir, &built, &options, &mut log));
+            let _ = tx.send(JobMessage::Done(result));
+        });
+        self.job = Some(rx);
+    }
+
+    fn stop_emulator(&mut self) {
+        if let Some(mut child) = self.emulator.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    fn poll_job(&mut self) {
+        loop {
+            let Some(rx) = &self.job else { return };
+            match rx.try_recv() {
+                Ok(JobMessage::Line(line)) => self.say(line),
+                Ok(JobMessage::Done(result)) => {
+                    self.job = None;
+                    match result {
+                        Ok(child) => {
+                            self.emulator = Some(child);
+                            self.say("--- running");
+                        }
+                        Err(e) => self.say(format!("build and run failed: {e}")),
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.job = None;
+                    self.say("build and run stopped unexpectedly");
+                }
+            }
+        }
+    }
+
+    /// A file dropped on the window fills the "Add asset" form.
+    pub fn dropped_file(&mut self, path: &Path) {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let kind = match ext.as_str() {
+            "obj" => AssetKind::Model,
+            "pal" => AssetKind::Pal,
+            "sgub" => AssetKind::Music,
+            _ => AssetKind::Spr,
+        };
+        self.import.kind = KINDS.iter().position(|k| k.1 == kind).unwrap_or(0);
+        self.import.name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        self.import.source = path.display().to_string();
+        self.import.error.clear();
+        self.import.open = true;
+    }
+
+    fn import_window(&mut self, ui: &Ui) {
+        if !self.import.open {
+            return;
+        }
+        let mut open = true;
+        let mut submit = false;
+        let f = &mut self.import;
+        ui.window("Add asset").opened(&mut open).size([460.0, 240.0], Condition::FirstUseEver).position([360.0, 200.0], Condition::FirstUseEver).build(|| {
+            if let Some(_c) = ui.begin_combo("kind", KINDS[f.kind].0) {
+                for (i, (label, _)) in KINDS.iter().enumerate() {
+                    if ui.selectable_config(label).selected(i == f.kind).build() {
+                        f.kind = i;
+                    }
+                }
+            }
+            ui.input_text("file", &mut f.source).hint("path, or drop a file on the window").build();
+            ui.input_text("name", &mut f.name).build();
+            if matches!(KINDS[f.kind].1, AssetKind::Spr | AssetKind::Tileset) {
+                ui.input_int("frame width", &mut f.width).build();
+                ui.input_int("frame height", &mut f.height).build();
+            }
+            if KINDS[f.kind].1 == AssetKind::Spr {
+                ui.slider("palette group", 0, 7, &mut f.group);
+            }
+            submit = ui.button("Add");
+            if !f.error.is_empty() {
+                ui.text_wrapped(&f.error);
+            }
+        });
+        self.import.open = open;
+        if submit {
+            let f = &self.import;
+            let kind = KINDS[f.kind].1;
+            let size = |v: i32| Some(v.max(0) as usize);
+            let def = AssetDef {
+                name: f.name.trim().to_string(),
+                kind,
+                source: PathBuf::new(),
+                frame_w: size(f.width).filter(|_| kind == AssetKind::Spr),
+                frame_h: size(f.height).filter(|_| kind == AssetKind::Spr),
+                palette: None,
+                group: if kind == AssetKind::Spr { f.group.clamp(0, 7) as usize } else { 0 },
+                collider: None,
+                texture: 0,
+                tile_w: size(f.width).filter(|_| kind == AssetKind::Tileset),
+                tile_h: size(f.height).filter(|_| kind == AssetKind::Tileset),
+                format: None,
+                attrs: Default::default(),
+                color: "#FFFFFFFF".into(),
+            };
+            let source = PathBuf::from(f.source.trim().trim_matches('"'));
+            match self.ed.import_asset(def, &source) {
+                Ok(()) => {
+                    self.say(format!("added {}", source.display()));
+                    self.import.open = false;
+                    self.reload_assets();
+                }
+                Err(e) => self.import.error = e,
+            }
+        }
+    }
+
+    /// Re-renders the models with the emulator's VPU when the entities changed.
+    fn update_model_view(&mut self, entities: &[EntityDef]) {
+        if self.models.is_none() {
+            let r = ModelSet::load(&self.ed.project, &self.ed.dir);
+            if let Err(e) = &r {
+                self.log.push(format!("3D preview: {e}"));
+            }
+            self.models = Some(r);
+            self.model_view = Default::default();
+        }
+        let wanted: Vec<EntityDef> = entities.iter().filter(|e| e.model.is_some()).cloned().collect();
+        if let Some(Ok(set)) = &self.models {
+            if self.model_view.0 != wanted || self.model_view.1.is_empty() {
+                self.model_view.1 = set.render(&wanted);
+                self.model_view.0 = wanted;
+            }
+        }
+    }
+
     pub fn draw(&mut self, ui: &Ui) {
+        self.poll_job();
         self.shortcuts(ui);
         self.menu(ui);
         let [w, h] = ui.io().display_size;
@@ -115,9 +316,13 @@ impl App {
                     ui.set_scroll_here_y();
                 }
             });
+        self.import_window(ui);
     }
 
     fn shortcuts(&mut self, ui: &Ui) {
+        if ui.is_key_pressed_no_repeat(Key::F5) {
+            self.build_and_run();
+        }
         if ui.io().want_text_input {
             return;
         }
@@ -144,6 +349,17 @@ impl App {
                 if ui.menu_item_config("Build data.cgp").build() {
                     self.build();
                 }
+                if ui.menu_item_config("Add asset...").build() {
+                    self.import.open = true;
+                }
+            }
+            if let Some(_m) = ui.begin_menu("Run") {
+                if ui.menu_item_config("Build and run").shortcut("F5").enabled(self.job.is_none()).build() {
+                    self.build_and_run();
+                }
+                if ui.menu_item_config("Stop emulator").enabled(self.emulator.is_some()).build() {
+                    self.stop_emulator();
+                }
             }
             if let Some(_m) = ui.begin_menu("Edit") {
                 if ui.menu_item_config("Undo").shortcut("Ctrl+Z").build() {
@@ -158,6 +374,9 @@ impl App {
                 if ui.menu_item_config("Delete").shortcut("Del").build() {
                     self.ed.remove_selected();
                 }
+            }
+            if ui.menu_item_config(if self.job.is_some() { "Building..." } else { "[ Build & Run  F5 ]" }).enabled(self.job.is_none()).build() {
+                self.build_and_run();
             }
             let dirty = if self.ed.is_dirty() { " *" } else { "" };
             ui.text(format!("   {}{}", self.ed.project.name, dirty));
@@ -211,6 +430,11 @@ impl App {
             }
         }
         ui.separator();
+        if ui.button("Add asset...") {
+            self.import.open = true;
+        }
+        ui.separator();
+        let mut remove = None;
         for (title, kind) in [
             ("Palettes", AssetKind::Pal),
             ("Sprites", AssetKind::Spr),
@@ -225,7 +449,14 @@ impl App {
             }
             ui.text(title);
             for n in names {
-                ui.bullet_text(&n);
+                if ui.small_button(format!("x##{n}")) {
+                    remove = Some(n.clone());
+                }
+                if ui.is_item_hovered() {
+                    ui.tooltip_text("remove from cge.yaml (the file stays)");
+                }
+                ui.same_line();
+                ui.text(&n);
                 if kind == AssetKind::Spr && ui.is_item_hovered() {
                     let p = self.preview(&n, 0).map(|p| (p.width, p.height, p.rgba.clone()));
                     ui.tooltip(|| match &p {
@@ -240,8 +471,14 @@ impl App {
             }
             ui.separator();
         }
+        if let Some(name) = remove {
+            match self.ed.remove_asset(&name) {
+                Ok(()) => self.reload_assets(),
+                Err(e) => self.say(e),
+            }
+        }
         if self.ed.project.assets.is_empty() {
-            ui.text_wrapped("No assets. Add them to `assets:` in cge.yaml (see doc/spec_CGE.md §13.1), then reopen.");
+            ui.text_wrapped("No assets yet. Use \"Add asset...\" or drop a file on the window.");
         }
     }
 
@@ -276,50 +513,96 @@ impl App {
         let origin = ui.cursor_screen_pos();
         let avail = ui.content_region_avail();
         let size = [SCREEN[0] * z, SCREEN[1] * z];
-        let dl = ui.get_window_draw_list();
-        dl.add_rect(origin, [origin[0] + size[0], origin[1] + size[1]], [0.08, 0.09, 0.12, 1.0]).filled(true).build();
-        let mut g = 0.0;
-        while g <= SCREEN[0] {
-            dl.add_line([origin[0] + g * z, origin[1]], [origin[0] + g * z, origin[1] + size[1]], [1.0, 1.0, 1.0, 0.05]).build();
-            g += 16.0;
-        }
-        g = 0.0;
-        while g <= SCREEN[1] {
-            dl.add_line([origin[0], origin[1] + g * z], [origin[0] + size[0], origin[1] + g * z], [1.0, 1.0, 1.0, 0.05]).build();
-            g += 16.0;
-        }
-        dl.add_rect(origin, [origin[0] + size[0], origin[1] + size[1]], [0.5, 0.5, 0.6, 1.0]).build();
-
         let entities = self.ed.scene().map(|d| d.file.entities.clone()).unwrap_or_default();
-        // sort by priority so higher priority draws later (on top); keep original index for picking
+        let background = self
+            .ed
+            .scene()
+            .and_then(|d| d.file.map.as_ref())
+            .and_then(|name| self.ed.maps.iter().find(|m| &m.name == name))
+            .map(|m| (m.file.tileset.clone(), m.file.width, m.file.height, m.file.cells().unwrap_or_default()));
+        if let Some((tileset, ..)) = &background {
+            self.ensure_tileset(tileset);
+        }
+        self.update_model_view(&entities);
+        // Selection and picking rectangles, found before the draw list is borrowed.
         let mut order: Vec<usize> = (0..entities.len()).collect();
-        order.sort_by_key(|&i| entities[i].priority);
+        // models are under the sprites; higher priority sprites draw later (on top)
+        order.sort_by_key(|&i| (entities[i].model.is_none(), entities[i].priority));
         let mut rects: Vec<(usize, [f32; 2], [f32; 2])> = Vec::new();
+        let mut sprites = Vec::new();
         for &i in &order {
             let e = &entities[i];
-            let p = [origin[0] + e.x as f32 * z, origin[1] + e.y as f32 * z];
+            let mut p = [origin[0] + e.x as f32 * z, origin[1] + e.y as f32 * z];
             let mut extent = [16.0 * z, 16.0 * z];
             if let Some(name) = &e.sprite {
                 if let Some(pv) = self.preview(name, e.frame as usize) {
-                    let sc = z * e.scale as f32;
-                    draw_pixels_flipped(&dl, p, sc, pv.width, pv.height, &pv.rgba, e.flip_h, e.flip_v);
+                    // the player draws whole-number scales 1..=4
+                    let sc = z * (e.scale.floor() as f32).clamp(1.0, 4.0);
                     extent = [pv.width as f32 * sc, pv.height as f32 * sc];
-                } else {
-                    dl.add_rect(p, [p[0] + extent[0], p[1] + extent[1]], [1.0, 0.3, 0.3, 1.0]).build();
+                    sprites.push((i, name.clone(), p, sc));
                 }
             } else if let Some(name) = &e.model {
-                let c = [p[0] + extent[0] / 2.0, p[1] + extent[1] / 2.0];
-                let r = extent[0] / 2.0;
-                dl.add_polyline(vec![[c[0], c[1] - r], [c[0] + r, c[1]], [c[0], c[1] + r], [c[0] - r, c[1]], [c[0], c[1] - r]], [0.4, 0.8, 1.0, 1.0]).build();
-                dl.add_text([p[0], p[1] + extent[1]], [0.4, 0.8, 1.0, 1.0], name);
-            } else {
-                dl.add_rect(p, [p[0] + extent[0], p[1] + extent[1]], [0.6, 0.6, 0.6, 1.0]).build();
-            }
-            if self.ed.selected == Some(i) {
-                dl.add_rect([p[0] - 1.0, p[1] - 1.0], [p[0] + extent[0] + 1.0, p[1] + extent[1] + 1.0], [1.0, 0.9, 0.2, 1.0]).build();
+                if let (Some(Ok(set)), Some((x, y, unit))) = (&self.models, preview::screen_position(e)) {
+                    // the model's origin is the entity position; cover its bounding sphere
+                    let r = (set.radius(name) * e.scale.abs() * unit) as f32 * 0.7;
+                    p = [origin[0] + (x as f32 - r) * z, origin[1] + (y as f32 - r) * z];
+                    extent = [2.0 * r * z, 2.0 * r * z];
+                }
             }
             rects.push((i, p, extent));
         }
+
+        let dl = ui.get_window_draw_list();
+        let end = [origin[0] + size[0], origin[1] + size[1]];
+        dl.add_rect(origin, end, [0.08, 0.09, 0.12, 1.0]).filled(true).build();
+        dl.with_clip_rect_intersect(origin, end, || {
+            if let Some((tileset, width, height, cells)) = &background {
+                if let Some(Ok(tiles)) = self.tilesets.get(tileset) {
+                    let (tw, th) = tiles.first().map_or((16, 16), |t| (t.width, t.height));
+                    for y in 0..(*height).min(SCREEN[1] as usize / th + 1) {
+                        for x in 0..(*width).min(SCREEN[0] as usize / tw + 1) {
+                            if let Some(t) = cells.get(y * width + x).and_then(|&c| tiles.get(c as usize)) {
+                                let p = [origin[0] + (x * tw) as f32 * z, origin[1] + (y * th) as f32 * z];
+                                draw_pixels(&dl, p, z, t.width, t.height, &t.rgba);
+                            }
+                        }
+                    }
+                }
+            }
+            let mut g = 0.0;
+            while g <= SCREEN[0] {
+                dl.add_line([origin[0] + g * z, origin[1]], [origin[0] + g * z, end[1]], [1.0, 1.0, 1.0, 0.05]).build();
+                g += 16.0;
+            }
+            g = 0.0;
+            while g <= SCREEN[1] {
+                dl.add_line([origin[0], origin[1] + g * z], [end[0], origin[1] + g * z], [1.0, 1.0, 1.0, 0.05]).build();
+                g += 16.0;
+            }
+            if !self.model_view.1.is_empty() {
+                draw_pixels(&dl, origin, z, preview::WIDTH, preview::HEIGHT, &self.model_view.1);
+            }
+            for (i, name, p, sc) in &sprites {
+                let e = &entities[*i];
+                if let Some(Ok(pv)) = self.previews.get(&(name.clone(), e.frame as usize)) {
+                    draw_pixels_flipped(&dl, *p, *sc, pv.width, pv.height, &pv.rgba, e.flip_h, e.flip_v);
+                }
+            }
+            for (i, p, extent) in &rects {
+                let e = &entities[*i];
+                let missing = e.sprite.is_some() && !sprites.iter().any(|s| s.0 == *i);
+                let corner = [p[0] + extent[0], p[1] + extent[1]];
+                if missing {
+                    dl.add_rect(*p, corner, [1.0, 0.3, 0.3, 1.0]).build();
+                } else if e.sprite.is_none() && e.model.is_none() {
+                    dl.add_rect(*p, corner, [0.6, 0.6, 0.6, 1.0]).build();
+                }
+                if self.ed.selected == Some(*i) {
+                    dl.add_rect([p[0] - 1.0, p[1] - 1.0], [corner[0] + 1.0, corner[1] + 1.0], [1.0, 0.9, 0.2, 1.0]).build();
+                }
+            }
+        });
+        dl.add_rect(origin, end, [0.5, 0.5, 0.6, 1.0]).build();
 
         ui.invisible_button("canvas", [size[0].min(avail[0]).max(1.0), size[1].min(avail[1] - 30.0).max(1.0)]);
         let mouse = ui.io().mouse_pos;
@@ -472,6 +755,11 @@ impl App {
         }
         let Some(i) = self.ed.selected else {
             ui.text("Select an entity in the scene view.");
+            ui.separator();
+            let maps: Vec<String> = self.ed.maps.iter().map(|m| m.name.clone()).collect();
+            let mut map = self.ed.scene().and_then(|d| d.file.map.clone());
+            asset_combo(ui, "background", &maps, &mut map);
+            self.ed.set_scene_map(map);
             return;
         };
         let Some(mut e) = self.ed.scene().and_then(|d| d.file.entities.get(i).cloned()) else { return };

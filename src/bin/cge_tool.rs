@@ -4,17 +4,21 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use cpt32::cge::project;
+use cpt32::cge::{game, project};
 
 fn usage() -> ExitCode {
-    eprintln!("usage: cge-tool build <project-dir> [-o <out.cgp>]\n  default output: <project-dir>/build/data.cgp");
+    eprintln!(
+        "usage: cge-tool build <project-dir> [-o <out.cgp>]   assets only (default: <project-dir>/build/data.cgp)\n       cge-tool build-game <project-dir>              game.wax and the Foundation disk\n       cge-tool run <project-dir>                     build-game, then start cpt32"
+    );
     ExitCode::from(2)
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) != Some("build") {
-        return usage();
+    match args.first().map(String::as_str) {
+        Some("build") => {}
+        Some(command @ ("build-game" | "run")) if args.len() == 2 => return game_command(command == "run", &args[1]),
+        _ => return usage(),
     }
     let mut dir: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
@@ -49,6 +53,26 @@ fn main() -> ExitCode {
             println!("wrote {} ({} bytes)", out.display(), built.pack.len());
             ExitCode::SUCCESS
         }
+        Err(e) => {
+            eprintln!("cge-tool: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn game_command(run: bool, dir: &str) -> ExitCode {
+    let dir = PathBuf::from(dir);
+    let options = game::Options::from_env();
+    let mut log = |line: &str| println!("{line}");
+    let result = game::build_game(&dir, &options, &mut log).and_then(|built| {
+        if !run {
+            return Ok(());
+        }
+        let mut child = game::launch(&dir, &built, &options, &mut log)?;
+        child.wait().map(drop).map_err(|e| format!("cpt32: {e}"))
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("cge-tool: {e}");
             ExitCode::from(1)

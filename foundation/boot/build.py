@@ -448,7 +448,7 @@ def main(argv=None):
     for tree in (root, args.root):
         for host in sorted(p for p in tree.rglob("*") if p.is_file()) if tree else ():
             path = "/" + host.relative_to(tree).as_posix()
-            files[path] = (host.read_bytes(), MODE_EXEC if path.startswith(("/bin/", "/lib/")) else None)
+            files[path] = (host.read_bytes(), MODE_EXEC if path.startswith(("/bin/", "/lib/")) or path.endswith(".wax") else None)
     overlay_files(files, bins)
     disk = out / "foundation.img"
     temporary = disk.with_name(disk.name + ".tmp")

@@ -139,7 +139,7 @@ fn stem(p: &Path) -> Result<String, String> {
     p.file_stem().and_then(|s| s.to_str()).map(str::to_string).ok_or_else(|| format!("bad file name {}", p.display()))
 }
 
-fn parse_color(s: &str) -> Result<u32, String> {
+pub(crate) fn parse_color(s: &str) -> Result<u32, String> {
     let h = s.trim_start_matches('#');
     let ok = h.bytes().all(|b| b.is_ascii_hexdigit());
     match (h.len(), ok) {
@@ -256,14 +256,6 @@ pub fn build_project(project: &Project, dir: &Path) -> Result<Built, String> {
             AssetKind::Music => add(&mut pack, kind::MUSIC, "music", &a.name, read(&src).map_err(ctx)?)?,
         }
     }
-    for s in &project.scenes {
-        let name = stem(s)?;
-        let path = dir.join(s);
-        let text = String::from_utf8(read(&path)?).map_err(|e| format!("{}: {e}", path.display()))?;
-        let file = scene::SceneFile::from_yaml(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-        let data = scene::encode(&file, |k, n| pack.contains(k, n)).map_err(|e| format!("{}: {e}", path.display()))?;
-        add(&mut pack, kind::SCENE, "scene", &name, data)?;
-    }
     for m in &project.maps {
         let name = stem(m)?;
         let path = dir.join(m);
@@ -275,6 +267,14 @@ pub fn build_project(project: &Project, dir: &Path) -> Result<Built, String> {
             .find(|(n, _, _)| *n == map.tileset)
             .ok_or_else(|| ctx(format!("unknown tileset {:?} (declare it in `assets` as kind tileset)", map.tileset)))?;
         add(&mut pack, kind::TILEMAP, "map", &name, tilemap::encode(&map, *count, attrs).map_err(&ctx)?)?;
+    }
+    for s in &project.scenes {
+        let name = stem(s)?;
+        let path = dir.join(s);
+        let text = String::from_utf8(read(&path)?).map_err(|e| format!("{}: {e}", path.display()))?;
+        let file = scene::SceneFile::from_yaml(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let data = scene::encode(&file, |k, n| pack.contains(k, n)).map_err(|e| format!("{}: {e}", path.display()))?;
+        add(&mut pack, kind::SCENE, "scene", &name, data)?;
     }
     Ok(Built { pack: pack.build(), report })
 }

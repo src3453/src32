@@ -47,6 +47,8 @@ fn be16(b: &[u8]) -> u16 {
 #[derive(Clone, Copy, Debug)]
 pub struct Scene<'a> {
     pub capacity: u16,
+    /// 背景にするタイルマップの ID（レコードの後ろの任意の 4 byte）。
+    pub map: Option<u32>,
     records: &'a [u8],
     count: usize,
 }
@@ -62,7 +64,8 @@ impl<'a> Scene<'a> {
         }
         let end = count.checked_mul(RECORD_LEN).and_then(|n| n.checked_add(HEADER_LEN)).ok_or(SceneError::Truncated)?;
         let records = data.get(HEADER_LEN..end).ok_or(SceneError::Truncated)?;
-        Ok(Scene { capacity: capacity as u16, records, count })
+        let map = data.get(end..end + 4).map(be32);
+        Ok(Scene { capacity: capacity as u16, map, records, count })
     }
 
     pub fn len(&self) -> usize {
@@ -120,7 +123,11 @@ mod tests {
         let mut g = GOLDEN;
         g[12..16].copy_from_slice(&name_id("ship").to_be_bytes());
         let s = Scene::parse(&g).unwrap();
-        assert_eq!((s.capacity, s.len()), (16, 1));
+        assert_eq!((s.capacity, s.len(), s.map), (16, 1, None));
+        let mut with_map = [0u8; 52];
+        with_map[..48].copy_from_slice(&g);
+        with_map[48..].copy_from_slice(&name_id("level1").to_be_bytes());
+        assert_eq!(Scene::parse(&with_map).unwrap().map, Some(name_id("level1")));
         let r = s.record(0).unwrap();
         assert_eq!((r.kind, r.asset, r.tag), (ENTITY_SPRITE, name_id("ship"), 7));
         assert_eq!(r.position, [Fx(0x18000), Fx(-0x20000), Fx(0)]);

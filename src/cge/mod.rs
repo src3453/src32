@@ -6,8 +6,10 @@
 
 pub mod convert;
 pub mod editor;
+pub mod game;
 pub mod pack;
 pub mod png;
+pub mod preview;
 pub mod project;
 pub mod scene;
 pub mod tilemap;

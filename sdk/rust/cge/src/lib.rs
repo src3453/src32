@@ -18,6 +18,7 @@ pub mod tilemap;
 pub mod trig;
 pub mod vec;
 pub mod vpu;
+pub mod world;
 
 pub use fx::Fx;
 pub use resolution::Resolution;

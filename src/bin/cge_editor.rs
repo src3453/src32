@@ -248,6 +248,7 @@ impl ApplicationHandler for CgeEditor {
         );
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::DroppedFile(path) => self.app.dropped_file(&path),
             WindowEvent::Resized(size) => editor.resize(size),
             WindowEvent::RedrawRequested => editor.draw(&mut self.app),
             _ => {}

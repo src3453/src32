@@ -358,11 +358,11 @@ VRAM の各領域の持ち主はカーネルのドライバです。ユーザー
 - `SPR`: 16 byte のヘッダー（フレームの幅・高さ・枚数、当たり判定 `i16` ×4）の後に、フレームごとの 4bpp パターン（4 byte 境界）。色は、インデックス PNG なら番号そのまま（0 が透明、1〜7）、RGBA なら `palette` の `group` 番目の 8 色のうち最も近い色。
 - `TEX`: 幅・高さ（`u32`）の後に RGBA4444。`TEXTURE_UPLOAD` の ID の後ろのペイロードそのまま。
 - `MODEL`: 境界球（binary32 ×4）、三角形数、三角形（`MODEL_UPLOAD` の形式そのまま）。1 コマンドは 1 回の IPC に収まる必要があるため、三角形は 36 個まで（変換が拒否する）。
-- `SCENE`: 40 byte の固定長レコード（種類、アセット ID、tag、位置、回転、flags、拡大、パレット base、優先度、フレーム）。ゲストの読み込みは `cge::scene`。
+- `SCENE`: 40 byte の固定長レコード（種類、アセット ID、tag、位置、回転、flags、拡大、パレット base、優先度、フレーム）。シーンに背景のタイルマップ（YAML の `map:`）があれば、レコードの後ろにその ID（`u32`）が 1 個付く。ゲストの読み込みは `cge::scene`、実体（位置を持つ配列とカメラ）への展開は `cge::world`。パックでは、シーンより前にタイルマップを置く。
 - `TILESET`: 16 byte のヘッダー（タイルの幅・高さ `u16`、タイル数 `u32`、形式 `u16`（0 = RGB555、1 = INDEX8）、予約）の後にタイル（行優先の画素。RGB555 は `u16`、INDEX8 は 1 byte で「PNG のパレット番号 + 64」＝BG の 192 色、§8.4）。タイルは PNG のシートから左→右、上→下の順。INDEX8 はインデックス PNG が必要。RGB555 と INDEX8 のどちらも DMAC の BitBlt の source にそのまま使える並び。
 - `TILEMAP`: ヘッダー 16 byte（幅・高さ `u16`、tileset の ID `u32`、タイル数 `u32`、予約）、セル `u16` × 幅×高さ、タイルの属性 `u8` × タイル数。属性は `solid`=1、`platform`=2、`slope_l`=4、`slope_r`=8、`hazard`=16 で、`cge.yaml` のタイルセットの `attrs`（タイル番号 → 名前の列）から作る。ゲストの読み込みは `cge::tilemap`（`Tileset`、`Tilemap`、`attr_at_point`）。
 - 未実装の種類: `SFX`（`MUSIC` は SGUB をそのまま入れる）。glTF、`.tmx`、WAV の取り込みも未実装。
-- **BG の描画（DMA でビットマップへ貼る処理）、スクロール、タイルマップとの衝突判定の適用は未実装**。データ形式、変換、エディタ、読み込みまで。
+- BG は `cge_fnd::player` が `/dev/fb0` へ行単位で書いて描く（カメラが動いたときだけ描き直す）。RGB555 のタイルセットだけで、**INDEX8 の描画、DMAC による貼り付けとスクロール、タイルマップとの衝突判定の適用は未実装**。
 
 ### 11.3 ヒープ
 
@@ -548,6 +548,19 @@ assets:
 | ビルド | `cargo_src32.py` でゲームを WAX にし、パックを作り、Foundation のディスクイメージ（`foundation/boot/build.py --bin-dir`）に入れる |
 | 実行 | エミュレータのコアをエディタの中で動かし、ゲームを起動する。フレーム予算（§5.3）をサイクル数で表示する |
 
+**実装済み（ビルドして実行）**: エディタの「Build & Run」（F5、Run メニュー）は、保存してから別スレッドで次を行い、出力を Log に流します。`cge-tool build-game <dir>`（ビルドだけ）と `cge-tool run <dir>`（ビルドして起動）も同じ `src/cge/game.rs` を使います。
+
+1. `build/data.cgp` を作る。
+2. `foundation/boot/build.py` で Foundation を作り（`/lib/fnd.1.wal` を得る）、`cargo_src32.py` でゲームを `game.wax` にする。ソースは `<dir>/game/src/lib.rs`（`--new` が雛形を置く。無ければ `src/cge/template_game.rs.in`）。
+3. `/games/<name>/{game.wax,data.cgp}` と `/etc/autorun`（[Foundation API](spec_Foundation_API.md) §12）を入れたディスクを作る。`<name>` は `a-z 0-9 - _` の 32 文字まで。
+4. `cargo build --release --bin cpt32` の後、`build/run/` の設定とディスクのコピーで `cpt32` を起動する。前に起動したエミュレータは止める（Run → Stop emulator でも止められる）。
+
+Python、Clang、Cargo（`rust-src`）が必要です。環境変数 `PYTHON`、`CLANG`、`SRC32_ROOT` で上書きできます。
+
+ゲームの本体は `cge_fnd::player::run` で、背景、スプライト（256 枚まで）、モデルを毎フレーム描き、`Game::update` に `World` とキー入力を渡します。Esc で終了してシェルへ戻ります。テクスチャは 2042 テクセルまでです。雛形は tag 1 のエンティティを矢印キーで動かします。
+
+**実装済み（アセットと表示）**: 「Add asset...」（ウィンドウへのファイルのドロップでも開く）でファイルを `assets/` へコピーし、変換を確かめてから `cge.yaml` に載せます。一覧の `x` は `cge.yaml` から外します（使用中は拒否、ファイルは残す）。シーンの背景はインスペクタ（何も選んでいないとき）で選びます。2D ビューは背景、モデル、スプライトの順に描き、モデルはエミュレータの VPU（ソフトウェア）で描きます（`src/cge/preview.rs`）。表の残り（glTF、WAV、減色の提案、パレット編集、カメラとライト、コライダー表示、エディタ内でのエミュレータ実行、サイクル数の表示、タイルの属性の編集）は未実装です。入力欄への貼り付け（Ctrl+V）はできません。
+
 ### 13.3 実行中の更新（ホットリロード）
 
 最初の版は「ビルドして再起動」です。その後、UART をデバッグ用の経路にして、アセット（パックのエントリ）を実行中のゲームへ送り直す仕組みを足します（プロトコルは §15）。
@@ -560,7 +573,7 @@ assets:
 | 1 | §12.1 `/dev/input`、§12.2 `FB_WAIT_VSYNC` | testbench でキーボードとパッドの状態・イベント・GRAB を確かめる。console の既存テスト（`foundation/tests/shell`、`FND_MM=nommu` も）が通る |
 | 2 | `cge` の 2D、§12.3 SGC スプライト、`examples/cge-2d` | 見本の 2D ゲームが 60 fps（VSync の取りこぼしなし）で動く。**スプライトの影（`cge::sprite`）、プラットフォーム層（`sdk/rust/cge-fnd`）、見本（64 枚）は済み。タイルマップ（BG）は未実装** |
 | 3 | §12.4 `/dev/vpu`、`cge` の 3D、`examples/cge-3d` | **済み**。64 オブジェクトのシーンが 30 fps 以上で動く（計測で確定）。2026-12-03、`--cpu cached`、`examples/cge-3d` の 120 フレームは 227 VSync（31.7 fps）、`missed=107`、`max_gap=2` |
-| 4 | エディタ | 見本のゲームをエディタだけで作り直せる。**進行中。4a（済み）: `src/cge/`（PNG、パック、PAL／SPR／TEX／MODEL／SCENE の変換、`cge.yaml`）、`cge-tool build`、`cge::scene`。4b（一部）: `cge_editor`（imgui）で、シーンの切り替え・追加、2D ビューでのエンティティの選択・ドラッグ・追加・複製・削除、インスペクタ、アンドゥ／やり直し、保存、`data.cgp` のビルド、スプライトのプレビュー。見本は `examples/cge-sample`。タイルマップの編集（タイルパレット、描画、塗りつぶし、リサイズ、属性の重ね表示。4c）。未実装: BG の実行時の描画、3D プレビュー、ゲームのビルドと実行、ホットリロード、アセットの追加 UI（`cge.yaml` を直接編集）、ゲストがシーンからエンティティを生成する経路** |
+| 4 | エディタ | 見本のゲームをエディタだけで作り直せる。**進行中。済み: `src/cge/`（パックと変換、`cge.yaml`）、`cge-tool`、`cge_editor`（シーン、エンティティ、タイルマップの編集、アセットの追加と削除、背景の選択、モデルのプレビュー、ビルドして実行）、`cge::world` と `cge_fnd::player`（§13.2）。残り: ホットリロード（§13.3）、§13.2 の未実装の項目** |
 | 5 | スクリプト言語の決定 | Lua 5.5 と専用のバイトコードについて、1 命令あたりのサイクル数と典型的なゲームループのコストを測って選ぶ |
 
 フェーズ 0 の速度の計測は、`examples/bench-c-rust` と同じ方法（同じハーネス、PeC タイマー 0 の COUNT_LO）で行います。
