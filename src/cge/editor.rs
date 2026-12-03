@@ -3,8 +3,11 @@
 
 use std::path::{Path, PathBuf};
 
+use super::convert::{self, TileFormat};
+use super::png;
 use super::project::{self, AssetKind, Project};
 use super::scene::{EntityDef, SceneFile};
+use super::tilemap::{self, MapFile};
 
 pub struct SceneDoc {
     pub name: String,
@@ -15,11 +18,23 @@ pub struct SceneDoc {
     redo: Vec<SceneFile>,
 }
 
+pub struct MapDoc {
+    pub name: String,
+    pub path: PathBuf,
+    pub file: MapFile,
+    dirty: bool,
+    undo: Vec<MapFile>,
+    redo: Vec<MapFile>,
+}
+
 pub struct Editor {
     pub dir: PathBuf,
     pub project: Project,
     pub scenes: Vec<SceneDoc>,
     pub current: usize,
+    pub maps: Vec<MapDoc>,
+    /// `Some(i)` のとき、アンドゥ・やり直し・選択はタイルマップ `i` に対して働く。
+    pub map_mode: Option<usize>,
     /// 現在のシーンで選択中のエンティティ。
     pub selected: Option<usize>,
     pub project_dirty: bool,
@@ -50,7 +65,14 @@ impl Editor {
             let file = SceneFile::from_yaml(&text).map_err(|e| format!("{}: {e}", path.display()))?;
             scenes.push(SceneDoc { name: scene_name(rel), path, file, dirty: false, undo: vec![], redo: vec![] });
         }
-        Ok(Editor { dir: dir.to_path_buf(), project, scenes, current: 0, selected: None, project_dirty: false, group: None })
+        let mut maps = Vec::new();
+        for rel in &project.maps {
+            let path = dir.join(rel);
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let file = MapFile::from_yaml(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            maps.push(MapDoc { name: scene_name(rel), path, file, dirty: false, undo: vec![], redo: vec![] });
+        }
+        Ok(Editor { dir: dir.to_path_buf(), project, scenes, current: 0, maps, map_mode: None, selected: None, project_dirty: false, group: None })
     }
 
     /// 空のプロジェクト（`cge.yaml` と空のシーン 1 枚）を作って開く。既にあればエラー。
@@ -67,6 +89,7 @@ impl Editor {
             heap_bytes: 2 * 1024 * 1024,
             palettes: None,
             scenes: vec![PathBuf::from("scenes/main.yaml")],
+            maps: vec![],
             assets: vec![],
         };
         let w = |p: PathBuf, t: String| std::fs::write(&p, t).map_err(|e| format!("{}: {e}", p.display()));
@@ -80,7 +103,7 @@ impl Editor {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.project_dirty || self.scenes.iter().any(|s| s.dirty)
+        self.project_dirty || self.scenes.iter().any(|s| s.dirty) || self.maps.iter().any(|m| m.dirty)
     }
 
     /// 現在のシーンを変更する。変更前をアンドゥ用に保存し、やり直しを捨てる。
@@ -123,6 +146,13 @@ impl Editor {
 
     pub fn undo(&mut self) -> bool {
         self.group = None;
+        if let Some(m) = self.map_mode {
+            let Some(doc) = self.maps.get_mut(m) else { return false };
+            let Some(prev) = doc.undo.pop() else { return false };
+            doc.redo.push(std::mem::replace(&mut doc.file, prev));
+            doc.dirty = true;
+            return true;
+        }
         let Some(doc) = self.scenes.get_mut(self.current) else { return false };
         let Some(prev) = doc.undo.pop() else { return false };
         doc.redo.push(std::mem::replace(&mut doc.file, prev));
@@ -133,6 +163,13 @@ impl Editor {
 
     pub fn redo(&mut self) -> bool {
         self.group = None;
+        if let Some(m) = self.map_mode {
+            let Some(doc) = self.maps.get_mut(m) else { return false };
+            let Some(next) = doc.redo.pop() else { return false };
+            doc.undo.push(std::mem::replace(&mut doc.file, next));
+            doc.dirty = true;
+            return true;
+        }
         let Some(doc) = self.scenes.get_mut(self.current) else { return false };
         let Some(next) = doc.redo.pop() else { return false };
         doc.undo.push(std::mem::replace(&mut doc.file, next));
@@ -183,6 +220,160 @@ impl Editor {
         }
     }
 
+    /// マップを変更する。`key` が直前と同じなら 1 回のアンドゥにまとめる（`end_edit_group` で区切る）。
+    fn edit_map(&mut self, m: usize, key: &str, f: impl FnOnce(&mut MapFile)) -> bool {
+        let same = self.group.as_deref() == Some(key);
+        let Some(doc) = self.maps.get_mut(m) else { return false };
+        if !same {
+            doc.undo.push(doc.file.clone());
+            if doc.undo.len() > UNDO_LIMIT {
+                doc.undo.remove(0);
+            }
+        }
+        self.group = Some(key.to_string());
+        doc.redo.clear();
+        doc.dirty = true;
+        f(&mut doc.file);
+        true
+    }
+
+    /// セル `(x, y)` にタイル `tile` を置く。範囲外・同じ値なら何もしない。続けて呼ぶ間は 1 回のアンドゥ。
+    pub fn paint(&mut self, m: usize, x: usize, y: usize, tile: u16) -> bool {
+        let Some(doc) = self.maps.get(m) else { return false };
+        let Ok(mut cells) = doc.file.cells() else { return false };
+        let w = doc.file.width;
+        if x >= w || y >= doc.file.height || cells[y * w + x] == tile {
+            return false;
+        }
+        cells[y * w + x] = tile;
+        self.edit_map(m, "paint", |f| f.set_cells(&cells))
+    }
+
+    /// つながった同じタイルを塗りつぶす（上下左右）。
+    pub fn flood_fill(&mut self, m: usize, x: usize, y: usize, tile: u16) -> bool {
+        let Some(doc) = self.maps.get(m) else { return false };
+        let Ok(mut cells) = doc.file.cells() else { return false };
+        let (w, h) = (doc.file.width, doc.file.height);
+        if x >= w || y >= h || cells[y * w + x] == tile {
+            return false;
+        }
+        let from = cells[y * w + x];
+        let mut stack = vec![(x, y)];
+        while let Some((cx, cy)) = stack.pop() {
+            if cells[cy * w + cx] != from {
+                continue;
+            }
+            cells[cy * w + cx] = tile;
+            if cx > 0 { stack.push((cx - 1, cy)); }
+            if cx + 1 < w { stack.push((cx + 1, cy)); }
+            if cy > 0 { stack.push((cx, cy - 1)); }
+            if cy + 1 < h { stack.push((cx, cy + 1)); }
+        }
+        self.group = None;
+        self.edit_map(m, "fill", |f| f.set_cells(&cells))
+    }
+
+    /// 大きさを変える。広がった部分はタイル 0、縮めた部分は捨てる。
+    pub fn resize_map(&mut self, m: usize, width: usize, height: usize) -> Result<(), String> {
+        let doc = self.maps.get(m).ok_or("no such map")?;
+        if width == 0 || height == 0 || width > tilemap::MAX_SIDE || height > tilemap::MAX_SIDE {
+            return Err(format!("map size {width}x{height} must be 1..={} per side", tilemap::MAX_SIDE));
+        }
+        let old = doc.file.cells()?;
+        let (ow, oh) = (doc.file.width, doc.file.height);
+        let mut cells = vec![0u16; width * height];
+        for y in 0..height.min(oh) {
+            for x in 0..width.min(ow) {
+                cells[y * width + x] = old[y * ow + x];
+            }
+        }
+        self.group = None;
+        self.edit_map(m, "resize", |f| {
+            f.width = width;
+            f.height = height;
+            f.set_cells(&cells);
+        });
+        Ok(())
+    }
+
+    pub fn add_map(&mut self, name: &str, tileset: &str, width: usize, height: usize) -> Result<(), String> {
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            return Err(format!("map name {name:?} must be letters, digits, '_' or '-'"));
+        }
+        if self.maps.iter().any(|m| m.name == name) {
+            return Err(format!("map {name:?} already exists"));
+        }
+        if !self.assets_of(AssetKind::Tileset).contains(&tileset) {
+            return Err(format!("unknown tileset {tileset:?}"));
+        }
+        if width == 0 || height == 0 || width > tilemap::MAX_SIDE || height > tilemap::MAX_SIDE {
+            return Err(format!("map size {width}x{height} must be 1..={} per side", tilemap::MAX_SIDE));
+        }
+        let rel = PathBuf::from(format!("maps/{name}.yaml"));
+        self.project.maps.push(rel.clone());
+        self.maps.push(MapDoc {
+            name: name.to_string(),
+            path: self.dir.join(rel),
+            file: MapFile::new(tileset, width, height),
+            dirty: true,
+            undo: vec![],
+            redo: vec![],
+        });
+        self.project_dirty = true;
+        self.map_mode = Some(self.maps.len() - 1);
+        Ok(())
+    }
+
+    /// タイルセットの全タイルのプレビュー（ビルドと同じ変換）。INDEX8 は番号から作った灰色。
+    pub fn tileset_preview(&self, name: &str) -> Result<Vec<Preview>, String> {
+        let a = self
+            .project
+            .assets
+            .iter()
+            .find(|a| a.kind == AssetKind::Tileset && a.name == name)
+            .ok_or_else(|| format!("unknown tileset {name:?}"))?;
+        let src = self.dir.join(&a.source);
+        let bytes = std::fs::read(&src).map_err(|e| format!("{}: {e}", src.display()))?;
+        let img = png::decode(&bytes).map_err(|e| format!("{}: {e}", src.display()))?;
+        let (tw, th) = (a.tile_w.unwrap_or(img.width), a.tile_h.unwrap_or(img.height));
+        let format = a.format.unwrap_or_default();
+        let (blob, count) = convert::tileset(&img, tw, th, format)?;
+        let mut out = Vec::with_capacity(count);
+        for t in 0..count {
+            let mut rgba = Vec::with_capacity(tw * th * 4);
+            for p in 0..tw * th {
+                match format {
+                    TileFormat::Rgb555 => {
+                        let o = 16 + (t * tw * th + p) * 2;
+                        let v = u16::from_be_bytes([blob[o], blob[o + 1]]);
+                        let ex = |c: u16| ((c << 3) | (c >> 2)) as u8;
+                        rgba.extend_from_slice(&[ex(v >> 10 & 31), ex(v >> 5 & 31), ex(v & 31), 255]);
+                    }
+                    TileFormat::Index8 => {
+                        let i = blob[16 + t * tw * th + p].wrapping_sub(convert::BG_INDEX_BASE);
+                        rgba.extend_from_slice(&[i.wrapping_mul(5); 3]);
+                        rgba.push(255);
+                    }
+                }
+            }
+            out.push(Preview { width: tw, height: th, rgba });
+        }
+        Ok(out)
+    }
+
+    /// タイルセットの属性（タイル番号 → フラグ）。
+    pub fn tile_attrs(&self, name: &str) -> Vec<u8> {
+        let Some(a) = self.project.assets.iter().find(|a| a.kind == AssetKind::Tileset && a.name == name) else { return vec![] };
+        let n = a.attrs.keys().max().map_or(0, |m| *m as usize + 1);
+        let mut v = vec![0u8; n];
+        for (t, names) in &a.attrs {
+            for nm in names {
+                v[*t as usize] |= tilemap::attr_flag(nm).unwrap_or(0);
+            }
+        }
+        v
+    }
+
     pub fn assets_of(&self, kind: AssetKind) -> Vec<&str> {
         self.project.assets.iter().filter(|a| a.kind == kind).map(|a| a.name.as_str()).collect()
     }
@@ -213,6 +404,13 @@ impl Editor {
     /// 変更のあるシーンと `cge.yaml` を保存する。
     pub fn save(&mut self) -> Result<(), String> {
         for doc in self.scenes.iter_mut().filter(|d| d.dirty) {
+            if let Some(parent) = doc.path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            }
+            std::fs::write(&doc.path, doc.file.to_yaml()?).map_err(|e| format!("{}: {e}", doc.path.display()))?;
+            doc.dirty = false;
+        }
+        for doc in self.maps.iter_mut().filter(|d| d.dirty) {
             if let Some(parent) = doc.path.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
             }
@@ -393,6 +591,10 @@ mod tests {
             palette: None,
             group: 0,
             collider: None,
+            tile_w: None,
+            tile_h: None,
+            format: None,
+            attrs: Default::default(),
             texture: 0,
             color: "#FFFFFFFF".into(),
         });
@@ -404,6 +606,70 @@ mod tests {
         assert_eq!(&p.rgba[8..12], &[0, 255, 0, 255]);
         assert!(e.sprite_preview("s", 1).is_err());
         assert!(e.sprite_preview("zzz", 0).is_err());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn editor_with_tileset(tag: &str) -> (PathBuf, Editor) {
+        let d = tmpdir(tag);
+        let mut e = Editor::create(&d, "demo").unwrap();
+        let px: Vec<u8> = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]].concat();
+        std::fs::write(d.join("assets/t.png"), png::encode_rgba(3, 1, &px)).unwrap();
+        e.project.assets.push(project::AssetDef {
+            name: "t".into(),
+            kind: AssetKind::Tileset,
+            source: PathBuf::from("assets/t.png"),
+            frame_w: None,
+            frame_h: None,
+            palette: None,
+            group: 0,
+            collider: None,
+            tile_w: Some(1),
+            tile_h: Some(1),
+            format: None,
+            attrs: [(1, vec!["solid".to_string()])].into(),
+            texture: 0,
+            color: "#FFFFFFFF".into(),
+        });
+        e.project_dirty = true;
+        (d, e)
+    }
+
+    #[test]
+    fn map_paint_fill_resize_undo_and_build() {
+        let (d, mut e) = editor_with_tileset("map");
+        assert!(e.add_map("l1", "nope", 4, 3).is_err());
+        assert!(e.add_map("l1", "t", 0, 3).is_err());
+        e.add_map("l1", "t", 4, 3).unwrap();
+        assert!(e.add_map("l1", "t", 4, 3).is_err());
+        assert_eq!(e.map_mode, Some(0));
+        // one stroke = one undo step
+        assert!(e.paint(0, 1, 1, 2));
+        assert!(e.paint(0, 2, 1, 2));
+        assert!(!e.paint(0, 2, 1, 2)); // unchanged
+        assert!(!e.paint(0, 9, 9, 1)); // out of range
+        e.end_edit_group();
+        assert_eq!(e.maps[0].file.rows[1], "0 2 2 0");
+        assert!(e.undo());
+        assert_eq!(e.maps[0].file.rows[1], "0 0 0 0");
+        assert!(e.redo());
+        // flood fill the empty cells (tile 0) with 1; the painted 2s stay
+        assert!(e.flood_fill(0, 0, 0, 1));
+        assert_eq!(e.maps[0].file.rows, vec!["1 1 1 1", "1 2 2 1", "1 1 1 1"]);
+        assert!(e.undo());
+        // resize keeps the overlap and pads with 0
+        e.resize_map(0, 5, 2).unwrap();
+        assert_eq!(e.maps[0].file.rows, vec!["0 0 0 0 0", "0 2 2 0 0"]);
+        assert!(e.resize_map(0, 0, 2).is_err());
+        assert_eq!(e.tile_attrs("t"), vec![0, 1]);
+        let tiles = e.tileset_preview("t").unwrap();
+        assert_eq!(tiles.len(), 3);
+        assert_eq!(&tiles[1].rgba, &[0, 255, 0, 255]);
+        e.build().unwrap();
+        let again = Editor::open(&d).unwrap();
+        assert_eq!(again.maps[0].file, e.maps[0].file);
+        // painting a tile outside the tileset is a build error
+        e.paint(0, 0, 0, 9);
+        assert!(e.build().unwrap_err().contains("out of range"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

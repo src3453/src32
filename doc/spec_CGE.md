@@ -359,7 +359,10 @@ VRAM の各領域の持ち主はカーネルのドライバです。ユーザー
 - `TEX`: 幅・高さ（`u32`）の後に RGBA4444。`TEXTURE_UPLOAD` の ID の後ろのペイロードそのまま。
 - `MODEL`: 境界球（binary32 ×4）、三角形数、三角形（`MODEL_UPLOAD` の形式そのまま）。1 コマンドは 1 回の IPC に収まる必要があるため、三角形は 36 個まで（変換が拒否する）。
 - `SCENE`: 40 byte の固定長レコード（種類、アセット ID、tag、位置、回転、flags、拡大、パレット base、優先度、フレーム）。ゲストの読み込みは `cge::scene`。
-- 未実装の種類: `TILESET`、`TILEMAP`、`SFX`（`MUSIC` は SGUB をそのまま入れる）。glTF、`.tmx`、WAV の取り込みも未実装。
+- `TILESET`: 16 byte のヘッダー（タイルの幅・高さ `u16`、タイル数 `u32`、形式 `u16`（0 = RGB555、1 = INDEX8）、予約）の後にタイル（行優先の画素。RGB555 は `u16`、INDEX8 は 1 byte で「PNG のパレット番号 + 64」＝BG の 192 色、§8.4）。タイルは PNG のシートから左→右、上→下の順。INDEX8 はインデックス PNG が必要。RGB555 と INDEX8 のどちらも DMAC の BitBlt の source にそのまま使える並び。
+- `TILEMAP`: ヘッダー 16 byte（幅・高さ `u16`、tileset の ID `u32`、タイル数 `u32`、予約）、セル `u16` × 幅×高さ、タイルの属性 `u8` × タイル数。属性は `solid`=1、`platform`=2、`slope_l`=4、`slope_r`=8、`hazard`=16 で、`cge.yaml` のタイルセットの `attrs`（タイル番号 → 名前の列）から作る。ゲストの読み込みは `cge::tilemap`（`Tileset`、`Tilemap`、`attr_at_point`）。
+- 未実装の種類: `SFX`（`MUSIC` は SGUB をそのまま入れる）。glTF、`.tmx`、WAV の取り込みも未実装。
+- **BG の描画（DMA でビットマップへ貼る処理）、スクロール、タイルマップとの衝突判定の適用は未実装**。データ形式、変換、エディタ、読み込みまで。
 
 ### 11.3 ヒープ
 
@@ -530,7 +533,7 @@ assets:
   - {name: cube, kind: model, source: assets/cube.obj, texture: 0, color: "#FFFFFFFF"}
 ```
 
-`assets` はアセットの一覧（種類 `pal`／`spr`／`tex`／`model`／`music`）で、`palettes` と `scenes` の名前はファイル名の拡張子を除いたものです。シーンは YAML で、`entities` に `sprite` か `model`（アセット名）、`x`、`y`、`z`、`rot`（度）、`scale`、`palette`、`priority`、`frame`、`flip_h`、`flip_v`、`tag` を書きます。存在しないアセットや範囲外の値は、ビルドがファイル名とアセット名つきのエラーにします。
+`assets` はアセットの一覧（種類 `pal`／`spr`／`tileset`／`tex`／`model`／`music`）で、`maps` はタイルマップの YAML（`tileset`、`width`、`height`、`rows`。行ごとにタイル番号を空白で区切る）の一覧です。`palettes` と `scenes` の名前はファイル名の拡張子を除いたものです。シーンは YAML で、`entities` に `sprite` か `model`（アセット名）、`x`、`y`、`z`、`rot`（度）、`scale`、`palette`、`priority`、`frame`、`flip_h`、`flip_v`、`tag` を書きます。存在しないアセットや範囲外の値は、ビルドがファイル名とアセット名つきのエラーにします。
 
 **実装済み（フェーズ 4b の一部）**: 起動は `cge_editor <project-dir>`、新規は `cge_editor --new <dir> <name>`。状態と操作は `src/cge/editor.rs`（ホストのテストあり）、画面は `src/cge_editor_ui.rs`。ショートカットは Ctrl+S（保存）、Ctrl+Z／Ctrl+Shift+Z（アンドゥ／やり直し）、Delete。ドラッグとインスペクタの連続した編集は 1 回のアンドゥにまとまる。
 
@@ -557,7 +560,7 @@ assets:
 | 1 | §12.1 `/dev/input`、§12.2 `FB_WAIT_VSYNC` | testbench でキーボードとパッドの状態・イベント・GRAB を確かめる。console の既存テスト（`foundation/tests/shell`、`FND_MM=nommu` も）が通る |
 | 2 | `cge` の 2D、§12.3 SGC スプライト、`examples/cge-2d` | 見本の 2D ゲームが 60 fps（VSync の取りこぼしなし）で動く。**スプライトの影（`cge::sprite`）、プラットフォーム層（`sdk/rust/cge-fnd`）、見本（64 枚）は済み。タイルマップ（BG）は未実装** |
 | 3 | §12.4 `/dev/vpu`、`cge` の 3D、`examples/cge-3d` | **済み**。64 オブジェクトのシーンが 30 fps 以上で動く（計測で確定）。2026-12-03、`--cpu cached`、`examples/cge-3d` の 120 フレームは 227 VSync（31.7 fps）、`missed=107`、`max_gap=2` |
-| 4 | エディタ | 見本のゲームをエディタだけで作り直せる。**進行中。4a（済み）: `src/cge/`（PNG、パック、PAL／SPR／TEX／MODEL／SCENE の変換、`cge.yaml`）、`cge-tool build`、`cge::scene`。4b（一部）: `cge_editor`（imgui）で、シーンの切り替え・追加、2D ビューでのエンティティの選択・ドラッグ・追加・複製・削除、インスペクタ、アンドゥ／やり直し、保存、`data.cgp` のビルド、スプライトのプレビュー。見本は `examples/cge-sample`。未実装: タイルマップ、3D プレビュー、ゲームのビルドと実行、ホットリロード、アセットの追加 UI（`cge.yaml` を直接編集）、ゲストがシーンからエンティティを生成する経路** |
+| 4 | エディタ | 見本のゲームをエディタだけで作り直せる。**進行中。4a（済み）: `src/cge/`（PNG、パック、PAL／SPR／TEX／MODEL／SCENE の変換、`cge.yaml`）、`cge-tool build`、`cge::scene`。4b（一部）: `cge_editor`（imgui）で、シーンの切り替え・追加、2D ビューでのエンティティの選択・ドラッグ・追加・複製・削除、インスペクタ、アンドゥ／やり直し、保存、`data.cgp` のビルド、スプライトのプレビュー。見本は `examples/cge-sample`。タイルマップの編集（タイルパレット、描画、塗りつぶし、リサイズ、属性の重ね表示。4c）。未実装: BG の実行時の描画、3D プレビュー、ゲームのビルドと実行、ホットリロード、アセットの追加 UI（`cge.yaml` を直接編集）、ゲストがシーンからエンティティを生成する経路** |
 | 5 | スクリプト言語の決定 | Lua 5.5 と専用のバイトコードについて、1 命令あたりのサイクル数と典型的なゲームループのコストを測って選ぶ |
 
 フェーズ 0 の速度の計測は、`examples/bench-c-rust` と同じ方法（同じハーネス、PeC タイマー 0 の COUNT_LO）で行います。

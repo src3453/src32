@@ -14,6 +14,7 @@ pub mod resolution;
 pub mod scene;
 pub mod sprite;
 mod tables;
+pub mod tilemap;
 pub mod trig;
 pub mod vec;
 pub mod vpu;

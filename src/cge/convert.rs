@@ -5,6 +5,7 @@
 //! | `PAL` | RGB888 × 色数（最大 64 色） |
 //! | `SPR` | 16 byte のヘッダー（`frame_w` `frame_h` `frames` `flags`=0 の `u16` ×4、コライダー `x` `y` `w` `h` の `i16` ×4）の後に、フレームごとの 4bpp パターン（SGC の形式、`ceil(w*h/2)` byte を 4 byte 境界へ切り上げ） |
 //! | `TEX` | `width` `height`（`u32`）の後に RGBA4444 の texel（1 ワードに 2 texel）。`TEXTURE_UPLOAD` の ID の後ろのペイロードそのまま |
+//! | `TILESET` | 16 byte のヘッダー（`tile_w` `tile_h` `u16`、タイル数 `u32`、形式 `u16`（0 = RGB555、1 = INDEX8）、予約 `u16`、予約 `u32`）の後にタイル（行優先の画素。RGB555 は `u16`、INDEX8 は 1 byte でパレット番号 + 64） |
 //! | `MODEL` | 境界球（中心 xyz と半径の binary32 ×4）、三角形数 `u32`、三角形ごとに texture `u32` と 27 語（`MODEL_UPLOAD` の三角形そのまま） |
 
 use super::png::Image;
@@ -142,6 +143,68 @@ pub fn sprite_sheet(
 /// 左の画素が上位 nibble（`cge::sprite::pack_4bpp` と同じ）。
 pub fn pack_4bpp(indices: &[u8]) -> Vec<u8> {
     indices.chunks(2).map(|p| (p[0] & 0xF) << 4 | p.get(1).map_or(0, |v| v & 0xF)).collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TileFormat {
+    #[default]
+    Rgb555,
+    Index8,
+}
+
+/// INDEX8 の BG が使える最初のパレット番号（先頭 64 色はスプライトと文字、§8.4）。
+pub const BG_INDEX_BASE: u8 = 64;
+
+/// タイルシート（`tile_w` × `tile_h` のタイルを左から右、上から下）を TILESET にする。戻り値はタイル数も返す。
+pub fn tileset(img: &Image, tile_w: usize, tile_h: usize, format: TileFormat) -> Result<(Vec<u8>, usize), String> {
+    if !(1..=255).contains(&tile_w) || !(1..=255).contains(&tile_h) {
+        return Err(format!("tile size {tile_w}x{tile_h} must be 1..=255"));
+    }
+    if img.width % tile_w != 0 || img.height % tile_h != 0 {
+        return Err(format!("sheet {}x{} is not a multiple of the tile size {tile_w}x{tile_h}", img.width, img.height));
+    }
+    let (cols, rows) = (img.width / tile_w, img.height / tile_h);
+    let count = cols * rows;
+    if count > 0xFFFF {
+        return Err(format!("{count} tiles exceed the 16-bit tile number"));
+    }
+    if format == TileFormat::Index8 && img.indices.is_none() {
+        return Err("an INDEX8 tileset needs an indexed (palette) PNG".into());
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(&(tile_w as u16).to_be_bytes());
+    out.extend_from_slice(&(tile_h as u16).to_be_bytes());
+    out.extend_from_slice(&(count as u32).to_be_bytes());
+    out.extend_from_slice(&(format as u16).to_be_bytes());
+    out.extend_from_slice(&[0; 6]);
+    for t in 0..count {
+        let (ox, oy) = ((t % cols) * tile_w, (t / cols) * tile_h);
+        for y in 0..tile_h {
+            for x in 0..tile_w {
+                let p = (oy + y) * img.width + ox + x;
+                match format {
+                    TileFormat::Rgb555 => {
+                        let px = &img.rgba[p * 4..p * 4 + 3];
+                        let v = u16::from(px[0] >> 3) << 10 | u16::from(px[1] >> 3) << 5 | u16::from(px[2] >> 3);
+                        out.extend_from_slice(&v.to_be_bytes());
+                    }
+                    TileFormat::Index8 => {
+                        let i = img.indices.as_ref().unwrap()[p];
+                        let v = u16::from(i) + u16::from(BG_INDEX_BASE);
+                        if v > 255 {
+                            return Err(format!("INDEX8 tile uses palette index {i}; at most {} (192 BG colors)", 255 - BG_INDEX_BASE));
+                        }
+                        out.push(v as u8);
+                    }
+                }
+            }
+        }
+    }
+    while out.len() % 4 != 0 {
+        out.push(0);
+    }
+    Ok((out, count))
 }
 
 /// RGBA8 を TEX（RGBA4444）にする。幅・高さは 1〜1024（VPU の制約）。
@@ -359,6 +422,27 @@ mod tests {
         assert!(sprite_sheet(&img, 3, 4, &pal, 0, Collider::default()).is_err());
         assert!(sprite_sheet(&img, 4, 4, &pal, 1, Collider::default()).is_err()); // group 1 has no colors
         assert!(sprite_sheet(&img, 0, 4, &pal, 0, Collider::default()).is_err());
+    }
+
+    #[test]
+    fn tileset_rgb555_and_index8() {
+        // two 2x1 tiles side by side: (white, black) and (red, green)
+        let img = rgba_image(4, 1, |x, _| [[255, 255, 255, 255], [0, 0, 0, 255], [255, 0, 0, 255], [0, 255, 0, 255]][x]);
+        let (t, n) = tileset(&img, 2, 1, TileFormat::Rgb555).unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(&t[0..8], &[0, 2, 0, 1, 0, 0, 0, 2]);
+        assert_eq!(&t[16..24], &[0x7F, 0xFF, 0, 0, 0x7C, 0, 0x03, 0xE0]);
+        assert!(tileset(&img, 3, 1, TileFormat::Rgb555).is_err());
+        assert!(tileset(&img, 2, 1, TileFormat::Index8).unwrap_err().contains("indexed"));
+    }
+
+    #[test]
+    fn tileset_index8_adds_the_bg_base() {
+        let img = Image { width: 2, height: 1, rgba: vec![0; 8], indices: Some(vec![0, 5]), palette: Some(vec![[0; 3]; 6]) };
+        let (t, n) = tileset(&img, 1, 1, TileFormat::Index8).unwrap();
+        assert_eq!((n, &t[16..18]), (2, &[64u8, 69][..]));
+        let big = Image { indices: Some(vec![0, 200]), ..img };
+        assert!(tileset(&big, 1, 1, TileFormat::Index8).unwrap_err().contains("192"));
     }
 
     #[test]

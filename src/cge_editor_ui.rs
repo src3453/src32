@@ -18,11 +18,17 @@ pub struct App {
     new_scene: String,
     log: Vec<String>,
     drag: Option<(usize, [f32; 2], [f64; 2])>, // entity, mouse at start, entity xy at start
+    tilesets: HashMap<String, Result<Vec<Preview>, String>>,
+    tile_sel: u16,
+    fill_tool: bool,
+    show_attrs: bool,
+    new_map: String,
+    resize_to: [i32; 2],
 }
 
 impl App {
     pub fn new(ed: Editor) -> Self {
-        App { ed, previews: HashMap::new(), zoom: 2.0, new_scene: String::new(), log: vec![], drag: None }
+        App { ed, previews: HashMap::new(), zoom: 2.0, new_scene: String::new(), log: vec![], drag: None, tilesets: HashMap::new(), tile_sel: 1, fill_tool: false, show_attrs: true, new_map: String::new(), resize_to: [0, 0] }
     }
 
     fn say(&mut self, line: impl Into<String>) {
@@ -41,6 +47,16 @@ impl App {
         self.previews.get(&key).and_then(|r| r.as_ref().ok())
     }
 
+    fn ensure_tileset(&mut self, name: &str) {
+        if !self.tilesets.contains_key(name) {
+            let r = self.ed.tileset_preview(name);
+            if let Err(e) = &r {
+                self.log.push(format!("tileset {name}: {e}"));
+            }
+            self.tilesets.insert(name.to_string(), r);
+        }
+    }
+
     fn save(&mut self) {
         match self.ed.save() {
             Ok(()) => self.say("saved"),
@@ -50,6 +66,7 @@ impl App {
 
     fn build(&mut self) {
         self.previews.clear();
+        self.tilesets.clear();
         match self.ed.build() {
             Ok(lines) => {
                 self.say("--- build ok ---");
@@ -111,7 +128,9 @@ impl App {
             self.ed.redo();
         } else if ctrl && ui.is_key_pressed(Key::Z) {
             self.ed.undo();
-        } else if ui.is_key_pressed_no_repeat(Key::Delete) || ui.is_key_pressed_no_repeat(Key::Backspace) {
+        } else if self.ed.map_mode.is_none()
+            && (ui.is_key_pressed_no_repeat(Key::Delete) || ui.is_key_pressed_no_repeat(Key::Backspace))
+        {
             self.ed.remove_selected();
         }
     }
@@ -149,7 +168,8 @@ impl App {
         ui.text("Scenes");
         for i in 0..self.ed.scenes.len() {
             let label = self.ed.scenes[i].name.clone();
-            if ui.selectable_config(&label).selected(i == self.ed.current).build() && i != self.ed.current {
+            if ui.selectable_config(&label).selected(self.ed.map_mode.is_none() && i == self.ed.current).build() && (i != self.ed.current || self.ed.map_mode.is_some()) {
+                self.ed.map_mode = None;
                 self.ed.current = i;
                 self.ed.selected = None;
                 self.ed.end_edit_group();
@@ -165,9 +185,36 @@ impl App {
             }
         }
         ui.separator();
+        ui.text("Tile maps");
+        for i in 0..self.ed.maps.len() {
+            let label = self.ed.maps[i].name.clone();
+            if ui.selectable_config(&label).selected(self.ed.map_mode == Some(i)).build() {
+                self.ed.map_mode = Some(i);
+                self.ed.end_edit_group();
+                let f = &self.ed.maps[i].file;
+                self.resize_to = [f.width as i32, f.height as i32];
+            }
+        }
+        ui.input_text("##newmap", &mut self.new_map).hint("new map name").build();
+        ui.same_line();
+        if ui.button("Add##map") {
+            let name = std::mem::take(&mut self.new_map);
+            match self.ed.assets_of(AssetKind::Tileset).first().map(|s| s.to_string()) {
+                None => self.say("no tileset assets in cge.yaml (kind: tileset)"),
+                Some(ts) => match self.ed.add_map(&name, &ts, 20, 15) {
+                    Ok(()) => self.resize_to = [20, 15],
+                    Err(e) => {
+                        self.say(e);
+                        self.new_map = name;
+                    }
+                },
+            }
+        }
+        ui.separator();
         for (title, kind) in [
             ("Palettes", AssetKind::Pal),
             ("Sprites", AssetKind::Spr),
+            ("Tilesets", AssetKind::Tileset),
             ("Textures", AssetKind::Tex),
             ("Models", AssetKind::Model),
             ("Music", AssetKind::Music),
@@ -199,6 +246,9 @@ impl App {
     }
 
     fn scene_view(&mut self, ui: &Ui) {
+        if let Some(m) = self.ed.map_mode {
+            return self.map_view(ui, m);
+        }
         ui.slider("Zoom", 1.0, 4.0, &mut self.zoom);
         ui.same_line();
         if ui.button("+ Sprite") {
@@ -293,7 +343,133 @@ impl App {
         ui.text(format!("{} entities (capacity {})", entities.len(), self.ed.scene().map_or(0, |d| d.file.capacity)));
     }
 
+    fn map_view(&mut self, ui: &Ui, m: usize) {
+        let Some(doc) = self.ed.maps.get(m) else { return };
+        let tsname = doc.file.tileset.clone();
+        let (mw, mh) = (doc.file.width, doc.file.height);
+        let cells = doc.file.cells().unwrap_or_default();
+        self.ensure_tileset(&tsname);
+        let Some(Ok(tiles)) = self.tilesets.get(&tsname) else {
+            ui.text_wrapped(format!("tileset {tsname:?} cannot be shown (see the log)"));
+            return;
+        };
+        let attrs = self.ed.tile_attrs(&tsname);
+        let (tw, th) = tiles.first().map_or((16, 16), |t| (t.width, t.height));
+        ui.slider("Zoom", 1.0, 4.0, &mut self.zoom);
+        ui.same_line();
+        ui.checkbox("Fill tool", &mut self.fill_tool);
+        ui.same_line();
+        ui.checkbox("Attributes", &mut self.show_attrs);
+        ui.text("Tiles (click to pick)");
+        // tile picker, 16 per row at 2x
+        let pick_scale = 2.0;
+        let cols = 16usize;
+        let cell = [tw as f32 * pick_scale + 2.0, th as f32 * pick_scale + 2.0];
+        let o = ui.cursor_screen_pos();
+        {
+            let dl = ui.get_window_draw_list();
+            for (i, t) in tiles.iter().enumerate() {
+                let p = [o[0] + (i % cols) as f32 * cell[0], o[1] + (i / cols) as f32 * cell[1]];
+                draw_pixels(&dl, p, pick_scale, t.width, t.height, &t.rgba);
+                if i == self.tile_sel as usize {
+                    dl.add_rect([p[0] - 1.0, p[1] - 1.0], [p[0] + cell[0] - 1.0, p[1] + cell[1] - 1.0], [1.0, 0.9, 0.2, 1.0]).build();
+                }
+            }
+        }
+        let rows = tiles.len().div_ceil(cols).max(1);
+        let ntiles = tiles.len();
+        ui.invisible_button("picker", [cell[0] * cols.min(ntiles.max(1)) as f32, cell[1] * rows as f32]);
+        if ui.is_item_hovered() && ui.is_mouse_clicked(MouseButton::Left) {
+            let mp = ui.io().mouse_pos;
+            let (cx, cy) = (((mp[0] - o[0]) / cell[0]) as usize, ((mp[1] - o[1]) / cell[1]) as usize);
+            let i = cy * cols + cx;
+            if cx < cols && i < ntiles {
+                self.tile_sel = i as u16;
+            }
+        }
+        ui.separator();
+        let z = self.zoom;
+        let origin = ui.cursor_screen_pos();
+        let size = [mw as f32 * tw as f32 * z, mh as f32 * th as f32 * z];
+        {
+            let dl = ui.get_window_draw_list();
+            for y in 0..mh {
+                for x in 0..mw {
+                    let t = cells.get(y * mw + x).copied().unwrap_or(0) as usize;
+                    let p = [origin[0] + (x * tw) as f32 * z, origin[1] + (y * th) as f32 * z];
+                    if let Some(tile) = tiles.get(t) {
+                        draw_pixels(&dl, p, z, tile.width, tile.height, &tile.rgba);
+                    } else {
+                        dl.add_rect(p, [p[0] + tw as f32 * z, p[1] + th as f32 * z], [1.0, 0.0, 0.0, 1.0]).filled(true).build();
+                    }
+                    let a = attrs.get(t).copied().unwrap_or(0);
+                    if self.show_attrs && a != 0 {
+                        let c = if a & 16 != 0 { [1.0, 0.2, 0.2, 0.45] } else if a & 1 != 0 { [0.2, 0.5, 1.0, 0.35] } else { [0.2, 1.0, 0.4, 0.35] };
+                        dl.add_rect(p, [p[0] + tw as f32 * z, p[1] + th as f32 * z], c).filled(true).build();
+                    }
+                }
+            }
+            for x in 0..=mw {
+                let gx = origin[0] + (x * tw) as f32 * z;
+                dl.add_line([gx, origin[1]], [gx, origin[1] + size[1]], [1.0, 1.0, 1.0, 0.12]).build();
+            }
+            for y in 0..=mh {
+                let gy = origin[1] + (y * th) as f32 * z;
+                dl.add_line([origin[0], gy], [origin[0] + size[0], gy], [1.0, 1.0, 1.0, 0.12]).build();
+            }
+        }
+        let avail = ui.content_region_avail();
+        ui.invisible_button("map", [size[0].min(avail[0]).max(1.0), size[1].min(avail[1] - 10.0).max(1.0)]);
+        let mp = ui.io().mouse_pos;
+        let (fx, fy) = ((mp[0] - origin[0]) / (tw as f32 * z), (mp[1] - origin[1]) / (th as f32 * z));
+        let inside = fx >= 0.0 && fy >= 0.0 && (fx as usize) < mw && (fy as usize) < mh;
+        if ui.is_item_hovered() && inside {
+            let (cx, cy) = (fx as usize, fy as usize);
+            ui.tooltip_text(format!("({cx}, {cy}) tile {}", cells[cy * mw + cx]));
+            let sel = self.tile_sel;
+            if self.fill_tool {
+                if ui.is_mouse_clicked(MouseButton::Left) {
+                    self.ed.flood_fill(m, cx, cy, sel);
+                } else if ui.is_mouse_clicked(MouseButton::Right) {
+                    self.ed.flood_fill(m, cx, cy, 0);
+                }
+            } else if ui.is_mouse_down(MouseButton::Left) {
+                self.ed.paint(m, cx, cy, sel);
+            } else if ui.is_mouse_down(MouseButton::Right) {
+                self.ed.paint(m, cx, cy, 0);
+            }
+        }
+        if !ui.is_mouse_down(MouseButton::Left) && !ui.is_mouse_down(MouseButton::Right) {
+            self.ed.end_edit_group();
+        }
+    }
+
+    fn map_inspector(&mut self, ui: &Ui, m: usize) {
+        let Some(doc) = self.ed.maps.get(m) else { return };
+        ui.text(format!("Map {}", doc.name));
+        ui.text(format!("Tileset: {}", doc.file.tileset));
+        ui.text(format!("Size: {} x {} tiles", doc.file.width, doc.file.height));
+        ui.input_int2("new size", &mut self.resize_to).build();
+        if ui.button("Resize") {
+            let [w, h] = self.resize_to;
+            if let Err(e) = self.ed.resize_map(m, w.max(0) as usize, h.max(0) as usize) {
+                self.say(e);
+            }
+        }
+        ui.separator();
+        let tsname = self.ed.maps[m].file.tileset.clone();
+        let a = self.ed.tile_attrs(&tsname).get(self.tile_sel as usize).copied().unwrap_or(0);
+        ui.text(format!("Selected tile: {}", self.tile_sel));
+        let names = [(1u8, "solid"), (2, "platform"), (4, "slope_l"), (8, "slope_r"), (16, "hazard")];
+        let on: Vec<&str> = names.iter().filter(|(f, _)| a & f != 0).map(|(_, n)| *n).collect();
+        ui.text(if on.is_empty() { "attributes: (none)".to_string() } else { format!("attributes: {}", on.join(", ")) });
+        ui.text_wrapped("Left drag: paint. Right: erase (tile 0). Attributes are set per tile in cge.yaml (`attrs`).");
+    }
+
     fn inspector(&mut self, ui: &Ui) {
+        if let Some(m) = self.ed.map_mode {
+            return self.map_inspector(ui, m);
+        }
         let Some(i) = self.ed.selected else {
             ui.text("Select an entity in the scene view.");
             return;

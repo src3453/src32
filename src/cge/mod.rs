@@ -10,6 +10,7 @@ pub mod pack;
 pub mod png;
 pub mod project;
 pub mod scene;
+pub mod tilemap;
 
 /// アセットの種類（パックのエントリの `kind`）。`sdk/rust/cge/src/pack.rs` の `KIND_*` と同じ値。
 pub mod kind {

@@ -17,7 +17,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{convert, kind, pack::PackBuilder, png, scene};
+use std::collections::BTreeMap;
+
+use super::{convert, kind, pack::PackBuilder, png, scene, tilemap};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -31,6 +33,7 @@ pub enum Target {
 pub enum AssetKind {
     Pal,
     Spr,
+    Tileset,
     Tex,
     Model,
     Music,
@@ -41,6 +44,7 @@ impl AssetKind {
         match self {
             AssetKind::Pal => kind::PAL,
             AssetKind::Spr => kind::SPR,
+            AssetKind::Tileset => kind::TILESET,
             AssetKind::Tex => kind::TEX,
             AssetKind::Model => kind::MODEL,
             AssetKind::Music => kind::MUSIC,
@@ -59,22 +63,33 @@ pub struct AssetDef {
     pub kind: AssetKind,
     pub source: PathBuf,
     /// spr: フレームの大きさ。
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_w: Option<usize>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_h: Option<usize>,
     /// spr: 使うパレットの名前（省略すると `palettes`）。
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palette: Option<String>,
     /// spr: パレットの 8 色の組の番号（0〜7）。
     #[serde(default)]
     pub group: usize,
     /// spr: 当たり判定 `[x, y, w, h]`。省略するとフレーム全体。
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collider: Option<[i16; 4]>,
     /// model: 三角形の texture 番号。
     #[serde(default)]
     pub texture: u32,
+    /// tileset: タイルの大きさ（画素）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tile_w: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tile_h: Option<usize>,
+    /// tileset: `rgb555`（既定）か `index8`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<convert::TileFormat>,
+    /// tileset: タイル番号 → 属性名（`solid` `platform` `slope_l` `slope_r` `hazard`）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attrs: BTreeMap<u32, Vec<String>>,
     /// model: 頂点色 `#RRGGBB` か `#RRGGBBAA`。
     #[serde(default = "white")]
     pub color: String,
@@ -91,6 +106,9 @@ pub struct Project {
     pub palettes: Option<PathBuf>,
     #[serde(default)]
     pub scenes: Vec<PathBuf>,
+    /// タイルマップ（YAML）。名前はファイル名の拡張子を除いたもの。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub maps: Vec<PathBuf>,
     #[serde(default)]
     pub assets: Vec<AssetDef>,
 }
@@ -183,6 +201,7 @@ pub fn build_project(project: &Project, dir: &Path) -> Result<Built, String> {
     let mut pack = PackBuilder::new();
     let mut report = Vec::new();
     let mut palettes: Vec<(String, Vec<[u8; 3]>)> = Vec::new();
+    let mut tilesets: Vec<(String, usize, Vec<u8>)> = Vec::new();
     let mut add = |pack: &mut PackBuilder, k: u32, label: &str, name: &str, data: Vec<u8>| -> Result<(), String> {
         report.push(format!("{label:<6} {name:<24} {} bytes", data.len()));
         pack.add(k, name, data)
@@ -211,6 +230,20 @@ pub fn build_project(project: &Project, dir: &Path) -> Result<Built, String> {
                 let data = convert_sprite(a, dir, &palettes, default_palette.as_deref())?;
                 add(&mut pack, kind::SPR, "spr", &a.name, data)?;
             }
+            AssetKind::Tileset => {
+                let img = png::decode(&read(&src).map_err(ctx)?).map_err(|e| ctx(format!("{}: {e}", src.display())))?;
+                let (tw, th) = (a.tile_w.unwrap_or(img.width), a.tile_h.unwrap_or(img.height));
+                let (data, count) = convert::tileset(&img, tw, th, a.format.unwrap_or_default()).map_err(ctx)?;
+                let mut flags = vec![0u8; count];
+                for (tile, names) in &a.attrs {
+                    let slot = flags.get_mut(*tile as usize).ok_or_else(|| ctx(format!("attrs: tile {tile} out of range (0..{count})")))?;
+                    for n in names {
+                        *slot |= tilemap::attr_flag(n).ok_or_else(|| ctx(format!("unknown tile attribute {n:?}")))?;
+                    }
+                }
+                tilesets.push((a.name.clone(), count, flags));
+                add(&mut pack, kind::TILESET, "tiles", &a.name, data)?;
+            }
             AssetKind::Tex => {
                 let img = png::decode(&read(&src).map_err(ctx)?).map_err(|e| ctx(format!("{}: {e}", src.display())))?;
                 add(&mut pack, kind::TEX, "tex", &a.name, convert::texture(&img).map_err(ctx)?)?;
@@ -230,6 +263,18 @@ pub fn build_project(project: &Project, dir: &Path) -> Result<Built, String> {
         let file = scene::SceneFile::from_yaml(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         let data = scene::encode(&file, |k, n| pack.contains(k, n)).map_err(|e| format!("{}: {e}", path.display()))?;
         add(&mut pack, kind::SCENE, "scene", &name, data)?;
+    }
+    for m in &project.maps {
+        let name = stem(m)?;
+        let path = dir.join(m);
+        let ctx = |e: String| format!("{}: {e}", path.display());
+        let text = String::from_utf8(read(&path)?).map_err(|e| ctx(e.to_string()))?;
+        let map = tilemap::MapFile::from_yaml(&text).map_err(&ctx)?;
+        let (_, count, attrs) = tilesets
+            .iter()
+            .find(|(n, _, _)| *n == map.tileset)
+            .ok_or_else(|| ctx(format!("unknown tileset {:?} (declare it in `assets` as kind tileset)", map.tileset)))?;
+        add(&mut pack, kind::TILEMAP, "map", &name, tilemap::encode(&map, *count, attrs).map_err(&ctx)?)?;
     }
     Ok(Built { pack: pack.build(), report })
 }
@@ -312,6 +357,42 @@ mod tests {
         assert_eq!(Project::from_yaml(&p.to_yaml().unwrap()).unwrap(), p);
         assert!(Project::from_yaml("name: x\ntarget: foundation\nbogus: 1\n").is_err());
         assert!(Project::from_yaml("name: x\ntarget: mars\n").is_err());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn builds_tileset_and_tilemap_with_attrs() {
+        let d = tmpdir("tiles");
+        write_sample(&d);
+        std::fs::create_dir_all(d.join("maps")).unwrap();
+        let px: Vec<u8> = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]].concat();
+        std::fs::write(d.join("assets/t.png"), png::encode_rgba(3, 1, &px)).unwrap();
+        std::fs::write(d.join("maps/l1.yaml"), "tileset: t\nwidth: 2\nheight: 1\nrows:\n- '0 2'\n").unwrap();
+        let mut p = Project::load(&d).unwrap();
+        p.maps.push(PathBuf::from("maps/l1.yaml"));
+        let mut def = p.assets[0].clone();
+        def.name = "t".into();
+        def.kind = AssetKind::Tileset;
+        def.source = PathBuf::from("assets/t.png");
+        def.tile_w = Some(1);
+        def.tile_h = Some(1);
+        def.attrs.insert(2, vec!["solid".into(), "hazard".into()]);
+        p.assets.push(def.clone());
+        let built = build_project(&p, &d).unwrap();
+        let e = PackView::parse(&built.pack).unwrap().entries().unwrap();
+        let map = e.iter().find(|(k, n, _)| *k == kind::TILEMAP && n == "l1").unwrap().2;
+        assert_eq!(&map[16..20], &[0, 0, 0, 2]);
+        assert_eq!(&map[20..24], &[0, 0, 17, 0]); // solid|hazard on tile 2
+        assert!(e.iter().any(|(k, n, _)| *k == kind::TILESET && n == "t"));
+        // errors name the map or asset
+        std::fs::write(d.join("maps/l1.yaml"), "tileset: t\nwidth: 1\nheight: 1\nrows:\n- '3'\n").unwrap();
+        assert!(build_project(&p, &d).err().unwrap().contains("out of range"));
+        std::fs::write(d.join("maps/l1.yaml"), "tileset: zz\nwidth: 1\nheight: 1\nrows:\n- '0'\n").unwrap();
+        assert!(build_project(&p, &d).err().unwrap().contains("unknown tileset"));
+        p.assets.last_mut().unwrap().attrs.insert(9, vec!["solid".into()]);
+        assert!(build_project(&p, &d).err().unwrap().contains("out of range"));
+        p.assets.last_mut().unwrap().attrs = [(0, vec!["lava".to_string()])].into();
+        assert!(build_project(&p, &d).err().unwrap().contains("lava"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
