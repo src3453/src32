@@ -2,6 +2,7 @@
 
 pub mod bus;
 pub mod cartridge;
+pub mod cge;
 pub mod cow;
 pub mod cpu;
 pub mod cpu_cache;

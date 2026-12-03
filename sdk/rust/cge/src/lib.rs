@@ -11,6 +11,7 @@ pub mod fx;
 pub mod mat;
 pub mod pack;
 pub mod resolution;
+pub mod scene;
 pub mod sprite;
 mod tables;
 pub mod trig;

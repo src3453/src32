@@ -121,7 +121,7 @@ CPT32 と Foundation の上で動く 2D/3D ゲームエンジン「CGE」（名�
 | `sdk/rust/cge` | `no_std` ライブラリ | エンジンのコア。固定小数点の数学、シーン、エンティティ、衝突判定、アニメーション、入力のアクション割り当て、描画コマンドの組み立て、アセットパックの読み込み。ハードウェアには触らない |
 | `sdk/rust/cge-fnd` | `no_std` ライブラリ | Foundation のプラットフォーム層。`fnd` クレートと §12 のデバイス API を使う |
 | `sdk/rust/cge-bare` | `no_std` ライブラリ | ベアメタルのプラットフォーム層。`cpt32` クレートと MMIO を直接使う |
-| `tools/cge/` | Python | アセット変換（§11.2）とパック作成。エディタからも CLI からも使う |
+| `src/cge/`、`src/bin/cge_tool.rs` | ホストの Rust | アセット変換（§11.2）とパック作成。エディタからも CLI（`cge-tool`）からも使う |
 | `src/bin/cge_editor.rs` | ホストの Rust | エディタ（§13） |
 | `examples/cge-2d`、`examples/cge-3d` | ゲーム | 見本。テストにも使う |
 
@@ -350,7 +350,16 @@ VRAM の各領域の持ち主はカーネルのドライバです。ユーザー
 | `SFX` | WAV | PCMRAM へ転送する PCM と、SGU のチャンネル設定 |
 | `SCENE` | エディタ | エンティティと初期コンポーネントの列（§13） |
 
-変換は `tools/cge/`（Python）が行います。実行時にデバイス向けの形式へ変換しないことが、この形式の目的です。
+変換は `src/cge/`（ホストの Rust ライブラリ、CLI は `cge-tool build <project-dir>`、エディタと共有）が行います。当初は `tools/cge/`（Python）の予定でしたが、PNG のデコードと YAML の読み書きが要り、標準ライブラリだけの Python では書けないため、`yaml_serde` を使える Rust にしました（§4.1）。実行時にデバイス向けの形式へ変換しないことが、この形式の目的です。
+
+**実装済み（フェーズ 4a）**: 種類の値は `PAL`=1、`SPR`=2、`TILESET`=3、`TILEMAP`=4、`MODEL`=5、`TEX`=6、`MUSIC`=7、`SFX`=8、`SCENE`=9（`cge::pack::KIND_*`）。パックの中の形式の正は `src/cge/convert.rs` と `src/cge/scene.rs` の冒頭のコメントです。
+
+- `PAL`: RGB888 × 最大 64 色。`.pal`（1 行 `#RRGGBB`）か PNG から。
+- `SPR`: 16 byte のヘッダー（フレームの幅・高さ・枚数、当たり判定 `i16` ×4）の後に、フレームごとの 4bpp パターン（4 byte 境界）。色は、インデックス PNG なら番号そのまま（0 が透明、1〜7）、RGBA なら `palette` の `group` 番目の 8 色のうち最も近い色。
+- `TEX`: 幅・高さ（`u32`）の後に RGBA4444。`TEXTURE_UPLOAD` の ID の後ろのペイロードそのまま。
+- `MODEL`: 境界球（binary32 ×4）、三角形数、三角形（`MODEL_UPLOAD` の形式そのまま）。1 コマンドは 1 回の IPC に収まる必要があるため、三角形は 36 個まで（変換が拒否する）。
+- `SCENE`: 40 byte の固定長レコード（種類、アセット ID、tag、位置、回転、flags、拡大、パレット base、優先度、フレーム）。ゲストの読み込みは `cge::scene`。
+- 未実装の種類: `TILESET`、`TILEMAP`、`SFX`（`MUSIC` は SGUB をそのまま入れる）。glTF、`.tmx`、WAV の取り込みも未実装。
 
 ### 11.3 ヒープ
 
@@ -516,7 +525,12 @@ target: foundation        # foundation | bare
 heap_bytes: 2097152
 scenes: [scenes/title.yaml, scenes/stage1.yaml]
 palettes: assets/main.pal
+assets:
+  - {name: ship, kind: spr, source: assets/ship.png, frame_w: 16, frame_h: 16, group: 1}
+  - {name: cube, kind: model, source: assets/cube.obj, texture: 0, color: "#FFFFFFFF"}
 ```
+
+`assets` はアセットの一覧（種類 `pal`／`spr`／`tex`／`model`／`music`）で、`palettes` と `scenes` の名前はファイル名の拡張子を除いたものです。シーンは YAML で、`entities` に `sprite` か `model`（アセット名）、`x`、`y`、`z`、`rot`（度）、`scale`、`palette`、`priority`、`frame`、`flip_h`、`flip_v`、`tag` を書きます。存在しないアセットや範囲外の値は、ビルドがファイル名とアセット名つきのエラーにします。
 
 ### 13.2 機能
 
@@ -541,7 +555,7 @@ palettes: assets/main.pal
 | 1 | §12.1 `/dev/input`、§12.2 `FB_WAIT_VSYNC` | testbench でキーボードとパッドの状態・イベント・GRAB を確かめる。console の既存テスト（`foundation/tests/shell`、`FND_MM=nommu` も）が通る |
 | 2 | `cge` の 2D、§12.3 SGC スプライト、`examples/cge-2d` | 見本の 2D ゲームが 60 fps（VSync の取りこぼしなし）で動く。**スプライトの影（`cge::sprite`）、プラットフォーム層（`sdk/rust/cge-fnd`）、見本（64 枚）は済み。タイルマップ（BG）は未実装** |
 | 3 | §12.4 `/dev/vpu`、`cge` の 3D、`examples/cge-3d` | **済み**。64 オブジェクトのシーンが 30 fps 以上で動く（計測で確定）。2026-12-03、`--cpu cached`、`examples/cge-3d` の 120 フレームは 227 VSync（31.7 fps）、`missed=107`、`max_gap=2` |
-| 4 | エディタ | 見本のゲームをエディタだけで作り直せる |
+| 4 | エディタ | 見本のゲームをエディタだけで作り直せる。**進行中。4a（済み）: `src/cge/`（PNG、パック、PAL／SPR／TEX／MODEL／SCENE の変換、`cge.yaml`）、`cge-tool build`、`cge::scene`。4b（未着手）: `cge_editor` の GUI、タイルマップ、ビルドと実行、ホットリロード** |
 | 5 | スクリプト言語の決定 | Lua 5.5 と専用のバイトコードについて、1 命令あたりのサイクル数と典型的なゲームループのコストを測って選ぶ |
 
 フェーズ 0 の速度の計測は、`examples/bench-c-rust` と同じ方法（同じハーネス、PeC タイマー 0 の COUNT_LO）で行います。

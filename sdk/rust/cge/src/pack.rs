@@ -5,6 +5,17 @@ pub const MAGIC: [u8; 4] = *b"CGP1";
 pub const HEADER_LEN: usize = 16;
 pub const ENTRY_LEN: usize = 16;
 
+/// エントリの種類（`src/cge/mod.rs` の `kind` と同じ値）。
+pub const KIND_PAL: u32 = 1;
+pub const KIND_SPR: u32 = 2;
+pub const KIND_TILESET: u32 = 3;
+pub const KIND_TILEMAP: u32 = 4;
+pub const KIND_MODEL: u32 = 5;
+pub const KIND_TEX: u32 = 6;
+pub const KIND_MUSIC: u32 = 7;
+pub const KIND_SFX: u32 = 8;
+pub const KIND_SCENE: u32 = 9;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PackError {
     Truncated,
