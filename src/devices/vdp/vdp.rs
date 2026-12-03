@@ -9,7 +9,7 @@
 // 0x0001: VDP_MODE:RW (Display mode) (0 = Graphics, 1 = PCG)
 // 0x0002: STATUS:R- (Status register) (0 = OK, 1 = Error)
 // 0x0003: BORDER_COLOR:RW (Overscan border color index, 0-63)
-// 0x0004: BITMAP_COLOR_MODE:RW (0 = 256-color palette, 1 = RGB555, 2 = RGB888)
+// 0x0004: BITMAP_COLOR_MODE:RW (0 = 256-color palette, 1 = RGB555, 2 = RGB888, 3 = 640x480 palette)
 // 0xF000-FFFF: Mode-specific registers (Graphics or PCG mode)
 
 use std::cell::RefCell;
@@ -21,7 +21,9 @@ use std::sync::OnceLock;
 use crate::bus::{Bus, Device};
 use crate::devices::sgc::sgc::{Sgc, SGC_MMIO_BASE, SGC_MMIO_SIZE};
 use crate::devices::vdp::compositor::{compose_gp, source_over, Rgba};
-use crate::devices::vdp::gp::{Gp0, CLUT_ENTRY_SIZE, CLUT_START_ADDR, GP_HEIGHT, GP_WIDTH};
+use crate::devices::vdp::gp::{
+    Gp0, CLUT_ENTRY_SIZE, CLUT_START_ADDR, GP_HD_HEIGHT, GP_HD_WIDTH, GP_HEIGHT, GP_WIDTH,
+};
 use crate::devices::vdp::pcg::{PcgRenderer, PcgScreenMode};
 use crate::devices::vdp::reg::VdpRegs;
 use crate::devices::vdp::reg::{BitmapColorMode, DisplayMode};
@@ -209,11 +211,19 @@ impl<'a> VdpFramebuffer<'a> {
                 width,
                 height,
                 ..
-            } => renderer.get_pixel(
-                Self::map_coordinate(x, GP_WIDTH, *width),
-                Self::map_coordinate(y, GP_HEIGHT, *height),
-                *bitmap_color_mode,
-            ),
+            } => {
+                let (bitmap_width, bitmap_height) =
+                    if *bitmap_color_mode == BitmapColorMode::Palette256Hd {
+                        (GP_HD_WIDTH, GP_HD_HEIGHT)
+                    } else {
+                        (GP_WIDTH, GP_HEIGHT)
+                    };
+                renderer.get_pixel(
+                    Self::map_coordinate(x, bitmap_width, *width),
+                    Self::map_coordinate(y, bitmap_height, *height),
+                    *bitmap_color_mode,
+                )
+            }
             VdpFramebuffer::Pcg {
                 renderer,
                 screen_mode,
@@ -406,11 +416,14 @@ impl Vdp {
         };
         let (sgc_width, sgc_height) = self.sgc.resolution();
         let (vpu_width, vpu_height) = self.vpu.borrow().resolution();
-        let (width, height) = if sgc_width > VDP_ACTIVE_WIDTH || vpu_width > VDP_ACTIVE_WIDTH {
-            (VDP_HD_WIDTH, VDP_HD_HEIGHT)
-        } else {
-            (VDP_FRAMEBUFFER_WIDTH, VDP_FRAMEBUFFER_HEIGHT)
-        };
+        let hd_bitmap = self.regs.display_mode == DisplayMode::Graphics
+            && self.regs.bitmap_color_mode == BitmapColorMode::Palette256Hd;
+        let (width, height) =
+            if hd_bitmap || sgc_width > VDP_ACTIVE_WIDTH || vpu_width > VDP_ACTIVE_WIDTH {
+                (VDP_HD_WIDTH, VDP_HD_HEIGHT)
+            } else {
+                (VDP_FRAMEBUFFER_WIDTH, VDP_FRAMEBUFFER_HEIGHT)
+            };
         match self.regs.display_mode {
             DisplayMode::Graphics => VdpFramebuffer::Graphics {
                 vram: self.vram.as_ref(),
@@ -473,7 +486,10 @@ impl Vdp {
     pub fn compositor_debug_info(&self) -> CompositorDebugInfo {
         let (width, height) = match self.regs.display_mode {
             DisplayMode::Graphics => {
-                if self.sgc.high_resolution() || self.vpu.borrow().high_resolution() {
+                if self.regs.bitmap_color_mode == BitmapColorMode::Palette256Hd
+                    || self.sgc.high_resolution()
+                    || self.vpu.borrow().high_resolution()
+                {
                     (VDP_HD_WIDTH, VDP_HD_HEIGHT)
                 } else {
                     (VDP_FRAMEBUFFER_WIDTH, VDP_FRAMEBUFFER_HEIGHT)
@@ -848,6 +864,41 @@ mod tests {
         vram[clut + 6..clut + 9].copy_from_slice(&[0, 0, 200]);
         drop(vram);
         vdp
+    }
+
+    #[test]
+    fn hd_palette_bitmap_is_640_by_480_and_one_to_one() {
+        let mut vdp = Vdp::new();
+        vdp.write_common_register(0x04, 3);
+        assert_eq!(vdp.regs.bitmap_color_mode, BitmapColorMode::Palette256Hd);
+        {
+            let mut vram = vdp.vram.borrow_mut();
+            let clut = CLUT_START_ADDR;
+            vram[clut + 3 * 5..clut + 3 * 5 + 3].copy_from_slice(&[1, 2, 3]);
+            vram[clut + 3 * 6..clut + 3 * 6 + 3].copy_from_slice(&[4, 5, 6]);
+            let base = crate::devices::vdp::gp::PALETTE_HD_BITMAP_START_ADDR;
+            vram[base + 639] = 5; // (639, 0)
+            vram[base + 479 * 640 + 639] = 6; // last pixel
+            vram[base + 1] = 5; // (1, 0)
+        }
+        let fb = vdp.framebuffer();
+        assert_eq!(fb.dimensions(), (640, 480));
+        assert_eq!(fb.get_pixel(1, 0), (1, 2, 3));
+        assert_eq!(
+            fb.get_pixel(0, 0),
+            (
+                fb.get_pixel(0, 1).0,
+                fb.get_pixel(0, 1).1,
+                fb.get_pixel(0, 1).2
+            )
+        );
+        assert_eq!(fb.get_pixel(639, 0), (1, 2, 3));
+        assert_eq!(fb.get_pixel(639, 479), (4, 5, 6));
+        drop(fb);
+        vdp.write_common_register(0x04, 4); // invalid: keeps mode 3, sets error
+        assert_eq!(vdp.regs.bitmap_color_mode, BitmapColorMode::Palette256Hd);
+        vdp.write_common_register(0x04, 0);
+        assert_eq!(vdp.framebuffer().dimensions(), (320, 240));
     }
 
     #[test]

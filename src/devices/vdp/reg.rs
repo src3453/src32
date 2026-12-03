@@ -13,6 +13,8 @@ pub enum BitmapColorMode {
     Palette256 = 0,
     Rgb555 = 1,
     Rgb888 = 2,
+    /// 256-color palette, 640x480 (VRAM 0x130000).
+    Palette256Hd = 3,
 }
 
 pub struct VdpRegs {
@@ -72,6 +74,7 @@ impl VdpRegs {
             0 => BitmapColorMode::Palette256,
             1 => BitmapColorMode::Rgb555,
             2 => BitmapColorMode::Rgb888,
+            3 => BitmapColorMode::Palette256Hd,
             _ => {
                 self.status |= 1;
                 return;
