@@ -1,0 +1,62 @@
+/* A client of the display server "gui": two overlapping windows drawn with libgui (the WAL "gui"),
+ * whose commands the server renders. Argument "v" or "d" keeps the screen for the host to read pixels
+ * ("d": the host drags window two by its title bar); "e" handles events until the close box of window
+ * two is clicked, checks what arrived, ends the session and prints. */
+#include <foundation/guisrv.h>
+#include <foundation/sys.h>
+#define CHECK(x) do { if (!(x)) fnd_exit(__LINE__); } while (0)
+
+static gui_ctx ca, cb;
+static gui_input idle;
+
+static void ui(gui_ctx *c, const char *label) {
+    gui_begin(c, &idle);
+    gui_layout(c, 10, 10, GUI_VERTICAL);
+    gui_button(c, "OK");
+    gui_label(c, label);
+    gui_end(c);
+}
+
+int main(void) {
+    fnd_init();
+    const char *arg = fnd_argc() > 1 ? fnd_argv(1) : "";
+    fnd_handle g;
+    CHECK(guis_connect(&g) == FND_OK);
+    const gui_theme theme_a = GUIS_THEME_DEFAULT;
+    gui_theme theme_b = GUIS_THEME_DEFAULT;
+    theme_b.bg = GUIS_PAL_WHITE;
+    gui_init(&ca, 200, 120, &theme_a, 0);
+    gui_init(&cb, 200, 120, &theme_b, 0);
+    uint32_t a, b;
+    CHECK(guis_create(g, 100, 100, 200, 120, "One", &a) == FND_OK && a > 0);
+    ui(&ca, "first");
+    gui_rect all = {0, 0, 200, 120};
+    CHECK(guis_present(g, a, &ca, &all) == FND_OK);
+    CHECK(guis_create(g, 180, 140, 200, 120, "Two", &b) == FND_OK && b != a);
+    ui(&cb, "second");
+    CHECK(guis_present(g, b, &cb, &all) == FND_OK);
+    /* Bad requests. */
+    CHECK(guis_create(g, 0, 0, 0, 10, "x", &a) == FND_E_BAD_ARG);
+    CHECK(guis_create(g, 0, 0, 641, 10, "x", &a) == FND_E_BAD_ARG);
+    CHECK(guis_destroy(g, 0x7777) == FND_E_BAD_HANDLE);
+    guis_event ev;
+    CHECK(guis_next_event(g, 0, &ev) == FND_OK && ev.type == GUIS_EV_FOCUS); /* window one gained the focus */
+    if (arg[0] == 'v' || arg[0] == 'd') for (;;) fnd_sys_sleep(10);
+
+    uint32_t got = 0;
+    for (;;) {
+        CHECK(guis_next_event(g, FND_FOREVER, &ev) == FND_OK);
+        if (ev.type == GUIS_EV_MOUSE_DOWN && ev.window == b && ev.x == 70 && ev.y == 60) got |= 1;
+        if (ev.type == GUIS_EV_MOUSE_UP && ev.window == b && ev.x == 70 && ev.y == 60) got |= 2;
+        if (ev.type == GUIS_EV_KEY_DOWN && ev.window == b && ev.a == 4) got |= 4;
+        if (ev.type == GUIS_EV_KEY_UP && ev.window == b && ev.a == 4) got |= 8;
+        if (ev.type == GUIS_EV_CLOSE && ev.window == b) break;
+    }
+    CHECK(got == 15);
+    CHECK(guis_destroy(g, b) == FND_OK);
+    CHECK(guis_destroy(g, b) == FND_E_BAD_HANDLE);
+    CHECK(guis_destroy(g, a) == FND_OK); /* the last window: the console comes back */
+    CHECK(fnd_close(g) == FND_OK);
+    fnd_con_write("guisrv passed\n");
+    return 0;
+}

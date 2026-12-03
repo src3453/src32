@@ -16,3 +16,4 @@ gui_label fn(ptr,ptr)->void
 gui_button fn(ptr,ptr)->i32
 gui_checkbox fn(ptr,ptr,ptr)->i32
 gui_render fn(ptr,ptr,ptr)->void
+gui_exec fn(ptr,u32,ptr,ptr,ptr,ptr)->void

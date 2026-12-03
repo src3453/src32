@@ -557,15 +557,16 @@ class ShellTests(unittest.TestCase):
         # lets ps snapshot the ready shell (RUN) before it blocks in wait.
         # The pipe and netfs services are pids 4 and 5, which shift the
         # later pids by two.
-        pipe = [r'    4      0 BLOCK    1 +[1-9][0-9]*K pipe', r'    5      0 BLOCK    1 +[1-9][0-9]*K netfs']
+        pipe = [r'    4      0 BLOCK    1 +[1-9][0-9]*K pipe', r'    5      0 BLOCK    1 +[1-9][0-9]*K netfs',
+                r'    6      0 BLOCK    1 +[1-9][0-9]*K guisrv']
         shift = len(pipe)
         patterns = [r'    1      0 BLOCK    1 +[1-9][0-9]*K console',
                     r'    2      0 BLOCK    1 +[1-9][0-9]*K disk',
                     r'    3      0 BLOCK    1 +[1-9][0-9]*K fs',
                     *pipe,
-                    r'    %d      0 BLOCK    1 +[1-9][0-9]*K init' % (4 + shift),
-                    r'    %d      %d (RUN  |BLOCK)    2 +[1-9][0-9]*K shell' % (6 + shift, 4 + shift),
-                    r'    %d      %d RUN      2 +[1-9][0-9]*K ps' % (7 + shift, 6 + shift)]
+                    r'%5d %6d BLOCK    1 +[1-9][0-9]*K init' % (4 + shift, 0),
+                    r'%5d %6d (RUN  |BLOCK)    2 +[1-9][0-9]*K shell' % (6 + shift, 4 + shift),
+                    r'%5d %6d RUN      2 +[1-9][0-9]*K ps' % (7 + shift, 6 + shift)]
         self.assertEqual(len(rows), 14 + shift, rows)
         for row, pattern in zip(rows[7:], patterns):
             self.assertRegex(row, '^' + pattern + '$')
@@ -578,9 +579,9 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(rows[5:7], [self.mem_line(4096),
                                     '  CPU%   PID PARENT STATE PRIO     MEM NAME'])
         # /bin/top runs beside the services, init and the shell, busiest first.
-        shift = 2 # the pipe and netfs services
+        shift = 3 # the pipe, netfs and guisrv services
         names = sorted(row.split()[-1] for row in rows[7:13 + shift])
-        self.assertEqual(names, sorted(['console', 'disk', 'fs', 'init', 'pipe', 'netfs', 'shell', 'top']))
+        self.assertEqual(names, sorted(['console', 'disk', 'fs', 'init', 'pipe', 'netfs', 'guisrv', 'shell', 'top']))
         for row in rows[7:13 + shift]:
             self.assertRegex(row, r'^ +\d+\.\d% +\d+ +\d+ (RUN  |BLOCK) +[12] +[1-9][0-9]*K \w+$')
         self.assertEqual(rows[13 + shift:], ['/> echo done', 'done', '/>'])

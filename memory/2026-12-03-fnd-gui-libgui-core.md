@@ -19,3 +19,10 @@
 - WAL ABI は 32 ビット整数とポインタだけ: 矩形を値で返していた `gui_next_rect` を出力ポインタ版に変えた（`gui.exports` はその形）。ABI を足すときは末尾へ。
 - ゲストテスト `foundation/tests/libgui/guest.c`: WAL が RAM の surface へ描き、damage の矩形だけを `FB_BLIT` DATA で `/dev/fb0`（形式 3）へ送る。testbench の `--expect-pixel` で画面の画素（背景、hot、active、枠）を確認する。**`/dev/fb0` を開いている間にコンソールへ書いた文字は、close で PCG 領域が復元されて消える**ので、`fnd_close(fb)` の後で `fnd_con_write` する。
 - 検証: `SRC32_TESTBENCH=target/release/src32_testbench python3 -m unittest discover -s foundation/tests/libgui -v`（`FND_MM=nommu` も）。`foundation/tests/launcher` の 2 件（`keymap` の説明なし、`run.py` の `--commands` 転送）はこの変更の前から失敗している。
+
+## guisrv（ディスプレイサーバー）
+
+- `foundation/services/gui/main.c`（boot モジュール `guisrv`、`boot/build.py` の `specs`、FPGA では `None` で除外）、プロトコルは `foundation/include/foundation/guisrv.h`、契約は `doc/spec_Foundation_gui.md` §5。libgui に `gui_exec`（コマンド列を背景塗りなしで実行）と `GUI_OP_*` を足し、サーバーは `gui.c` を静的リンクする（boot モジュールは WAL を import できない）。
+- 設計: 窓の画素はサーバー側のバッファ、クライアントは libgui が記録したコマンド列を送る（IPC は 4096 byte・共有メモリなし）。RAM のシャドウ画面に painter 順で合成し、変わった矩形だけ `FB_BLIT` で送る。カーソルは送るときに重ねるのでシャドウは汚れない。fb0 と入力はセッション（最初の窓〜最後の窓）の間だけ保持する。
+- 落とし穴: ①boot モジュールを足すと `ps`／`top` の行数、PID の桁（`%5d`）、`foundation/tests/disk` のモジュール一覧と caps が変わるので、期待値を更新した（`test_shell.py`、`test_disk_boot.py`）。②nommu（スロット）では guisrv の arena（heap hint 2 MiB）が低位メモリを取るので、テストのゲストの固定 origin を `0x800000` から `0xA00000`（stack-top `0xE00000`）へ上げた。実際のコマンドは PIE なので影響しない。③受信のタイムアウトを使うので、セッション中は他の要求がなくても 1 tick ごとにループが回る（入力のポーリング）。セッションがなければ FOREVER で眠る。④`/dev/fb0` を開いている間のコンソール出力は close で消えるので、ゲストは最後の窓を破棄してから `fnd_con_write` する。
+- 検証: `SRC32_TESTBENCH=target/release/src32_testbench python3 -m unittest discover -s foundation/tests/guisrv -v`（`FND_MM=nommu` も）。重なり・カーソル・ドラッグは `--expect-pixel`、イベントは `--mouse`／`--key` で確かめる。`foundation/tests/boot` の 1 件（`test_launcher_forwards_all_directories_and_capacity`）は macOS の `/private` パスで、この変更の前から失敗している。

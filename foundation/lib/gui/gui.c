@@ -1,6 +1,8 @@
 #include <foundation/libgui.h>
 
-enum { OP_RECT = 1, OP_FRAME = 2, OP_TEXT = 3 };
+#define OP_RECT GUI_OP_RECT
+#define OP_FRAME GUI_OP_FRAME
+#define OP_TEXT GUI_OP_TEXT
 
 #define FNV_BASIS 2166136261u
 #define FNV_PRIME 16777619u
@@ -330,15 +332,15 @@ static void fill(gui_surface *s, gui_rect r, gui_rect clip, uint8_t color) {
     }
 }
 
-static void draw_text(const gui_ctx *c, gui_surface *s, const gui_cmd *m, gui_rect clip) {
-    const char *p = c->text + m->text_off;
+static void draw_text(const char *text, const uint8_t *font, gui_surface *s, const gui_cmd *m, gui_rect clip) {
+    const char *p = text + m->text_off;
     const char *end = p + m->text_len;
     int32_t x = m->x;
     while (p < end) {
         uint32_t cp = utf8_next(&p);
         int32_t n = cells(cp);
-        if (cp < 256 && c->font && x < clip.x + clip.w && x + GUI_FONT_W > clip.x) {
-            const uint8_t *glyph = c->font + cp * GUI_FONT_H;
+        if (cp < 256 && font && x < clip.x + clip.w && x + GUI_FONT_W > clip.x) {
+            const uint8_t *glyph = font + cp * GUI_FONT_H;
             for (int32_t row = 0; row < GUI_FONT_H; row++) {
                 int32_t y = m->y + row;
                 if (y < clip.y || y >= clip.y + clip.h) continue;
@@ -354,13 +356,13 @@ static void draw_text(const gui_ctx *c, gui_surface *s, const gui_cmd *m, gui_re
     }
 }
 
-void gui_render(const gui_ctx *c, gui_surface *s, const gui_rect *clip_in) {
-    gui_rect screen = {0, 0, (int16_t)imin(c->width, s->width), (int16_t)imin(c->height, s->height)};
+void gui_exec(const gui_cmd *cmds, uint32_t n, const char *text, const uint8_t *font, gui_surface *s,
+              const gui_rect *clip_in) {
+    gui_rect screen = {0, 0, (int16_t)s->width, (int16_t)s->height};
     gui_rect clip = clip_in ? rect_clip(*clip_in, screen) : screen;
     if (rect_empty(&clip)) return;
-    fill(s, clip, clip, c->theme.bg);
-    for (uint32_t i = 0; i < c->ncmd; i++) {
-        const gui_cmd *m = &c->cmds[i];
+    for (uint32_t i = 0; i < n; i++) {
+        const gui_cmd *m = &cmds[i];
         gui_rect r = {m->x, m->y, m->w, m->h};
         if (!rect_touch(&r, &clip)) continue;
         if (m->op == OP_RECT) {
@@ -373,7 +375,15 @@ void gui_render(const gui_ctx *c, gui_surface *s, const gui_rect *clip_in) {
             fill(s, lef, clip, m->color);
             fill(s, rig, clip, m->color);
         } else if (m->op == OP_TEXT) {
-            draw_text(c, s, m, clip);
+            draw_text(text, font, s, m, clip);
         }
     }
+}
+
+void gui_render(const gui_ctx *c, gui_surface *s, const gui_rect *clip_in) {
+    gui_rect screen = {0, 0, (int16_t)imin(c->width, s->width), (int16_t)imin(c->height, s->height)};
+    gui_rect clip = clip_in ? rect_clip(*clip_in, screen) : screen;
+    if (rect_empty(&clip)) return;
+    fill(s, clip, clip, c->theme.bg);
+    gui_exec(c->cmds, c->ncmd, c->text, c->font, s, &clip);
 }

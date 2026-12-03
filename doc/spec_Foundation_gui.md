@@ -31,11 +31,16 @@ Foundation 上の GUI ライブラリ `fnd-gui` と、最終目標の X Window S
 
 ## 5. guisrv とプロトコル
 
-- サービス名 `gui`。`svc_register("gui")` し、クライアントは `svc_lookup` で CHANNEL を得る。
-- 窓の画素はサーバーが持つ（窓ごとの backing store、INDEX8）。クライアントは `GUI_DRAW`（矩形、線、文字列、画素列、ブリット）の列を送り、サーバーが窓の surface に描いて、窓の可視領域だけを VRAM へ BitBlt する（再描画の損傷領域 = damage rect で最小化）。
-- 窓の重なりは可視領域（矩形リスト）で管理する。窓の移動・前面化は backing store から可視領域だけ転送する（クライアントの再描画なし）。
-- イベント（キー、マウス、窓のフォーカス・リサイズ・閉じる、再描画要求）はクライアントごとのキューに積み、`GUI_NEXT_EVENT` で取る。入力は `/dev/input` を GRAB して一手に受ける。
-- カーソルは先にソフトウェアで描く（保存・復元は BitBlt）。SGC スプライトは FIFO 図形の下に描かれるので、窓や装飾に隠れる。ハードウェアカーソルは §9 の未決事項。
+実装は `foundation/services/gui`（boot モジュール `guisrv`、`FND_CAP_SVC`、heap hint 2 MiB。FPGA では含めない）。プロトコルの定義は `<foundation/guisrv.h>`（クライアント用の static inline helper つき）。
+
+- サービス名 `gui`。クライアントは `svc_lookup("gui")` の CHANNEL に `GUIS_CONNECT` を送り、自分専用の CHANNEL（a3、ハンドル転送）を得る。以降の要求はその CHANNEL に送る。CLIENT_GONE（最後のハンドルを閉じる、プロセス終了）でそのクライアントの窓をすべて破棄する。最大 8 クライアント、16 窓。
+- **セッション。** 最初の窓で `/dev/fb0`（形式 3、640×480）と `/dev/input`（GRAB）を開き、パレット（CLUT 0〜9、`GUIS_PAL_*`）を書く。最後の窓を破棄するとどちらも閉じ、コンソールが戻る。fb0 を開けない（使用中、FPGA）場合の `GUIS_CREATE` は NO_MEDIA。
+- **窓。** 位置はクライアント領域の左上（画面座標）。サーバーが INDEX8 のバッファ（初期色 `GUIS_PAL_FACE`）を持ち、枠（黒 1 px）、タイトルバー（高さ 18、アクティブは `GUIS_PAL_TITLE`、非アクティブは `GUIS_PAL_TITLE_OFF`）、閉じるボックスを描く。窓は 1〜640 × 1〜480。
+- **描画。** `GUIS_EXEC`: クライアントが libgui で記録したコマンド列（`guis_exec_header` ＋ `gui_cmd` 配列 ＋ 文字列領域、4096 byte まで）と窓座標のクリップ矩形を送り、サーバーが窓のバッファへ `gui_exec` で実行する（フォントはサーバーが持つ 8×16、`boot/gui_font.py` が Unifont ROM から生成）。flags の `CLEAR`（＋ bg 色）はクリップを先に塗る。`guis_present`（header）が 4096 byte ごとに分けて送る。`text_off + text_len` が文字列領域を出るコマンドは BAD_ARG で、何も実行しない。
+- **合成。** RAM のシャドウ画面（640×480）へ、デスクトップ色（`GUIS_PAL_DESKTOP`）、窓を下から上へ（装飾とクライアントバッファ）の順に描き、変わった矩形だけを `FB_BLIT`（DATA、4000 byte ごとの帯）で画面へ送る。カーソル（12×16 の矢印）は送るときに重ねるだけで、シャドウには描かない。移動は旧位置と新位置だけを再送する。
+- **入力。** セッション中は 1 tick ごとに `/dev/input` の状態を読む（受信のタイムアウトが 1 tick）。マウスの位置は画面座標（0〜639、0〜479）。左ボタンの押下: 一番上の窓の閉じるボックス → `CLOSE` イベント、タイトルバー → ドラッグ開始（窓を移動）、クライアント領域 → `MOUSE_DOWN`。どれも窓を前面に出してフォーカスを移す。ボタンを押している間はその窓がマウスを捕捉し、`MOUSE_MOVE`／`MOUSE_UP` を窓座標で送る。キーボードはフォーカス窓へ `KEY_DOWN`／`KEY_UP`（HID usage）。
+- **イベント。** `GUIS_NEXT_EVENT`: クライアントごとに 32 件のキュー（溢れたら新しいものを捨てる）。`a0` = 0 は待たずに WOULD_BLOCK、`FND_FOREVER` は届くまで待つ（1 クライアントにつき 1 件だけ待てる。2 件目は WOULD_BLOCK）。種類: `MOUSE_MOVE`／`MOUSE_DOWN`／`MOUSE_UP`／`KEY_DOWN`／`KEY_UP`／`CLOSE`（クライアントが破棄するかを決める）／`FOCUS`。
+- v0 の制限: 窓のリサイズ、最小化、キーの文字変換（HID usage のまま）、マウスのホイール、窓ごとのカーソル形状、複数クライアントの CPU 公平性は未実装。
 
 ## 6. libgui（クライアント側）
 
@@ -80,9 +85,9 @@ if (gui_wants_frame(ctx, &input)) {
 
 0. （完了）VDP のモード 3 と `/dev/fb0` の形式 3。
 1. （完了）カーネル `FB_BLIT` と C の `<foundation/fb.h>` helper。DMAC 経路と CPU 経路を同じ参照モデルで検証。
-2. libgui のローカル surface と描画 API（ホスト C でも単体テストできるよう分離）。
-3. ウィジェットと、全画面 1 アプリの GUI デモ。
-4. guisrv（単一クライアント → 複数窓、重なり、前面化、ドラッグ）。
+2. （完了）libgui の即時モード API と WAL。
+3. ウィジェットの拡張（slider、textbox、list など）。
+4. （完了）guisrv（複数窓、重なり、前面化、ドラッグ、イベント、カーソル）。
 5. デスクトップシェル（タスクバー、ランチャー、ターミナル窓、ファイラ）。
 
 ## 8. テスト

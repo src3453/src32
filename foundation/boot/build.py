@@ -59,6 +59,7 @@ sys.path.insert(0, str(ROOT / "tools/fs2"))
 sys.path.insert(0, str(ROOT / "tools/wax"))
 import fndboot  # noqa: E402
 import wide_font  # noqa: E402
+import gui_font  # noqa: E402
 import tang_font  # noqa: E402
 import fs2  # noqa: E402
 import wax  # noqa: E402
@@ -369,9 +370,18 @@ def main(argv=None):
         dict(name="netfs", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
              image=pool.submit(static, [services / "netfs/main.c", L3P_DIR / "l3p.c", CNET_DIR / "cnet.c"],
                                out / "netfs.wax", args)),
+        # guisrv (doc/spec_Foundation_gui.md §5): the display server. It holds /dev/fb0 only while a window
+        # exists. The window buffers and the 300 KB shadow screen come from its heap.
+        dict(name="guisrv", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
+             image=pool.submit(static, [services / "gui/main.c", GUI_DIR / "gui.c"], out / "guisrv.wax", args,
+                               "-I", str(services / "gui"),
+                               "-I", str(gui_font.write_header(out / "guisrv/gui_font.h").parent),
+                               heap=0x200000)) if not fpga else None,
         dict(name="init", priority=FND_PRIO_SERVICE, caps=0,
              image=pool.submit(static, [services / "init/main.c", LIBFND_PROC], out / "init.wax", args)),
     ]
+
+    specs = [spec for spec in specs if spec]  # the optional ones are None when not built
 
     fnd = fnd_job.result()
     # /lib/sgc.1.wal: libsgc (lib/sgc, WAL "sgc" 1.0), which imports the fnd WAL built above.

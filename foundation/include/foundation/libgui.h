@@ -30,6 +30,11 @@
 
 #define GUI_BUTTON_LEFT 1u
 
+/* gui_cmd.op */
+#define GUI_OP_RECT 1  /* fill (x, y, w, h) with color */
+#define GUI_OP_FRAME 2 /* 1 pixel outline of (x, y, w, h) */
+#define GUI_OP_TEXT 3  /* text_len bytes at text[text_off], top-left at (x, y); w, h are the extent */
+
 typedef struct gui_rect { int16_t x, y, w, h; } gui_rect;
 
 typedef struct gui_theme {
@@ -130,5 +135,11 @@ int32_t gui_checkbox(gui_ctx *c, const char *s, int32_t *value);
 /* Executes the commands of the current frame into s, only inside clip (the
  * screen when clip is 0). The clip area is first filled with theme.bg. */
 void gui_render(const gui_ctx *c, gui_surface *s, const gui_rect *clip);
+
+/* Executes n commands (text is the string area their text_off refer to) into s inside clip, with no
+ * background fill. This is what gui_render does after the fill, and what the display server runs for
+ * the commands a client sends. font may be 0 only if there is no text. */
+void gui_exec(const gui_cmd *cmds, uint32_t n, const char *text, const uint8_t *font, gui_surface *s,
+              const gui_rect *clip);
 
 #endif
