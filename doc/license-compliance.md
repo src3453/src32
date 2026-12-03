@@ -28,6 +28,7 @@ CPT32 のオリジナル実装・ドキュメントにはルートの `LICENSE`�
 | LZMA SDK 26.05 | Igor Pavlov による public domain の C 部分を `foundation/lib/lzma/vendor/` に収録。原文 `lzma-sdk.txt`、各ソースの宣言、取得元・アーカイブ SHA-256 を保持。CPT32 のアダプターと区別し、SDK を MIT に再ライセンスしない。 |
 | UNSCII-8 | 上流の PD / CC0 宣言を保存。CGA.F08 を削除し、UNSCII.F08 に置換。CP437 の256スロット、1文字8 byte、合計2048 byte。図柄は変わるが、文字コード・VRAM・MMIOの契約は変更しない。上流にない4文字（0x0F、0x7F、0xA9、0xF9）は `?` で代替。 |
 | Jiskan16 | パブリックドメイン。X.Org font-jis-misc 1.0.4 の未変更BDFと COPYING を同梱。JIS X 0208 の6,877字形を共通ROMへ上書き。出典・SHA-256は `assets/JISKAN16-LICENSE.txt` を参照。 |
+| PikaPython 1.14 | MIT。`foundation/lib/pika/vendor/pikapython/` に上流を未変更で収録し、`LICENSE` を保持する。Foundation 向けの HAL・libc・動的バインディングは同ディレクトリの別ファイルで、MIT の範囲を維持する。 |
 | GNU Unifont | MIT 対象外。OFL-1.1 の選択肢を利用。公式18.0.01アーカイブの標準BDFから著作権表示を保存し、同梱HEXとの一致を確認。リリースのOFL全文も同梱。変換したROMもOFL-1.1を維持。 |
 | SVG 内の Source Sans Pro | `doc/cpt32-architecture.svg` の埋め込み WOFF の name table で Adobe 2010–2018、Reserved Font Name “Source”、OFL-1.1 を確認。`licenses/SOURCE-SANS-PRO.txt` を同梱。 |
 

@@ -50,6 +50,22 @@
     }
 #endif
 
+#if defined(__INS_RUNTIME)
+/* Build the instruction table at run time: a WAL data block cannot hold the
+ * handler addresses. __INS_RUNTIME_INDEX is a local counter. */
+#define def_ins(__INS_NAME)                                              \
+    do {                                                                 \
+        g_instructions[__INS_RUNTIME_INDEX].handler =                    \
+            VM_instruction_handler_##__INS_NAME;                         \
+        g_instructions[__INS_RUNTIME_INDEX].op_str = #__INS_NAME;        \
+        g_instructions[__INS_RUNTIME_INDEX].op_str_len =                 \
+            sizeof(#__INS_NAME) - 1;                                     \
+        g_instructions[__INS_RUNTIME_INDEX].op_idx =                     \
+            (uint16_t)__INS_RUNTIME_INDEX;                               \
+        __INS_RUNTIME_INDEX++;                                           \
+    } while (0);
+#endif
+
 #if defined(__INS_OPCODE)
 #define def_ins(__INS_NAME)                              \
     [_##PIKA_VM_INS_##__INS_NAME] = {                    \

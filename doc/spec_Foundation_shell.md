@@ -331,6 +331,7 @@ WAX v3 の WAL を必要とするプログラムでは、`fnd_proc_exec` と同�
 | `free` | `free` | Main RAM の容量と空き容量、VRAM と PCMRAM の容量を KiB で表示する（`sys_info` sel 0, 3） |
 | `ps` | `ps` | プロセス一覧を表示する（`sys_info` sel 1）。列は PID、PARENT、STATE、PRIO、MEM、NAME |
 | `top` | `top [-n count]` | 1 秒ごとの差分から user / kernel（概算）/ idle の CPU 使用率、メモリ容量、CPU 使用率順のプロセス一覧を表示する（`sys_info` sel 0, 1, 2）。引数なしでは画面を更新し、q または Ctrl+C で終了（キーは `fnd_con_pollkey` で待たずに読む）。`-n` は正の整数で、指定回数を通常出力して終了する |
+| `pika` | `pika [SCRIPT]` | PikaPython 1.14 の REPL（引数なし、`exit()` で終了）またはスクリプト実行。`/lib/pika.1.wal` を import する。詳細は [PikaPython](spec_Foundation_pikapython.md) |
 
 `hex` は CONSOLE のキー入力・画面出力を使います（STDIN/STDOUT のリダイレクト先は使いません）。表示モード・フォント・入力モードは変更しません。終了時は ANSI の色を既定値へ戻し、カーソルを表示してシェルへ戻ります。
 

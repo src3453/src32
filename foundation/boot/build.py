@@ -80,7 +80,7 @@ DISK_INODES = 256
 MODE_EXEC = 0x003D  # owner RWX, other RX (doc/spec_FS2.md §8): /bin and /lib
 
 COMMANDS = ["cat", "clear", "cp", "echo", "free", "hex", "keymap", "ls", "mkdir", "mode", "mv", "ps", "pwd", "rm", "rmdir", "top",
-            "tree", "uname", "tinybasic", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "netfs", "desktop", "calc", "about", "terminal", "files"]
+            "tree", "uname", "tinybasic", "pika", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "netfs", "desktop", "calc", "about", "terminal", "files"]
 
 INCLUDES = ["-I", str(ROOT / "sdk/cpt32/include"), "-I", str(FOUNDATION / "include"),
             "-I", str(FOUNDATION / "lib/fnd")]
@@ -105,8 +105,10 @@ L3P_DIR = FOUNDATION / "lib/l3p"
 # Commands that import /lib/l3p.1.wal (libl3p) as well as fnd. They link lib/cnet/cnet.c in for the
 # address helpers instead of importing cnet: fnd + cnet + l3p would exceed the 8 regions of a process.
 L3P_COMMANDS = {"telnet", "ssh", "netfs"}
+# Commands that import /lib/pika.1.wal (libpika) as well as fnd.
+PIKA_COMMANDS = {"pika"}
 # Optional WALs under /lib (fnd is always built). Selected with --libs.
-LIBS = ["lzma", "rle", "code", "crypt", "sgc", "gui", "cnet", "l3p"]
+LIBS = ["lzma", "rle", "code", "crypt", "sgc", "gui", "cnet", "l3p", "pika"]
 RLE_DIR = FOUNDATION / "lib/rle"
 CODE_DIR = FOUNDATION / "lib/code"
 CRYPT_DIR = FOUNDATION / "lib/crypt"
@@ -139,11 +141,11 @@ def static(sources, output, args, *extra, stack=STACK, heap=0):
     return driver([*sources, *LIBFND], output, args, "--wax3", "--page-align", *layout(stack, heap), *extra)
 
 
-def program(sources, output, args, image_id, fnd, *libs, heap=0):
+def program(sources, output, args, image_id, fnd, *libs, heap=0, stack=STACK):
     """A WAX v3 that imports the WAL fnd, and any other WALs in libs."""
     imports = [arg for lib in (fnd, *libs) for arg in ("--import-wal", lib)]
     return driver(sources, output, args, "--wax3", "--page-align", "--image-id", image_id, *imports,
-                  *layout(heap=heap))
+                  *layout(stack, heap))
 
 
 def embed(name, data):
@@ -269,6 +271,8 @@ def main(argv=None):
             parser.error(f"--commands {name} imports /lib/cnet.1.wal; add cnet to --libs")
         if name in L3P_COMMANDS and "l3p" not in libs:
             parser.error(f"--commands {name} imports /lib/l3p.1.wal; add l3p to --libs")
+        if name in PIKA_COMMANDS and "pika" not in libs:
+            parser.error(f"--commands {name} imports /lib/pika.1.wal; add pika to --libs")
     uart_only = fpga and args.console == "uart"
     ramdisk_bytes = 0x01000000 if args.ramdisk == "sdram0-split" else 0x02000000
     if fpga and args.disk_blocks > ramdisk_bytes // 512:
@@ -409,21 +413,30 @@ def main(argv=None):
     l3p_spec.loader.exec_module(l3p_build)
     l3p_job = pool.submit(l3p_build.build, out / "l3p", fnd, args.clang, args.optimization,
                           run=cached_run) if "l3p" in libs else None
+    # /lib/pika.1.wal: PikaPython (lib/pika, WAL "pika" 1.0), which imports fnd.
+    pika_spec = importlib.util.spec_from_file_location("pika_build", FOUNDATION / "lib/pika/build.py")
+    pika_build = importlib.util.module_from_spec(pika_spec)
+    pika_spec.loader.exec_module(pika_build)
+    pika_job = pool.submit(pika_build.build, out / "pika", fnd, args.clang, args.optimization,
+                           run=cached_run) if "pika" in libs else None
     program_jobs = [pool.submit(program, [FOUNDATION / "shell/shell.c"], root / "bin/shell.wax", args,
                                 "foundation.shell", fnd)]
     # The commands that import libsgc go last, so the others start while it builds.
-    for name in sorted(commands, key=lambda name: name in SGC_COMMANDS or name in GUI_COMMANDS or name in CNET_COMMANDS or name in L3P_COMMANDS):
+    for name in sorted(commands, key=lambda name: name in SGC_COMMANDS or name in GUI_COMMANDS or name in CNET_COMMANDS or name in L3P_COMMANDS or name in PIKA_COMMANDS):
         libs = ([sgc_job.result()] if name in SGC_COMMANDS else []) + ([gui_job.result()] if name in GUI_COMMANDS else []) + \
-               ([cnet_job.result()] if name in CNET_COMMANDS else []) + ([l3p_job.result()] if name in L3P_COMMANDS else [])
+               ([cnet_job.result()] if name in CNET_COMMANDS else []) + ([l3p_job.result()] if name in L3P_COMMANDS else []) + \
+               ([pika_job.result()] if name in PIKA_COMMANDS else [])
         sources = [FOUNDATION / "bin" / f"{name}.c", FOUNDATION / "bin/cmd.c"]
         if name == "sgubplay":
             sources.append(ROOT / "sdk/cpt32/src/sgub.c")
         if name in L3P_COMMANDS:
             sources.append(CNET_DIR / "cnet.c")
         program_jobs.append(pool.submit(program, sources,
-                                        root / "bin" / f"{name}.wax", args, f"foundation.{name}", fnd, *libs))
+                                        root / "bin" / f"{name}.wax", args, f"foundation.{name}", fnd, *libs,
+                                        stack=0x20000 if name in PIKA_COMMANDS else STACK))
     for name, job in (("lzma", lzma_job), ("sgc", sgc_job), ("rle", rle_job), ("code", code_job),
-                      ("crypt", crypt_job), ("gui", gui_job), ("cnet", cnet_job), ("l3p", l3p_job)):
+                      ("crypt", crypt_job), ("gui", gui_job), ("cnet", cnet_job), ("l3p", l3p_job),
+                      ("pika", pika_job)):
         if job is not None:
             shutil.copyfile(job.result(), root / f"lib/{name}.1.wal")
     for job in program_jobs:
