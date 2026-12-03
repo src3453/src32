@@ -18,5 +18,5 @@ python examples/bench-script/run.py --lua-source target/lua-work/lua-5.5.1 --new
 
 ## 注意
 
-- PikaPython の処理は `t[k]` でなく `t.get(k)`／`t.set(k, v)` を使います（#210）。直したら添字に戻して測り直します。
+- PikaPython の処理は `t[k]` でなく `t.get(k)`／`t.set(k, v)` を使います。計測時は添字が fault したためです（#210、修正済み）。添字に戻すと `array`、`alloc`、`game` の値が変わるので、戻すときは測り直して §14.1 も更新します。
 - 反復回数（`ITERATIONS`）は、遅い処理でも数十秒で終わる値にしています。10 ms の tick で測るので、減らすと誤差が増えます。

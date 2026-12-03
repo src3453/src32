@@ -4,8 +4,8 @@ Every kernel is a function kernel(n) that returns a checksum; the two
 language versions must do the same work. `game` is one simulated frame per n:
 64 entities move, bounce and are tested against a player box.
 
-PikaPython uses list.get()/set(): on the Foundation port `t[k]`, `len(list)`
-and `for x in list` fault (0x80060001), see README.md."""
+PikaPython uses list.get()/set() because `t[k]` faulted when these were
+measured (#210, fixed since), see README.md."""
 
 # name: (lua body, python body). Bodies define kernel(n).
 KERNELS = {

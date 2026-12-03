@@ -76,6 +76,13 @@ ABI 1.0 の契約です。WAL を import するゲストは `fnd_init` 後に使
   前提です。SRC32 では数字を直接書き出す実装へ置き換えています。
 - `fast_atoi` の数値テーブルは値そのものなので変更していません。
 
+VM に埋め込まれた bytecode（`PIKA_PYTHON` の下の `uint8_t` 配列）は、上流では
+リトルエンディアンです。添字、`len`、`for`、`in`、`max`／`min`、`join`、`dict.update`
+などがこの配列を実行するので、サイズ（u32）と定数の番号（u16）をビッグエンディアンに
+書き換えて収録しています。上流を更新したら
+`python foundation/lib/pika/bytecode_endian.py` を実行します（`--check` は検査だけで、
+`foundation/tests/pika` が実行します）。
+
 ### ネイティブの引数なしメソッド
 
 `obj_runMethodArg0` は、ネイティブの引数なしメソッド（`__del__`、`__str__`、
@@ -123,8 +130,8 @@ PikaPython のパーサと VM はコマンド既定の 16 KiB より深く再帰
 
 ## 制限
 
-- **既知の不具合（#210）**: `list`／`dict`／`tuple` の添字（読み書き）、`len(list)`、`for x in list` は
-  `0x80060001` で fault します。`get()`／`set()`／`append()`、文字列の添字は動きます。
+- **既知の不具合（#213）**: リスト内包表記（`[x * 2 for x in range(4)]`）は、変数を参照できず
+  `NameError`／`UnboundLocalError` になります。
 - **既知の不具合（#211）**: 組み込み関数の呼び出しとオブジェクトの生成が非常に遅く、1 回で
   百万サイクル以上かかります（[CGE §14.1](spec_CGE.md)）。
 - `exec()` とホストの PikaCompiler は無効です。ソースからのコンパイルは
