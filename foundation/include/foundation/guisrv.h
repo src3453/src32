@@ -9,12 +9,22 @@
  * recorded. The server owns the window buffers, the decorations, the cursor, the z order and
  * the screen (/dev/fb0, INDEX8 640x480). Windows are INDEX8. */
 #define GUIS_CONNECT 0x8001u /* on the lookup channel: replies the client channel in a3 (transfer) */
-#define GUIS_CREATE 0x8010u  /* a0 x, a1 y (client area on screen), a2 w, a3 h, data = title (<= 31 bytes); a0 = id */
+#define GUIS_CREATE 0x8010u  /* a0 x, a1 y (client area on screen), a2 w, a3 = flags << 16 | h, data = title (<= 31 bytes); a0 = id */
 #define GUIS_DESTROY 0x8011u /* a0 = id */
 #define GUIS_EXEC 0x8012u    /* a0 = id, a1 = x << 16 | y, a2 = w << 16 | h (clip, window coordinates),
                               * a3 = flags | bg << 8; data = guis_exec_header + commands + text */
 #define GUIS_MOVE 0x8013u    /* a0 = id, a1 = x, a2 = y (i32, the client area on screen) */
+#define GUIS_LIST 0x8030u     /* data = guis_winfo[] of the decorated windows (bottom first); a0 = count */
+#define GUIS_WATCH 0x8031u    /* a0 = 1: this client gets GUIS_EV_WINDOWS whenever the window list changes; 0: stop */
+#define GUIS_ACTIVATE 0x8032u /* a0 = id of any decorated window: raise it and give it the focus */
 #define GUIS_NEXT_EVENT 0x8020u /* a0 = 0 poll (WOULD_BLOCK when empty) or FND_FOREVER (wait); data = guis_event */
+
+/* Window flags (GUIS_CREATE a3 >> 16). A bare window has no decoration and never takes the focus; it is
+ * what a taskbar, a menu or a desktop background is. Layers: BACK windows stay below all others, TOP
+ * windows above all others; within a layer the last raised is topmost. */
+#define GUIS_WF_BARE 1u
+#define GUIS_WF_TOP 2u
+#define GUIS_WF_BACK 4u
 
 #define GUIS_EXEC_CLEAR 1u /* fill the clip with bg before running the commands */
 
@@ -26,6 +36,14 @@
 #define GUIS_EV_KEY_UP 5u
 #define GUIS_EV_CLOSE 6u     /* the close box was clicked; the client decides (usually destroys) */
 #define GUIS_EV_FOCUS 7u     /* a = 1 gained, 0 lost */
+#define GUIS_EV_WINDOWS 8u   /* the window list changed (see GUIS_WATCH); window = 0 */
+
+#define GUIS_MAX_WINFO 16u
+typedef struct guis_winfo {
+    uint32_t id;
+    uint32_t focused; /* 1 for the window that has the keyboard focus */
+    char title[32];
+} guis_winfo;
 
 typedef struct guis_event {
     uint32_t type, window;
@@ -60,14 +78,37 @@ static inline fnd_status guis_connect(fnd_handle *out) {
     return st;
 }
 
-static inline fnd_status guis_create(fnd_handle h, int32_t x, int32_t y, int32_t w, int32_t hgt, const char *title,
-                                     uint32_t *id) {
-    uint32_t args[4] = {(uint32_t)x, (uint32_t)y, (uint32_t)w, (uint32_t)hgt}, n = 0;
+static inline fnd_status guis_create_ex(fnd_handle h, int32_t x, int32_t y, int32_t w, int32_t hgt, uint32_t flags,
+                                        const char *title, uint32_t *id) {
+    uint32_t args[4] = {(uint32_t)x, (uint32_t)y, (uint32_t)w, (flags << 16) | (uint32_t)hgt}, n = 0;
     while (title[n]) ++n;
     fnd_msg rep;
     fnd_status st = fnd_call(h, GUIS_CREATE, args, title, n, 0, 0, &rep);
     if (st == FND_OK) *id = rep.a0;
     return st;
+}
+
+static inline fnd_status guis_create(fnd_handle h, int32_t x, int32_t y, int32_t w, int32_t hgt, const char *title,
+                                     uint32_t *id) {
+    return guis_create_ex(h, x, y, w, hgt, 0, title, id);
+}
+
+/* Fills list (up to max entries) and returns the number of windows, or a negative status. */
+static inline int32_t guis_list(fnd_handle h, guis_winfo *list, uint32_t max) {
+    uint32_t args[4] = {0, 0, 0, 0};
+    fnd_msg rep;
+    fnd_status st = fnd_call(h, GUIS_LIST, args, 0, 0, list, max * (uint32_t)sizeof *list, &rep);
+    return st == FND_OK ? (int32_t)(rep.len / sizeof *list) : st;
+}
+
+static inline fnd_status guis_watch(fnd_handle h, uint32_t on) {
+    uint32_t args[4] = {on, 0, 0, 0};
+    return fnd_call(h, GUIS_WATCH, args, 0, 0, 0, 0, 0);
+}
+
+static inline fnd_status guis_activate(fnd_handle h, uint32_t id) {
+    uint32_t args[4] = {id, 0, 0, 0};
+    return fnd_call(h, GUIS_ACTIVATE, args, 0, 0, 0, 0, 0);
 }
 
 static inline fnd_status guis_destroy(fnd_handle h, uint32_t id) {
@@ -92,6 +133,18 @@ static inline fnd_status guis_next_event(fnd_handle h, uint32_t timeout, guis_ev
     }
     return st;
 }
+
+/* Folds a mouse event for the window into the libgui input; call guis_input_frame_done after the frame
+ * that consumed it (pressed/released last for one frame). */
+static inline void guis_input_apply(gui_input *in, const guis_event *ev) {
+    if (ev->type != GUIS_EV_MOUSE_MOVE && ev->type != GUIS_EV_MOUSE_DOWN && ev->type != GUIS_EV_MOUSE_UP) return;
+    in->mx = (int16_t)ev->x;
+    in->my = (int16_t)ev->y;
+    if (ev->type == GUIS_EV_MOUSE_DOWN) in->down |= GUI_BUTTON_LEFT, in->pressed |= GUI_BUTTON_LEFT;
+    if (ev->type == GUIS_EV_MOUSE_UP) in->down &= (uint8_t)~GUI_BUTTON_LEFT, in->released |= GUI_BUTTON_LEFT;
+}
+
+static inline void guis_input_frame_done(gui_input *in) { in->pressed = in->released = 0; }
 
 /* Sends the commands of the last gui_end that touch `clip` (window coordinates) to the window, in
  * messages of at most 4096 bytes; the first clears the clip with the theme background. A command that

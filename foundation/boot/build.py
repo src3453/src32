@@ -80,7 +80,7 @@ DISK_INODES = 256
 MODE_EXEC = 0x003D  # owner RWX, other RX (doc/spec_FS2.md §8): /bin and /lib
 
 COMMANDS = ["cat", "clear", "cp", "echo", "free", "hex", "keymap", "ls", "mkdir", "mode", "mv", "ps", "pwd", "rm", "rmdir", "top",
-            "tree", "uname", "tinybasic", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "netfs"]
+            "tree", "uname", "tinybasic", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "netfs", "desktop", "calc", "about"]
 
 INCLUDES = ["-I", str(ROOT / "sdk/cpt32/include"), "-I", str(FOUNDATION / "include"),
             "-I", str(FOUNDATION / "lib/fnd")]
@@ -97,6 +97,8 @@ SGC_DIR = FOUNDATION / "lib/sgc"
 # Commands that import /lib/sgc.1.wal (libsgc) as well as fnd.
 SGC_COMMANDS = {"chip8", "uxn"}
 CNET_DIR = FOUNDATION / "lib/cnet"
+# Commands that import /lib/gui.1.wal (libgui) as well as fnd: the desktop and its applications.
+GUI_COMMANDS = {"desktop", "calc", "about"}
 # Commands that import /lib/cnet.1.wal (libcnet) as well as fnd.
 CNET_COMMANDS = {"cnet"}
 L3P_DIR = FOUNDATION / "lib/l3p"
@@ -261,6 +263,8 @@ def main(argv=None):
     for name in commands:
         if name in SGC_COMMANDS and "sgc" not in libs:
             parser.error(f"--commands {name} imports /lib/sgc.1.wal; add sgc to --libs")
+        if name in GUI_COMMANDS and "gui" not in libs:
+            parser.error(f"--commands {name} imports /lib/gui.1.wal; add gui to --libs")
         if name in CNET_COMMANDS and "cnet" not in libs:
             parser.error(f"--commands {name} imports /lib/cnet.1.wal; add cnet to --libs")
         if name in L3P_COMMANDS and "l3p" not in libs:
@@ -408,8 +412,8 @@ def main(argv=None):
     program_jobs = [pool.submit(program, [FOUNDATION / "shell/shell.c"], root / "bin/shell.wax", args,
                                 "foundation.shell", fnd)]
     # The commands that import libsgc go last, so the others start while it builds.
-    for name in sorted(commands, key=lambda name: name in SGC_COMMANDS or name in CNET_COMMANDS or name in L3P_COMMANDS):
-        libs = ([sgc_job.result()] if name in SGC_COMMANDS else []) + \
+    for name in sorted(commands, key=lambda name: name in SGC_COMMANDS or name in GUI_COMMANDS or name in CNET_COMMANDS or name in L3P_COMMANDS):
+        libs = ([sgc_job.result()] if name in SGC_COMMANDS else []) + ([gui_job.result()] if name in GUI_COMMANDS else []) + \
                ([cnet_job.result()] if name in CNET_COMMANDS else []) + ([l3p_job.result()] if name in L3P_COMMANDS else [])
         sources = [FOUNDATION / "bin" / f"{name}.c", FOUNDATION / "bin/cmd.c"]
         if name == "sgubplay":

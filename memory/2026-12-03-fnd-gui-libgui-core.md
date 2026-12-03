@@ -26,3 +26,9 @@
 - 設計: 窓の画素はサーバー側のバッファ、クライアントは libgui が記録したコマンド列を送る（IPC は 4096 byte・共有メモリなし）。RAM のシャドウ画面に painter 順で合成し、変わった矩形だけ `FB_BLIT` で送る。カーソルは送るときに重ねるのでシャドウは汚れない。fb0 と入力はセッション（最初の窓〜最後の窓）の間だけ保持する。
 - 落とし穴: ①boot モジュールを足すと `ps`／`top` の行数、PID の桁（`%5d`）、`foundation/tests/disk` のモジュール一覧と caps が変わるので、期待値を更新した（`test_shell.py`、`test_disk_boot.py`）。②nommu（スロット）では guisrv の arena（heap hint 2 MiB）が低位メモリを取るので、テストのゲストの固定 origin を `0x800000` から `0xA00000`（stack-top `0xE00000`）へ上げた。実際のコマンドは PIE なので影響しない。③受信のタイムアウトを使うので、セッション中は他の要求がなくても 1 tick ごとにループが回る（入力のポーリング）。セッションがなければ FOREVER で眠る。④`/dev/fb0` を開いている間のコンソール出力は close で消えるので、ゲストは最後の窓を破棄してから `fnd_con_write` する。
 - 検証: `SRC32_TESTBENCH=target/release/src32_testbench python3 -m unittest discover -s foundation/tests/guisrv -v`（`FND_MM=nommu` も）。重なり・カーソル・ドラッグは `--expect-pixel`、イベントは `--mouse`／`--key` で確かめる。`foundation/tests/boot` の 1 件（`test_launcher_forwards_all_directories_and_capacity`）は macOS の `/private` パスで、この変更の前から失敗している。
+
+## デスクトップシェル（`/bin/desktop`、`calc`、`about`）
+
+- 構成: guisrv に窓フラグ（BARE／TOP／BACK）、`GUIS_LIST`／`GUIS_WATCH`／`GUIS_ACTIVATE` を足し、`foundation/bin/desktop.c` が 3 種類の BARE 窓（背景＝BACK、タスクバー＝TOP、Start メニュー＝TOP のポップアップ）を持つクライアントになる。アプリは `/bin/*.wax` を `fnd_proc_exec`（子の終了は `fnd_sys_wait(h, 0, ...)` で回収）。`boot/build.py` の `GUI_COMMANDS`（fnd と gui の WAL を import）。クライアント共通の入力変換は `guis_input_apply`／`guis_input_frame_done`（`guisrv.h`）。
+- 落とし穴: ①BARE 窓はフォーカスを取らない（キーを受けない）。窓の破棄後のフォーカスは `top_focusable()` で選ぶ（TOP のタスクバーを選ばない）。②サーバーは窓を層（BACK<通常<TOP）ごとに並べるので、`raise`／`create` は `insert_z` を通す。③libgui のボタンは「押した窓で離した」ときだけ反応するので、クライアントは DOWN/UP のたびに 1 フレーム回す（pressed／released は 1 フレームで消す）。④窓の外へ出たときの MOUSE_LEAVE はなく、ホバー表示が残る（未決）。⑤WAX の静的な文字列ポインタ表は避け、`switch` で返す形にした。
+- 検証: `SRC32_TESTBENCH=$PWD/target/release/src32_testbench python3 -m unittest discover -s foundation/tests/desktop -v`（`FND_MM=nommu` も）。`--mouse` で押して `--expect-pixel` で窓・タスクバーボタンの色を確かめる。

@@ -30,11 +30,13 @@ struct client {
     guis_event queue[EVENTS];
     uint32_t head, count;
     uint32_t wait_token; /* a parked GUIS_NEXT_EVENT, 0 when none */
+    uint32_t watch;      /* wants GUIS_EV_WINDOWS */
 };
 
 struct window {
     uint32_t id; /* 0: free */
     uint32_t client; /* index in clients[] */
+    uint32_t flags;  /* GUIS_WF_* */
     int32_t x, y, w, h; /* client area on the screen */
     uint8_t *pix;
     char title[32];
@@ -88,6 +90,10 @@ static rect clip_screen(rect r) {
 }
 
 static rect outer(const struct window *w) {
+    if (w->flags & GUIS_WF_BARE) {
+        rect b = {w->x, w->y, w->w, w->h};
+        return b;
+    }
     rect r = {w->x - 1, w->y - 1 - TITLE_H, w->w + 2, w->h + 2 + TITLE_H};
     return r;
 }
@@ -99,6 +105,33 @@ static struct window *find_window(uint32_t id) {
 }
 
 static struct window *top_window(void) { return nz ? &wins[zorder[nz - 1]] : 0; }
+
+/* The topmost window that can take the keyboard focus (not a bare one). */
+static struct window *top_focusable(void) {
+    for (uint32_t i = nz; i-- > 0;)
+        if (!(wins[zorder[i]].flags & GUIS_WF_BARE)) return &wins[zorder[i]];
+    return 0;
+}
+
+static uint32_t layer_of(const struct window *w) {
+    return (w->flags & GUIS_WF_BACK) ? 0u : (w->flags & GUIS_WF_TOP) ? 2u : 1u;
+}
+
+/* Puts window index `index` (not in zorder) above every window of its layer or a lower one. */
+static void insert_z(uint32_t index) {
+    uint32_t layer = layer_of(&wins[index]), at = nz;
+    while (at > 0 && layer_of(&wins[zorder[at - 1]]) > layer) --at;
+    for (uint32_t i = nz; i > at; --i) zorder[i] = zorder[i - 1];
+    zorder[at] = (uint8_t)index;
+    ++nz;
+}
+
+/* Tells the watching clients that the window list changed. */
+static void push_event(uint32_t client, uint32_t type, uint32_t window, int32_t x, int32_t y, uint32_t a);
+static void notify_windows(void) {
+    for (uint32_t i = 0; i < MAX_CLIENTS; ++i)
+        if (clients[i].badge && clients[i].watch) push_event(i, GUIS_EV_WINDOWS, 0, 0, 0, 0);
+}
 
 /* ---- composition ---- */
 
@@ -120,7 +153,7 @@ static void compose_window(const struct window *w, rect clip) {
         {GUI_OP_RECT, GUIS_PAL_FACE, 0, 0, (int16_t)(w->x + w->w - 17), (int16_t)(w->y - TITLE_H + 1), 16, 16, 0, 0},
         {GUI_OP_TEXT, GUIS_PAL_BLACK, 0, 0, (int16_t)(w->x + w->w - 13), (int16_t)(w->y - TITLE_H + 1), 8, 16, (uint16_t)n, 1},
     };
-    gui_exec(cmds, 6, text, gui_font_8x16, &s, &c);
+    if (!(w->flags & GUIS_WF_BARE)) gui_exec(cmds, 6, text, gui_font_8x16, &s, &c);
     rect area = {w->x, w->y, w->w, w->h};
     int32_t x0 = imax(area.x, clip.x), y0 = imax(area.y, clip.y);
     int32_t x1 = imin(area.x + area.w, clip.x + clip.w), y1 = imin(area.y + area.h, clip.y + clip.h);
@@ -246,6 +279,7 @@ static void set_focus(uint32_t id) {
     if (id == focus_id) return;
     struct window *old = find_window(focus_id), *now = find_window(id);
     focus_id = id;
+    notify_windows();
     if (old) {
         push_event(old->client, GUIS_EV_FOCUS, old->id, 0, 0, 0);
         rect o = outer(old);
@@ -254,21 +288,24 @@ static void set_focus(uint32_t id) {
     if (now) push_event(now->client, GUIS_EV_FOCUS, now->id, 0, 0, 1);
 }
 
-static void raise_window(struct window *w) {
-    uint32_t index = (uint32_t)(w - wins), at = 0;
+static void remove_z(uint32_t index) {
+    uint32_t at = 0;
     while (at < nz && zorder[at] != index) ++at;
     if (at == nz) return;
     for (; at + 1 < nz; ++at) zorder[at] = zorder[at + 1];
-    zorder[nz - 1] = (uint8_t)index;
+    --nz;
+}
+
+static void raise_window(struct window *w) {
+    uint32_t index = (uint32_t)(w - wins);
+    remove_z(index);
+    insert_z(index);
 }
 
 static void destroy_window(struct window *w) {
     rect o = outer(w);
     uint32_t index = (uint32_t)(w - wins);
-    uint32_t at = 0;
-    while (at < nz && zorder[at] != index) ++at;
-    for (; at + 1 < nz; ++at) zorder[at] = zorder[at + 1];
-    --nz;
+    remove_z(index);
     uint32_t id = w->id;
     fnd_mem_free(w->pix);
     w->id = 0;
@@ -276,14 +313,16 @@ static void destroy_window(struct window *w) {
     if (capture_id == id) capture_id = 0;
     if (focus_id == id) {
         focus_id = 0;
-        struct window *t = top_window();
+        struct window *t = top_focusable();
         if (t) set_focus(t->id);
     }
     if (nz == 0) {
         session_end();
+        notify_windows();
         return;
     }
     redraw(o);
+    notify_windows();
 }
 
 static void move_window(struct window *w, int32_t x, int32_t y) {
@@ -303,7 +342,7 @@ static struct window *hit_test(int32_t x, int32_t y, int *part) {
         struct window *w = &wins[zorder[i]];
         rect o = outer(w);
         if (x < o.x || y < o.y || x >= o.x + o.w || y >= o.y + o.h) continue;
-        if (y >= w->y) *part = 1;
+        if ((w->flags & GUIS_WF_BARE) || y >= w->y) *part = 1;
         else if (x >= w->x + w->w - 17 && x < w->x + w->w - 1 && y >= w->y - TITLE_H + 1 && y < w->y - 1) *part = 3;
         else *part = 2;
         return w;
@@ -312,12 +351,19 @@ static struct window *hit_test(int32_t x, int32_t y, int *part) {
 }
 
 static void bring_to_front(struct window *w) {
-    if (top_window() != w) {
+    uint32_t index = (uint32_t)(w - wins);
+    if (zorder[nz - 1] != index) {
+        uint32_t before[MAX_WINDOWS], n = nz;
+        for (uint32_t i = 0; i < n; ++i) before[i] = zorder[i];
         raise_window(w);
-        rect o = outer(w);
-        redraw(o);
+        uint32_t changed = 0;
+        for (uint32_t i = 0; i < n; ++i) changed |= before[i] != zorder[i];
+        if (changed) {
+            rect o = outer(w);
+            redraw(o);
+        }
     }
-    set_focus(w->id);
+    if (!(w->flags & GUIS_WF_BARE)) set_focus(w->id);
 }
 
 /* ---- input ---- */
@@ -395,7 +441,10 @@ static void input_poll(void) {
 
 static int32_t op_create(uint32_t client, const fnd_recv *r, uint32_t *id_out) {
     const fnd_msg *m = &r->msg;
-    int32_t w = (int32_t)m->a2, h = (int32_t)m->a3;
+    int32_t w = (int32_t)m->a2, h = (int32_t)(m->a3 & 0xFFFFu);
+    uint32_t flags = m->a3 >> 16;
+    if (flags & ~(GUIS_WF_BARE | GUIS_WF_TOP | GUIS_WF_BACK) || ((flags & GUIS_WF_TOP) && (flags & GUIS_WF_BACK)))
+        return FND_E_BAD_ARG;
     if (w < 1 || w > SW || h < 1 || h > SH || r->total > 31u) return FND_E_BAD_ARG;
     struct window *win = 0;
     for (uint32_t i = 0; i < MAX_WINDOWS; ++i)
@@ -412,6 +461,7 @@ static int32_t op_create(uint32_t client, const fnd_recv *r, uint32_t *id_out) {
     next_id = next_id >= 0x7FFFFFFFu ? 1u : next_id + 1u;
     win->id = next_id;
     win->client = client;
+    win->flags = flags;
     win->x = (int32_t)m->a0;
     win->y = (int32_t)m->a1;
     win->w = w;
@@ -419,10 +469,11 @@ static int32_t op_create(uint32_t client, const fnd_recv *r, uint32_t *id_out) {
     win->pix = pix;
     for (uint32_t i = 0; i < r->total; ++i) win->title[i] = (char)data[i];
     win->title[r->total] = 0;
-    zorder[nz++] = (uint8_t)(win - wins);
+    insert_z((uint32_t)(win - wins));
     rect o = outer(win);
-    set_focus(win->id);
+    if (!(flags & GUIS_WF_BARE)) set_focus(win->id);
     redraw(o);
+    notify_windows();
     *id_out = win->id;
     return FND_OK;
 }
@@ -462,6 +513,7 @@ static void client_gone(uint32_t badge) {
             if (wins[k].id && wins[k].client == i) destroy_window(&wins[k]);
         clients[i].badge = 0;
         clients[i].wait_token = 0;
+        clients[i].watch = 0;
     }
 }
 
@@ -478,7 +530,7 @@ static int32_t op_connect(fnd_handle port, const fnd_recv *r) {
         int32_t ch = fnd_sys_chan_create(port, next_badge);
         if (ch < 0) return ch;
         clients[i].badge = next_badge;
-        clients[i].head = clients[i].count = clients[i].wait_token = 0;
+        clients[i].head = clients[i].count = clients[i].wait_token = clients[i].watch = 0;
         fnd_msg msg = {FND_OK, FND_MSG_XFER_HANDLE, i, 0, 0, (uint32_t)ch, 0, 0};
         if (fnd_sys_ipc_reply(r->token, &msg) != FND_OK) {
             fnd_sys_handle_close((uint32_t)ch);
@@ -529,6 +581,29 @@ static int handle(fnd_handle port, const fnd_recv *r, int32_t *result) {
         struct window *w = find_window(m->a0);
         if (!w || w->client != (uint32_t)c) *result = FND_E_BAD_HANDLE;
         else move_window(w, (int32_t)m->a1, (int32_t)m->a2);
+        return 0;
+    }
+    case GUIS_LIST: {
+        guis_winfo list[GUIS_MAX_WINFO];
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < nz && n < GUIS_MAX_WINFO; ++i) {
+            const struct window *w = &wins[zorder[i]];
+            if (w->flags & GUIS_WF_BARE) continue;
+            list[n].id = w->id;
+            list[n].focused = w->id == focus_id;
+            for (uint32_t k = 0; k < 32u; ++k) list[n].title[k] = w->title[k];
+            ++n;
+        }
+        reply(r->token, FND_OK, n, list, n * (uint32_t)sizeof list[0]);
+        return 1;
+    }
+    case GUIS_WATCH:
+        clients[c].watch = m->a0 ? 1u : 0u;
+        return 0;
+    case GUIS_ACTIVATE: {
+        struct window *w = find_window(m->a0);
+        if (!w || (w->flags & GUIS_WF_BARE)) *result = FND_E_BAD_HANDLE;
+        else bring_to_front(w);
         return 0;
     }
     case GUIS_NEXT_EVENT: {
