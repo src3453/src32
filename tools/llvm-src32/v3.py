@@ -166,8 +166,8 @@ def exports_table(specs, module, layout, info, wax3):
 
 def pack(wax3, *, kind, image_id, abi, blocks, info, imports, exports=(), origin=0,
          stack_top=0, stack_size=0, os_id="foundation", os_version=(1, 0), relocs=None, heap_hint=0):
-    """blocks: (address, data, perm) from the driver, absolute for a WAX and
-    image-relative (origin 0) for a WAL."""
+    """blocks: (address, data, perm, memory_size) from the driver, absolute for
+    a WAX and image-relative (origin 0) for a WAL."""
     used = sorted({entry[0] for entry in imports.entries})
     dependency = {library: position for position, library in enumerate(used)}
     deps = [wax3.Dependency(imports.libraries[i].image_id, imports.libraries[i].abi_major,
@@ -175,8 +175,8 @@ def pack(wax3, *, kind, image_id, abi, blocks, info, imports, exports=(), origin
     table = [wax3.Import(dependency[index], name, kind_, info["slots"][name] - origin, size, signature)
              for index, name, kind_, size, signature in imports.entries]
     table.sort(key=lambda i: i.slot)
-    v3_blocks = [wax3.Block(address, data, perm=perm, alignment=4096 if perm == wax3.PERM_RW and address % 4096 == 0 else 8 if address % 8 == 0 else 4)
-                 for address, data, perm in blocks]
+    v3_blocks = [wax3.Block(address, data, memory_size, perm=perm, alignment=4096 if perm == wax3.PERM_RW and address % 4096 == 0 else 8 if address % 8 == 0 else 4)
+                 for address, data, perm, memory_size in blocks]
     return wax3.build(kind, image_id=image_id, abi_major=abi[0], abi_minor=abi[1], blocks=v3_blocks,
                       entry_offset=0, stack_top=stack_top, stack_size=stack_size, deps=deps,
                       exports=list(exports), imports=table, os_id=os_id, os_major=os_version[0],

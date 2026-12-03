@@ -189,7 +189,7 @@ def cmd_foundation(args) -> int:
                    "-D", f"FOUNDATION_BOOT_STOP_TICKS={test_shell.STOP_TICKS}u"]
     rebuilt = out / "foundation.wax"
     boot_build.driver([boot_build.HERE / "main.c", *boot_build.KERNEL], rebuilt,
-                      argparse.Namespace(clang=os.environ.get("CLANG"), optimization="-O1"),
+                      argparse.Namespace(clang=os.environ.get("CLANG"), optimization="-O1", artifact_cache=None),
                       "-D", "FOUNDATION_BOOT_EMBEDDED", *kernel_args, "--save-temps", str(temps))
     def kernel_block(image):
         return next(b["data"] for b in image["blocks"] if b["load_address"] == boot_build.KERNEL_LOAD)

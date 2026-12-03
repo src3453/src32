@@ -94,6 +94,7 @@ typedef struct {
     uint32_t extent_next;
     fs2_dir_index dir_index[FS2_DIRIDX];
     uint8_t ahead[FS2_READ_AHEAD * FS2_BLOCK];
+    uint8_t out[FS2_READ_AHEAD * FS2_BLOCK]; /* sectors staged for one write command */
 } fs2_vol;
 
 typedef struct {

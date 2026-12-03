@@ -326,6 +326,12 @@ class DataImage:
             raise CompileError("writable data overlaps the read-only image")
         return self.symbols
 
+    def zero_data_last(self):
+        """Move zero-initialized writable globals behind everything else, so
+        a loadable image can end before them (WAX v3 memory_size). Call before
+        `assign`."""
+        self.globals.sort(key=lambda item: not item.constant and item.initializer.strip() in _ZERO_INITIALIZERS)
+
     def read_only_globals(self):
         return [item for item in self.globals if self.writable_base is None or item.constant]
 

@@ -174,6 +174,34 @@ static fnd_status sec_write(fs2_vol *v, uint32_t lba, const uint8_t *buf) {
     return FND_OK;
 }
 
+/* Writes count (at most FS2_READ_AHEAD) consecutive sectors from v->out with
+ * one device command: every command costs the drive's access latency. */
+static fnd_status sec_write_run(fs2_vol *v, uint32_t lba, uint32_t count) {
+    if (v->failed)
+        return FND_E_IO;
+    v->scan_n = 0;
+    fnd_status st = v->dev->write(v->dev->ctx, lba, count, v->out);
+    if (st != FND_OK) {
+        v->failed = 1; /* as in sec_write */
+        for (uint32_t i = 0; i < count; ++i) {
+            fs2_cache_line *c = cache_find(v, lba + i);
+            if (c)
+                c->valid = 0;
+        }
+        return st;
+    }
+    v->tx_writes++;
+    for (uint32_t i = 0; i < count; ++i) {
+        fs2_cache_line *c = cache_find(v, lba + i);
+        if (!c)
+            c = cache_line(v, lba + i);
+        fs_copy(c->data, v->out + i * FS2_BLOCK, FS2_BLOCK);
+        c->lba = lba + i;
+        c->valid = 1;
+    }
+    return FND_OK;
+}
+
 /* Sets DIRTY on the media before the first change of a read-write mount
  * (§9.1). Done lazily so that a volume only read since boot stays clean. */
 static void dir_index_drop(fs2_vol *v) {
@@ -247,35 +275,24 @@ static void bit_set(uint8_t *map, uint32_t i, int on) {
         map[i >> 3] &= (uint8_t)~m;
 }
 
-static fnd_status bitmap_flush(fs2_vol *v, uint32_t block) {
-    uint32_t sector = (block >> 3) / FS2_BLOCK;
+static uint32_t bitmap_sector(uint32_t block) { return (block >> 3) / FS2_BLOCK; }
+
+static fnd_status bitmap_flush(fs2_vol *v, uint32_t sector) {
     return sec_write(v, v->bitmap_start + sector, v->bitmap + sector * FS2_BLOCK);
 }
 
-/* First fit (§4). The bit is persisted before the caller links the block. */
-static fnd_status block_alloc(fs2_vol *v, uint32_t *out) {
-    if (v->free_blocks == 0)
-        return FND_E_NO_SPACE;
-    for (uint32_t b = v->data_start; b < v->total_blocks; ++b) {
+/* First fit (§4): the next free block at or after from. Only the in-memory
+ * bit is set; the caller persists it (bitmap_flush) before linking. */
+static fnd_status block_take(fs2_vol *v, uint32_t from, uint32_t *out) {
+    for (uint32_t b = from; v->free_blocks && b < v->total_blocks; ++b) {
         if (!bit_get(v->bitmap, b)) {
             bit_set(v->bitmap, b, 1);
-            fnd_status st = bitmap_flush(v, b);
-            if (st != FND_OK) {
-                bit_set(v->bitmap, b, 0);
-                return st;
-            }
             --v->free_blocks;
             *out = b;
             return FND_OK;
         }
     }
     return FND_E_NO_SPACE;
-}
-
-static fnd_status block_free(fs2_vol *v, uint32_t b) {
-    bit_set(v->bitmap, b, 0);
-    ++v->free_blocks;
-    return bitmap_flush(v, b);
 }
 
 /* ---- inodes ----------------------------------------------------------- */
@@ -484,40 +501,60 @@ fnd_status fs2_read(fs2_vol *v, uint32_t ino, uint64_t off, void *out, uint32_t 
 /* Appends `extra` new blocks to the chain. Their payload is zero except for
  * the part of [src_off, src_off + src_len) of the file that falls in them,
  * taken from `src`. The new blocks are fully written before the old tail
- * (or first_block) is linked to them; the caller then writes the inode. */
+ * (or first_block) is linked to them; the caller then writes the inode.
+ * Blocks are taken in batches so that each bitmap sector is written once per
+ * batch and adjacent blocks go to the drive in one command. */
+#define FS2_ALLOC_BATCH 64u
 static fnd_status chain_extend(fs2_vol *v, uint32_t ino, fs2_inode *n, uint32_t extra, uint64_t src_off,
                                const uint8_t *src, uint32_t src_len) {
     uint8_t buf[FS2_BLOCK] FS_ALIGNED;
-    uint32_t head = 0, prev = 0, cur, index = n->count;
+    uint32_t ids[FS2_ALLOC_BATCH + 1u]; /* one more: the last block's next */
+    uint32_t head = 0, have = 0, left = extra, from = v->data_start, index = n->count;
     fnd_status st;
     if (extra > v->free_blocks)
         return FND_E_NO_SPACE;
-    st = block_alloc(v, &cur);
-    if (st != FND_OK)
-        return st;
-    head = cur;
-    for (uint32_t k = 0; k < extra; ++k, ++index) {
-        uint32_t next = 0;
-        if (k + 1 < extra) {
-            st = block_alloc(v, &next);
+    while (left) {
+        uint32_t want = left < FS2_ALLOC_BATCH + 1u ? left : FS2_ALLOC_BATCH + 1u, kept = have;
+        for (; have < want; ++have) {
+            st = block_take(v, from, &ids[have]);
+            if (st != FND_OK)
+                return st;
+            from = ids[have] + 1u;
+        }
+        for (uint32_t i = kept; i < have; ++i) {
+            uint32_t sector = bitmap_sector(ids[i]);
+            if (i + 1u < have && bitmap_sector(ids[i + 1u]) == sector)
+                continue;
+            st = bitmap_flush(v, sector);
             if (st != FND_OK)
                 return st; /* allocated bits leak until fsck (§9.1) */
         }
-        fs_zero(buf, sizeof buf);
-        fs_put32(buf, next);
-        uint64_t start = (uint64_t)index * FS2_PAYLOAD, end = start + FS2_PAYLOAD;
-        uint64_t s0 = src_off, s1 = src_off + src_len;
-        if (src && s0 < end && s1 > start) {
-            uint64_t a = s0 > start ? s0 : start, b = s1 < end ? s1 : end;
-            fs_copy(buf + 4 + (a - start), src + (a - s0), (uint32_t)(b - a));
+        if (!head)
+            head = ids[0];
+        uint32_t take = left > FS2_ALLOC_BATCH ? FS2_ALLOC_BATCH : left, run = 0;
+        for (uint32_t k = 0; k < take; ++k, ++index) {
+            uint8_t *out = v->out + run * FS2_BLOCK;
+            fs_zero(out, FS2_BLOCK);
+            fs_put32(out, k + 1u < left ? ids[k + 1u] : 0);
+            uint64_t start = (uint64_t)index * FS2_PAYLOAD, end = start + FS2_PAYLOAD;
+            uint64_t s0 = src_off, s1 = src_off + src_len;
+            if (src && s0 < end && s1 > start) {
+                uint64_t a = s0 > start ? s0 : start, b = s1 < end ? s1 : end;
+                fs_copy(out + 4 + (a - start), src + (a - s0), (uint32_t)(b - a));
+            }
+            ++run;
+            if (run == FS2_READ_AHEAD || k + 1u == take || ids[k + 1u] != ids[k] + 1u) {
+                st = sec_write_run(v, ids[k] + 1u - run, run);
+                if (st != FND_OK)
+                    return st;
+                run = 0;
+            }
         }
-        st = sec_write(v, cur, buf);
-        if (st != FND_OK)
-            return st;
-        prev = cur;
-        cur = next;
+        left -= take;
+        have -= take;
+        if (have)
+            ids[0] = ids[take];
     }
-    (void)prev;
     if (n->count == 0) {
         n->first = head;
     } else {
@@ -538,41 +575,61 @@ static fnd_status chain_extend(fs2_vol *v, uint32_t ino, fs2_inode *n, uint32_t 
 
 static fnd_status chain_free_from(fs2_vol *v, uint32_t b, uint32_t count) {
     uint8_t buf[FS2_BLOCK] FS_ALIGNED;
-    while (count--) {
-        fnd_status st = sec_read(v, b, buf);
-        if (st == FND_OK)
-            st = block_free(v, b);
+    uint32_t pending = 0, dirty = 0; /* the bitmap sector changed in memory */
+    fnd_status st = FND_OK;
+    while (st == FND_OK && count--) {
+        st = sec_read(v, b, buf);
         if (st != FND_OK)
-            return st;
+            break;
+        if (dirty && bitmap_sector(b) != pending) {
+            st = bitmap_flush(v, pending);
+            dirty = 0;
+            if (st != FND_OK)
+                break;
+        }
+        bit_set(v->bitmap, b, 0);
+        ++v->free_blocks;
+        pending = bitmap_sector(b);
+        dirty = 1;
         b = next_of(buf);
     }
-    return FND_OK;
+    if (dirty) {
+        fnd_status flushed = bitmap_flush(v, pending);
+        if (st == FND_OK)
+            st = flushed;
+    }
+    return st;
 }
 
-/* Writes into blocks that already exist. */
+/* Writes into blocks that already exist, adjacent ones in one command. */
 static fnd_status write_existing(fs2_vol *v, uint32_t ino, const fs2_inode *n, uint64_t off,
                                  const uint8_t *src, uint32_t len) {
-    uint8_t buf[FS2_BLOCK] FS_ALIGNED;
     uint64_t limit = (uint64_t)n->count * FS2_PAYLOAD;
     if (off >= limit || len == 0)
         return FND_OK;
     if ((uint64_t)len > limit - off)
         len = (uint32_t)(limit - off);
-    uint32_t index = (uint32_t)(off / FS2_PAYLOAD), in = (uint32_t)(off % FS2_PAYLOAD), lba, done = 0;
+    uint32_t index = (uint32_t)(off / FS2_PAYLOAD), in = (uint32_t)(off % FS2_PAYLOAD), lba, done = 0, run = 0;
     fnd_status st = chain_seek(v, ino, n, index, &lba);
     while (st == FND_OK && done < len) {
-        st = sec_read(v, lba, buf);
+        uint8_t *out = v->out + run * FS2_BLOCK;
+        st = sec_read(v, lba, out);
         if (st != FND_OK)
             break;
         uint32_t take = FS2_PAYLOAD - in;
         if (take > len - done)
             take = len - done;
-        fs_copy(buf + 4 + in, src + done, take);
-        st = sec_write(v, lba, buf);
+        fs_copy(out + 4 + in, src + done, take);
         done += take;
         in = 0;
+        uint32_t next = done < len ? next_of(out) : 0;
+        ++run;
+        if (run == FS2_READ_AHEAD || done >= len || next != lba + 1u) {
+            st = sec_write_run(v, lba + 1u - run, run);
+            run = 0;
+        }
         if (st == FND_OK && done < len) {
-            lba = next_of(buf);
+            lba = next;
             hint_note(v, ino, ++index, lba);
         }
     }

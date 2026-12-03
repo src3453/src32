@@ -502,7 +502,7 @@ def run(args) -> Path:
                                       entry=None if args.wal else args.entry, protected=True,
                                       info=info, pic=args.wal, imports=imports.kinds,
                                       exit_syscall=V3_OSES[args.os]["exit"], page_align=args.page_align,
-                                      prunable=prunable)
+                                      prunable=prunable, zero_last=True)
 
             assembly = generate(0 if args.wal else args.origin, args.stack_top, layout_info)
         else:
@@ -534,6 +534,7 @@ def run(args) -> Path:
                     except v3_module.RelocationError as exc:
                         raise DriverError(f"--pie: {exc}") from exc
                     options["heap_hint"] = args.heap_hint
+                blocks = trim_zero_tails(blocks, options.get("relocs") or ())
                 binary = v3_module.pack(wax3, image_id=image_id, abi=args.abi, blocks=blocks, info=layout_info,
                                         imports=imports, os_id=args.os, os_version=V3_OSES[args.os]["version"],
                                         **options)
@@ -629,6 +630,25 @@ def protected_blocks(blocks, data_start):
                 result[-1] = (start, previous + bytes(gap) + part[1], perm)
             else:
                 result.append(part)
+    return result
+
+
+def trim_zero_tails(blocks, relocs):
+    """(address, data, perm) -> (address, data, perm, memory_size) for WAX v3:
+    the file keeps a writable block only up to its last nonzero word or
+    relocated word; the loader zeroes the rest (spec_WAX_v3.md §3). Foundation
+    reads the whole file on every launch, so zeroed arrays must not be in it."""
+    result = []
+    for address, data, perm in blocks:
+        size = len(data)
+        if perm & 2:
+            keep = (len(data.rstrip(b"\0")) + 3) & ~3
+            for entry in relocs:
+                where = entry & ~3
+                if address <= where < address + size:
+                    keep = max(keep, where - address + 4)
+            data = data[:max(keep, 4)]
+        result.append((address, data, perm, size))
     return result
 
 

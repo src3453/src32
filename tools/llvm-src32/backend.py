@@ -2185,11 +2185,13 @@ class _Function:
 
 class _Module:
     def __init__(self, module, origin, stack_top, entry, protected=False, data_origin=None,
-                 pic=False, imports=None, exit_syscall=0, page_align=False, prunable=None):
+                 pic=False, imports=None, exit_syscall=0, page_align=False, prunable=None,
+                 zero_last=False):
         self.module = module
         self.page_align = page_align
         self.layout = Layout(module)
         self.image = DataImage(module)
+        self.zero_last = zero_last
         self.code = _Code(origin, pic)
         self.definitions = {f.name: f for f in module.functions if not f.is_declaration}
         # Runtime-library functions (the driver names them) are emitted only
@@ -2517,6 +2519,8 @@ class _Module:
         # permissions.
         base = _round(c.pc, 4096 if self.page_align else 8)
         self.data_start = base
+        if self.zero_last:
+            self.image.zero_data_last()
         self.image.assign(base, functions, self.data_origin)
         # Import descriptors: 8 zero bytes each, in RW data after the globals.
         slot = _round(self.image.image_end, 8)
@@ -2564,7 +2568,7 @@ class _Module:
 
 def compile_module(module, *, origin=0, stack_top=0x00100000, entry="main", protected=False, info=None,
                    data_origin=None, pic=False, imports=None, exit_syscall=0, page_align=False,
-                   prunable=None):
+                   prunable=None, zero_last=False):
     """Lower an official llvmlite ModuleRef into standalone SRC32 assembly.
 
     The module is verified by LLVM, keeps its big-endian 32-bit target layout,
@@ -2607,7 +2611,7 @@ def compile_module(module, *, origin=0, stack_top=0x00100000, entry="main", prot
         raise CompileError(f"LLVM verification failed: {exc}") from exc
     try:
         compiled = _Module(module, origin, stack_top, entry, protected, data_origin, pic, imports,
-                           exit_syscall, page_align, prunable)
+                           exit_syscall, page_align, prunable, zero_last)
         assembly = compiled.compile()
         if info is not None:
             info["data_start"] = compiled.data_start
