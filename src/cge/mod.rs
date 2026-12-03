@@ -5,6 +5,7 @@
 //! 実行時の読み込みは `sdk/rust/cge`（`pack`、`scene`）です。
 
 pub mod convert;
+pub mod editor;
 pub mod pack;
 pub mod png;
 pub mod project;

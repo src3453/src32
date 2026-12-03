@@ -532,6 +532,8 @@ assets:
 
 `assets` はアセットの一覧（種類 `pal`／`spr`／`tex`／`model`／`music`）で、`palettes` と `scenes` の名前はファイル名の拡張子を除いたものです。シーンは YAML で、`entities` に `sprite` か `model`（アセット名）、`x`、`y`、`z`、`rot`（度）、`scale`、`palette`、`priority`、`frame`、`flip_h`、`flip_v`、`tag` を書きます。存在しないアセットや範囲外の値は、ビルドがファイル名とアセット名つきのエラーにします。
 
+**実装済み（フェーズ 4b の一部）**: 起動は `cge_editor <project-dir>`、新規は `cge_editor --new <dir> <name>`。状態と操作は `src/cge/editor.rs`（ホストのテストあり）、画面は `src/cge_editor_ui.rs`。ショートカットは Ctrl+S（保存）、Ctrl+Z／Ctrl+Shift+Z（アンドゥ／やり直し）、Delete。ドラッグとインスペクタの連続した編集は 1 回のアンドゥにまとまる。
+
 ### 13.2 機能
 
 | 機能 | 内容 |
@@ -555,7 +557,7 @@ assets:
 | 1 | §12.1 `/dev/input`、§12.2 `FB_WAIT_VSYNC` | testbench でキーボードとパッドの状態・イベント・GRAB を確かめる。console の既存テスト（`foundation/tests/shell`、`FND_MM=nommu` も）が通る |
 | 2 | `cge` の 2D、§12.3 SGC スプライト、`examples/cge-2d` | 見本の 2D ゲームが 60 fps（VSync の取りこぼしなし）で動く。**スプライトの影（`cge::sprite`）、プラットフォーム層（`sdk/rust/cge-fnd`）、見本（64 枚）は済み。タイルマップ（BG）は未実装** |
 | 3 | §12.4 `/dev/vpu`、`cge` の 3D、`examples/cge-3d` | **済み**。64 オブジェクトのシーンが 30 fps 以上で動く（計測で確定）。2026-12-03、`--cpu cached`、`examples/cge-3d` の 120 フレームは 227 VSync（31.7 fps）、`missed=107`、`max_gap=2` |
-| 4 | エディタ | 見本のゲームをエディタだけで作り直せる。**進行中。4a（済み）: `src/cge/`（PNG、パック、PAL／SPR／TEX／MODEL／SCENE の変換、`cge.yaml`）、`cge-tool build`、`cge::scene`。4b（未着手）: `cge_editor` の GUI、タイルマップ、ビルドと実行、ホットリロード** |
+| 4 | エディタ | 見本のゲームをエディタだけで作り直せる。**進行中。4a（済み）: `src/cge/`（PNG、パック、PAL／SPR／TEX／MODEL／SCENE の変換、`cge.yaml`）、`cge-tool build`、`cge::scene`。4b（一部）: `cge_editor`（imgui）で、シーンの切り替え・追加、2D ビューでのエンティティの選択・ドラッグ・追加・複製・削除、インスペクタ、アンドゥ／やり直し、保存、`data.cgp` のビルド、スプライトのプレビュー。見本は `examples/cge-sample`。未実装: タイルマップ、3D プレビュー、ゲームのビルドと実行、ホットリロード、アセットの追加 UI（`cge.yaml` を直接編集）、ゲストがシーンからエンティティを生成する経路** |
 | 5 | スクリプト言語の決定 | Lua 5.5 と専用のバイトコードについて、1 命令あたりのサイクル数と典型的なゲームループのコストを測って選ぶ |
 
 フェーズ 0 の速度の計測は、`examples/bench-c-rust` と同じ方法（同じハーネス、PeC タイマー 0 の COUNT_LO）で行います。

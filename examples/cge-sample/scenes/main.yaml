@@ -1,0 +1,14 @@
+capacity: 1024
+entities:
+- sprite: ship
+  x: 40.0
+  y: 60.0
+- sprite: ship
+  x: 120.0
+  y: 80.0
+  frame: 1
+  priority: 1
+- model: cube
+  x: 200.0
+  y: 100.0
+  z: -5.0

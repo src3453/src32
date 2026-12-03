@@ -135,13 +135,42 @@ fn read(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn load_palette(path: &Path) -> Result<Vec<[u8; 3]>, String> {
+pub fn load_palette(path: &Path) -> Result<Vec<[u8; 3]>, String> {
     let ctx = |e: String| format!("{}: {e}", path.display());
     if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("png")) {
         convert::palette_from_image(&png::decode(&read(path)?).map_err(ctx)?).map_err(ctx)
     } else {
         convert::parse_pal_text(&String::from_utf8(read(path)?).map_err(|e| ctx(e.to_string()))?).map_err(ctx)
     }
+}
+
+/// SPR の変換（ビルドとエディタのプレビューで共有する）。`palettes` は宣言済みの PAL。
+pub fn convert_sprite(
+    a: &AssetDef,
+    dir: &Path,
+    palettes: &[(String, Vec<[u8; 3]>)],
+    default_palette: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    let ctx = |e: String| format!("asset {:?}: {e}", a.name);
+    let src = dir.join(&a.source);
+    let img = png::decode(&read(&src).map_err(ctx)?).map_err(|e| ctx(format!("{}: {e}", src.display())))?;
+    let fw = a.frame_w.unwrap_or(img.width);
+    let fh = a.frame_h.unwrap_or(img.height);
+    let pname = a.palette.as_deref().or(default_palette);
+    let pal: &[[u8; 3]] = match pname {
+        Some(n) => &palettes
+            .iter()
+            .find(|(m, _)| m == n)
+            .ok_or_else(|| ctx(format!("unknown palette {n:?} (declare it before the sprite)")))?
+            .1,
+        None if img.indices.is_some() => &[],
+        None => return Err(ctx("an RGBA sprite needs a palette (set `palette:` or the project's `palettes:`)".into())),
+    };
+    if a.group > 7 {
+        return Err(ctx(format!("group {} must be 0..=7", a.group)));
+    }
+    let c = a.collider.unwrap_or([0, 0, fw as i16, fh as i16]);
+    convert::sprite_sheet(&img, fw, fh, pal, a.group, convert::Collider { x: c[0], y: c[1], w: c[2], h: c[3] }).map_err(ctx)
 }
 
 /// プロジェクトのディレクトリからパックを作る。参照するファイルはこのディレクトリからの相対パス。
@@ -179,20 +208,7 @@ pub fn build_project(project: &Project, dir: &Path) -> Result<Built, String> {
                 palettes.push((a.name.clone(), pal));
             }
             AssetKind::Spr => {
-                let img = png::decode(&read(&src).map_err(ctx)?).map_err(|e| ctx(format!("{}: {e}", src.display())))?;
-                let fw = a.frame_w.unwrap_or(img.width);
-                let fh = a.frame_h.unwrap_or(img.height);
-                let pname = a.palette.clone().or_else(|| default_palette.clone());
-                let pal: &[[u8; 3]] = match &pname {
-                    Some(n) => &palettes.iter().find(|(m, _)| m == n).ok_or_else(|| ctx(format!("unknown palette {n:?} (declare it before the sprite)")))?.1,
-                    None if img.indices.is_some() => &[],
-                    None => return Err(ctx("an RGBA sprite needs a palette (set `palette:` or the project's `palettes:`)".into())),
-                };
-                if a.group > 7 {
-                    return Err(ctx(format!("group {} must be 0..=7", a.group)));
-                }
-                let c = a.collider.unwrap_or([0, 0, fw as i16, fh as i16]);
-                let data = convert::sprite_sheet(&img, fw, fh, pal, a.group, convert::Collider { x: c[0], y: c[1], w: c[2], h: c[3] }).map_err(ctx)?;
+                let data = convert_sprite(a, dir, &palettes, default_palette.as_deref())?;
                 add(&mut pack, kind::SPR, "spr", &a.name, data)?;
             }
             AssetKind::Tex => {
