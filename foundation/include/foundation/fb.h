@@ -8,9 +8,26 @@
 #define FND_FB_CLUT_READ 0x1102u
 #define FND_FB_CLUT_WRITE 0x1103u
 #define FND_FB_WAIT_VSYNC 0x1104u
+#define FND_FB_BLIT 0x1105u
 #define FND_FB_INDEX8 0u
 #define FND_FB_RGB555 1u
 #define FND_FB_RGB888 2u
+#define FND_FB_INDEX8_640 3u /* INDEX8, 640x480 (VDP BITMAP_COLOR_MODE 3) */
+
+/* FB_BLIT: rectangle operations on an 8-bit format (INDEX8 or INDEX8_640). */
+#define FND_FB_BLIT_FILL 0u /* fill the destination with `color` */
+#define FND_FB_BLIT_COPY 1u /* copy a rectangle of the same bitmap (overlap is safe) */
+#define FND_FB_BLIT_DATA 2u /* the w*h pixels follow the descriptor, rows packed */
+#define FND_FB_BLIT_KEY 1u      /* flags: skip source pixels equal to `key` */
+#define FND_FB_BLIT_NO_DMA 2u   /* flags: force the CPU path (for testing) */
+#define FND_FB_ROP_COPY 0u
+#define FND_FB_ROP_AND 1u
+#define FND_FB_ROP_OR 2u
+#define FND_FB_ROP_XOR 3u
+typedef struct {
+    uint32_t kind, flags, rop, color, key;
+    int32_t dx, dy, w, h, sx, sy; /* sx, sy only for COPY */
+} fnd_fb_blit;
 
 typedef struct {
     uint32_t width, height, stride, size, format, clut_entries;
@@ -50,6 +67,23 @@ static inline fnd_status fnd_fb_clut_write(fnd_handle h, uint32_t first, uint32_
     if (first > 256u || count > 256u - first) return FND_E_BAD_ARG;
     uint32_t args[4] = {first, count, 0, 0};
     return fnd_call(h, FND_FB_CLUT_WRITE, args, rgb, count * 3u, 0, 0, 0);
+}
+
+/* FB_BLIT. pixels is the w*h bytes for FND_FB_BLIT_DATA, else 0. The descriptor
+ * and pixels share one message (at most 4096 bytes). *dma (optional) is 1 when the
+ * DMAC did the work and 0 when the CPU did. */
+/* noinline: the 4 KiB message buffer must not be duplicated into every caller's frame. */
+__attribute__((noinline)) static fnd_status fnd_fb_blit_op(fnd_handle h, const fnd_fb_blit *b, const void *pixels, uint32_t *dma) {
+    uint8_t msg[4096];
+    uint32_t n = 0, extra = pixels ? (uint32_t)(b->w * b->h) : 0;
+    if (b->w < 0 || b->h < 0 || extra > sizeof msg - sizeof *b) return FND_E_LIMIT;
+    const uint8_t *d = (const uint8_t *)b;
+    for (; n < sizeof *b; ++n) msg[n] = d[n];
+    for (uint32_t i = 0; i < extra; ++i) msg[n + i] = ((const uint8_t *)pixels)[i];
+    fnd_msg rep;
+    fnd_status st = fnd_call(h, FND_FB_BLIT, 0, msg, n + extra, 0, 0, &rep);
+    if (st == FND_OK && dma) *dma = rep.a0;
+    return st;
 }
 
 /* FB_WAIT_VSYNC (spec_CGE.md 12.2): returns when the frame counter differs from `last`.

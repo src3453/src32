@@ -6,3 +6,9 @@
 - 落とし穴: 描画順（painter order）だけの変化は検出しない（`gui_invalidate` が必要）。group が 128、コマンドが 256 を超えると `overflow` で全画面 damage。同じ ID は 1 フレームに 1 回（同じラベルは `gui_push_id` で分ける）。`pressed`／`released` は変化なので、イベントの次の 1 フレームも「入力が変わった」として走る（意図した動作）。
 - 検証: `python3 -m unittest discover -s foundation/tests/libgui -v`（ホスト C のみ）。SRC32 向けにも `driver.py` で `memcpy`／`memset` 参照なしでコンパイルできることを確認済み（WAL 化・Foundation 上の実行テストは未）。
 - 作業中の事故: `cargo fmt -- <ファイル>` はクレート全体を整形する。個別ファイルだけなら `rustfmt --edition 2021 <ファイル>` を使う。
+
+## fb0 形式 3 と FB_BLIT（カーネル）
+
+- `foundation/kernel/fb.c`: 形式 3 = INDEX8 640×480（VRAM `0x130000`）。`FB_BLIT`（`0x1105`）は 8 ビット形式の FILL／COPY／DATA、ROP、キー。DMAC ch1 の BitBlt を使い、使えなければ CPU。応答 `a0` が 1 なら DMAC、0 なら CPU。契約は API §9.1。
+- 落とし穴: ①`fnd_fb_blit_op` は 4 KiB のバッファを持つので、`static inline` のままだと呼び出し箇所ごとにスタックへ複製され、`main` の入口で保護 fault（`CAUSE 0x80060002`＝U の書き込み）になる。`noinline` にした。②同じ行が重なる COPY は DMAC の順序では壊れるので CPU（`dy == sy` かつ x が重なる）。縦に重なる COPY は、宛先が下なら下の行から負 stride で DMAC に渡す。③DMAC がエラーで止まったら再試行しない（XOR やキーは再実行で結果が変わる）。④`FND_FB_BLIT_NO_DMA` は CPU 経路を強制するテスト用 flag で、同じ参照モデルで両経路を比べる。
+- 検証: `SRC32_TESTBENCH=target/release/src32_testbench python3 -m unittest discover -s foundation/tests/fb -v`（`FND_MM=nommu` も）。testbench は VDP のモード 3 を含む版へ作り直す（`cargo build --release --bin src32_testbench`）。FPGA の RTL は未対応（形式 3 は NO_MEDIA、DMAC が無ければ CPU 経路）。

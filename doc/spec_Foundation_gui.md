@@ -27,7 +27,7 @@ Foundation 上の GUI ライブラリ `fnd-gui` と、最終目標の X Window S
 
 ## 4. カーネル BitBlt（`/dev/fb0` の拡張）
 
-`FB_BLIT`（op `0x1105`）: 要求データ = 矩形記述子（dst x,y,w,h、src の種別と座標、ROP、キー）＋ 画素（最大 4096 byte）。種別は「データから VRAM」「VRAM から VRAM（スクロール・移動）」「単色塗り」。カーネルは範囲を検査し、DMAC の BitBlt（CAPS bit 0）で実行、無ければ CPU で同じ結果を出す。DMAC ch1（カーネルのコピー用）を使い、完了まで同期でポーリングする。4096 byte を超える画素は複数回の呼び出しに分ける。
+実装済み。形式 3 と `FB_BLIT`（op `0x1105`: FILL、COPY、DATA、ROP、カラーキー）は [Foundation API §9.1](spec_Foundation_API.md) が正。DMAC の BitBlt（ch1）で実行し、無ければ CPU で同じ結果を出す。1 回の DATA は 4096 byte（記述子込み）までなので、大きな画素は行ごとに分けて呼ぶ。
 
 ## 5. guisrv とプロトコル
 
@@ -74,8 +74,8 @@ if (gui_wants_frame(ctx, &input)) {
 
 ## 7. 実装順（各段階を testbench で検証）
 
-0. VDP のモード 3（エミュレータ、テスト、`--dump-framebuffer`）と `/dev/fb0` の形式 3。
-1. カーネル `FB_BLIT` と C の `<foundation/fb.h>` helper。BitBlt 有無の両経路の同値テスト。
+0. （完了）VDP のモード 3 と `/dev/fb0` の形式 3。
+1. （完了）カーネル `FB_BLIT` と C の `<foundation/fb.h>` helper。DMAC 経路と CPU 経路を同じ参照モデルで検証。
 2. libgui のローカル surface と描画 API（ホスト C でも単体テストできるよう分離）。
 3. ウィジェットと、全画面 1 アプリの GUI デモ。
 4. guisrv（単一クライアント → 複数窓、重なり、前面化、ドラッグ）。

@@ -368,10 +368,11 @@ SGR は `0`（属性初期化）、`1`／`22`（前景の高輝度化／解除�
 | op | 名前 | 要求 | 応答 |
 |---|---|---|---|
 | `0x1100` | `FB_GET_INFO` | — | データ = `fnd_fb_info`（24 bytes） |
-| `0x1101` | `FB_SET_FORMAT` | `a0` = 0 INDEX8／1 RGB555／2 RGB888 | 位置を0へ戻す。画素は消去しない |
+| `0x1101` | `FB_SET_FORMAT` | `a0` = 0 INDEX8／1 RGB555／2 RGB888／3 INDEX8 640×480 | 位置を0へ戻す。画素は消去しない |
 | `0x1102` | `FB_CLUT_READ` | `a0` = 先頭エントリ、`a1` = 件数 | RGB888列（件数×3 bytes） |
 | `0x1103` | `FB_CLUT_WRITE` | `a0` = 先頭エントリ、`a1` = 件数、データ = RGB888列 | `a0` = 書いたbyte数 |
 | `0x1104` | `FB_WAIT_VSYNC` | `a0` = 前回受け取った通し番号、`a1` = タイムアウト（tick、`FND_FOREVER` 可） | `a0` = 現在の通し番号 |
+| `0x1105` | `FB_BLIT` | データ = 記述子 `fnd_fb_blit`（44 bytes）＋ `DATA` のときは w×h の画素 | `a0` = 1（DMAC が実行）／0（CPU が実行） |
 
 `FB_WAIT_VSYNC` は READ か WRITE のどちらかで使えます。カーネルは IRQ0（VSync）の回数を u32 で数え（wrap する）、現在の番号が `a0` と異なれば待たずに返し、同じなら次の VSync の割り込みの中で起こして返します。`a1` = 0 は待たず WOULD_BLOCK、時間切れは `FND_E_TIMEOUT` です。数えるのは `/dev/fb0` か `/dev/input` が開いている間だけで（それ以外は IRQ0 を無効のまま保ち、サービスが `IRQ_BIND` できる）、値はフレームの通し番号であり時刻ではありません。C API は `fnd_fb_wait_vsync`。
 
@@ -380,6 +381,12 @@ SGR は `0`（属性初期化）、`1`／`22`（前景の高輝度化／解除�
 CLUT操作はどの形式でも可能で、範囲は `first <= 256 && count <= 256-first`、件数0も許します。WRITEのデータ長は厳密一致（不一致・範囲外は BAD_ARG）。READの受信容量不足は LIMIT で、部分転送しません。先頭64色も操作でき、closeで復元します。
 
 `FB_SET_FORMAT`／`FB_CLUT_WRITE`／`ST_WRITE` は WRITE、`FB_CLUT_READ`／`ST_READ` は READ が必要で、権限不足は ACCESS。未知の操作は UNSUPPORTED、未知の形式は BAD_ARG、応答容量不足は LIMIT。BMCの実VRAM容量に必要領域が収まらない形式は NO_MEDIA で形式・位置を変えません。容量未報告（0）も NO_MEDIA です。
+
+**形式 3（INDEX8 640×480）。** VDP の `BITMAP_COLOR_MODE` 3（[VDP §2.2](spec_VDP.md)）。`fnd_fb_info` は幅 640、高さ 480、stride 640、size 307200。選ぶと画面全体が 640×480 になる。BMC の VRAM 容量が `0x17B000` 未満なら NO_MEDIA。FPGA（`FND_PLATFORM_TANG`）では NO_MEDIA。
+
+**`FB_BLIT`。** 8 ビット形式（INDEX8、INDEX8 640×480）の矩形操作で、WRITE が必要（権限不足は ACCESS、他の形式は UNSUPPORTED）。記述子は native の u32/i32 で `{kind, flags, rop, color, key, dx, dy, w, h, sx, sy}`（`<foundation/fb.h>` の `fnd_fb_blit`）。`kind` は 0 `FILL`（`color` で塗る）、1 `COPY`（同じビットマップ内の `(sx, sy)` から `(dx, dy)` へ。重なっても結果は元の画素から作ったものと同じ）、2 `DATA`（記述子の後ろに w×h 画素を行ごとに詰めて続ける）。`rop` は 0 COPY／1 AND／2 OR／3 XOR（`s op d`）。`flags` の bit 0 `KEY` は、元の値が `key` の下位 8 bit に等しい画素を飛ばす（FILL では `color` が元の値）。bit 1 `NO_DMA` は CPU 経路を強制する（テスト用）。範囲外（`dx`、`dy`、`sx`、`sy` が負、矩形が画面を出る）、`w`／`h` が 0 以下、未知の `kind`／`rop`／flag、データ長の不一致は BAD_ARG で、何も書かない。位置（`ST_SEEK`）は変わらない。画素の寸法を超える `DATA` は 1 回 4096 bytes（記述子込み）まで。
+
+カーネルは DMAC の BitBlt（ch1、[BMC/DMAC §2.4](spec_BMC_DMAC.md)）で実行し、DMAC が無い・BitBlt 非対応・ch1 が使用中なら、同じ結果を CPU で出します（応答の `a0` で分かる）。同じ行が自分と重なる `COPY`（`dy == sy` で x が重なる）は DMAC の順序では壊れるので CPU で処理します。DMAC がエラーで止まったときは、ROP やキーの再実行で結果が変わるので再試行せず IO を返します。C API は `fnd_fb_blit_op`（`__attribute__((noinline))`、4 KiB のバッファを呼び出しごとのスタックに複製しないため）。
 
 C API は `<foundation/fb.h>` の `fnd_fb_get_info`、`fnd_fb_set_format`、`fnd_fb_seek`、`fnd_fb_clut_read`、`fnd_fb_clut_write`。既存 `fnd_call` を使うheader helperで、WAL ABIは追加しません。open/read/write/closeは既存libfnd APIです。実行例は [examples/foundation-fb](../examples/foundation-fb/README.md)。
 
