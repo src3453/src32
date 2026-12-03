@@ -1,0 +1,8 @@
+# WAL ABI 1.0 of libpika; see foundation/include/foundation/libpika.h.
+pika_init fn()->i32
+pika_deinit fn()->void
+pika_run fn(ptr)->i32
+pika_run_file fn(ptr)->i32
+pika_shell fn()->i32
+pika_last_error fn()->i32
+pika_version fn(ptr,u32)->i32
