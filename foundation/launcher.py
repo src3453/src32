@@ -44,7 +44,7 @@ DESCRIPTIONS = {
     "uxn": "Uxn/Varvara エミュレータ（libsgc が必要）", "bmpview": "BMP 画像の表示",
     "sgubplay": "SGUB 音楽の再生", "wavplay": "WAV の再生",
     "lzma": "LZMA 圧縮・展開（conde）", "rle": "PackBits RLE（conde）", "code": "文字コード変換",
-    "crypt": "ChaCha20 / Poly1305", "sgc": "libsgc（SGC 2D 描画）",
+    "crypt": "ChaCha20 / Poly1305", "sgc": "libsgc（SGC 2D 描画）", "gui": "libgui（即時モード GUI コア）",
 }
 
 

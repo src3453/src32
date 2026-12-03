@@ -112,10 +112,11 @@ uint32_t gui_damage(const gui_ctx *c, gui_rect *out, uint32_t max);
 void gui_push_id(gui_ctx *c, const char *s);
 void gui_pop_id(gui_ctx *c);
 
-/* Layout: a cursor that advances after each widget. */
+/* Layout: a cursor that advances after each widget. gui_next_rect reserves w x h at the cursor
+ * and stores it in *out (a WAL call carries only scalars and pointers, so no struct by value). */
 void gui_layout(gui_ctx *c, int32_t x, int32_t y, int32_t dir);
 void gui_set_spacing(gui_ctx *c, int32_t spacing);
-gui_rect gui_next_rect(gui_ctx *c, int32_t w, int32_t h);
+void gui_next_rect(gui_ctx *c, int32_t w, int32_t h, gui_rect *out);
 
 /* Width of s in pixels (8 per cell). */
 int32_t gui_text_width(const char *s);

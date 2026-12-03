@@ -29,7 +29,7 @@ is what a CPU without Extension V runs; otherwise it uses virtual memory when
 CPUID reports V (doc/foundation_vm_plan.md).
 
 Outputs:
-  root/           /bin/*.wax (the shell and the commands), /lib/fnd.1.wal, /lib/lzma.1.wal, /lib/rle.1.wal, /lib/code.1.wal, /lib/crypt.1.wal, /lib/sgc.1.wal, /lib/cnet.1.wal and /lib/l3p.1.wal
+  root/           /bin/*.wax (the shell and the commands), /lib/fnd.1.wal, /lib/lzma.1.wal, /lib/rle.1.wal, /lib/code.1.wal, /lib/crypt.1.wal, /lib/sgc.1.wal, /lib/gui.1.wal, /lib/cnet.1.wal and /lib/l3p.1.wal
   foundation.wax  kernel + module-only FNDBOOT as a block at 0x200000; the host
                   loads it directly (§11 without stage1) and fs mounts IDC slot 0 as "/"
   kernel.bin      kernel raw image for 0x00010000, entered by stage1
@@ -103,10 +103,11 @@ L3P_DIR = FOUNDATION / "lib/l3p"
 # address helpers instead of importing cnet: fnd + cnet + l3p would exceed the 8 regions of a process.
 L3P_COMMANDS = {"telnet", "ssh", "netfs"}
 # Optional WALs under /lib (fnd is always built). Selected with --libs.
-LIBS = ["lzma", "rle", "code", "crypt", "sgc", "cnet", "l3p"]
+LIBS = ["lzma", "rle", "code", "crypt", "sgc", "gui", "cnet", "l3p"]
 RLE_DIR = FOUNDATION / "lib/rle"
 CODE_DIR = FOUNDATION / "lib/code"
 CRYPT_DIR = FOUNDATION / "lib/crypt"
+GUI_DIR = FOUNDATION / "lib/gui"
 FS = [FOUNDATION / "fs" / name for name in ("main.c", "fs2.c", "vfs.c", "server.c", "dsfs.c")]
 # KAN-38 temporary boot mitigation. Set to 1 to restore the full §10 scan.
 FS2_FULL_MOUNT_CHECK = 0
@@ -378,6 +379,11 @@ def main(argv=None):
     sgc_build = importlib.util.module_from_spec(sgc_spec)
     sgc_spec.loader.exec_module(sgc_build)
     sgc_job = pool.submit(sgc_build.build, out / "sgc", fnd, args.clang, args.optimization, run=cached_run) if "sgc" in libs else None
+    # /lib/gui.1.wal: libgui (lib/gui, WAL "gui" 1.0), the immediate-mode GUI core; it imports nothing.
+    gui_spec = importlib.util.spec_from_file_location("gui_build", GUI_DIR / "build.py")
+    gui_build = importlib.util.module_from_spec(gui_spec)
+    gui_spec.loader.exec_module(gui_build)
+    gui_job = pool.submit(gui_build.build, out / "gui", args.clang, args.optimization, run=cached_run) if "gui" in libs else None
     # /lib/cnet.1.wal: libcnet (lib/cnet, WAL "cnet" 1.1), datagram sockets over /dev/cnet.
     cnet_spec = importlib.util.spec_from_file_location("cnet_build", CNET_DIR / "build.py")
     cnet_build = importlib.util.module_from_spec(cnet_spec)
@@ -403,7 +409,7 @@ def main(argv=None):
         program_jobs.append(pool.submit(program, sources,
                                         root / "bin" / f"{name}.wax", args, f"foundation.{name}", fnd, *libs))
     for name, job in (("lzma", lzma_job), ("sgc", sgc_job), ("rle", rle_job), ("code", code_job),
-                      ("crypt", crypt_job), ("cnet", cnet_job), ("l3p", l3p_job)):
+                      ("crypt", crypt_job), ("gui", gui_job), ("cnet", cnet_job), ("l3p", l3p_job)):
         if job is not None:
             shutil.copyfile(job.result(), root / f"lib/{name}.1.wal")
     for job in program_jobs:

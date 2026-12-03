@@ -12,3 +12,10 @@
 - `foundation/kernel/fb.c`: 形式 3 = INDEX8 640×480（VRAM `0x130000`）。`FB_BLIT`（`0x1105`）は 8 ビット形式の FILL／COPY／DATA、ROP、キー。DMAC ch1 の BitBlt を使い、使えなければ CPU。応答 `a0` が 1 なら DMAC、0 なら CPU。契約は API §9.1。
 - 落とし穴: ①`fnd_fb_blit_op` は 4 KiB のバッファを持つので、`static inline` のままだと呼び出し箇所ごとにスタックへ複製され、`main` の入口で保護 fault（`CAUSE 0x80060002`＝U の書き込み）になる。`noinline` にした。②同じ行が重なる COPY は DMAC の順序では壊れるので CPU（`dy == sy` かつ x が重なる）。縦に重なる COPY は、宛先が下なら下の行から負 stride で DMAC に渡す。③DMAC がエラーで止まったら再試行しない（XOR やキーは再実行で結果が変わる）。④`FND_FB_BLIT_NO_DMA` は CPU 経路を強制するテスト用 flag で、同じ参照モデルで両経路を比べる。
 - 検証: `SRC32_TESTBENCH=target/release/src32_testbench python3 -m unittest discover -s foundation/tests/fb -v`（`FND_MM=nommu` も）。testbench は VDP のモード 3 を含む版へ作り直す（`cargo build --release --bin src32_testbench`）。FPGA の RTL は未対応（形式 3 は NO_MEDIA、DMAC が無ければ CPU 経路）。
+
+## libgui の WAL 化
+
+- `foundation/lib/gui/{gui.exports,build.py}`、`boot/build.py` の `LIBS` に `gui`、`launcher.py` の説明。WAL は他を import しない（rle と同じ型）。静的データなし（vtable・文字列表なし）なので再配置のない WAL でそのまま動く。
+- WAL ABI は 32 ビット整数とポインタだけ: 矩形を値で返していた `gui_next_rect` を出力ポインタ版に変えた（`gui.exports` はその形）。ABI を足すときは末尾へ。
+- ゲストテスト `foundation/tests/libgui/guest.c`: WAL が RAM の surface へ描き、damage の矩形だけを `FB_BLIT` DATA で `/dev/fb0`（形式 3）へ送る。testbench の `--expect-pixel` で画面の画素（背景、hot、active、枠）を確認する。**`/dev/fb0` を開いている間にコンソールへ書いた文字は、close で PCG 領域が復元されて消える**ので、`fnd_close(fb)` の後で `fnd_con_write` する。
+- 検証: `SRC32_TESTBENCH=target/release/src32_testbench python3 -m unittest discover -s foundation/tests/libgui -v`（`FND_MM=nommu` も）。`foundation/tests/launcher` の 2 件（`keymap` の説明なし、`run.py` の `--commands` 転送）はこの変更の前から失敗している。

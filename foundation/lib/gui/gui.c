@@ -171,12 +171,14 @@ void gui_layout(gui_ctx *c, int32_t x, int32_t y, int32_t dir) {
 
 void gui_set_spacing(gui_ctx *c, int32_t spacing) { c->spacing = (int16_t)spacing; }
 
-gui_rect gui_next_rect(gui_ctx *c, int32_t w, int32_t h) {
+static gui_rect next_rect(gui_ctx *c, int32_t w, int32_t h) {
     gui_rect r = {c->cx, c->cy, (int16_t)w, (int16_t)h};
     if (c->dir == GUI_VERTICAL) c->cy = (int16_t)(c->cy + h + c->spacing);
     else c->cx = (int16_t)(c->cx + w + c->spacing);
     return r;
 }
+
+void gui_next_rect(gui_ctx *c, int32_t w, int32_t h, gui_rect *out) { *out = next_rect(c, w, h); }
 
 /* ---- text ---- */
 
@@ -258,7 +260,7 @@ static void emit(gui_ctx *c, uint8_t op, uint8_t color, gui_rect r, const char *
 
 void gui_label(gui_ctx *c, const char *s) {
     uint32_t id = make_id(c, s);
-    gui_rect r = gui_next_rect(c, gui_text_width(s), GUI_FONT_H);
+    gui_rect r = next_rect(c, gui_text_width(s), GUI_FONT_H);
     if (!group_begin(c, id)) return;
     emit(c, OP_TEXT, c->theme.fg, r, s);
     group_end(c);
@@ -284,7 +286,7 @@ static int32_t interact(gui_ctx *c, uint32_t id, const gui_rect *r, int32_t *sta
 int32_t gui_button(gui_ctx *c, const char *s) {
     uint32_t id = make_id(c, s);
     int32_t tw = gui_text_width(s);
-    gui_rect r = gui_next_rect(c, tw + 16, GUI_FONT_H + 8);
+    gui_rect r = next_rect(c, tw + 16, GUI_FONT_H + 8);
     int32_t state, clicked = interact(c, id, &r, &state);
     if (group_begin(c, id)) {
         uint8_t fill = state == 2 ? c->theme.active : state == 1 ? c->theme.hot : c->theme.panel;
@@ -300,7 +302,7 @@ int32_t gui_button(gui_ctx *c, const char *s) {
 int32_t gui_checkbox(gui_ctx *c, const char *s, int32_t *value) {
     uint32_t id = make_id(c, s);
     int32_t tw = gui_text_width(s);
-    gui_rect r = gui_next_rect(c, 16 + 6 + tw, GUI_FONT_H);
+    gui_rect r = next_rect(c, 16 + 6 + tw, GUI_FONT_H);
     int32_t state, clicked = interact(c, id, &r, &state);
     if (clicked) *value = !*value;
     if (group_begin(c, id)) {
