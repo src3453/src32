@@ -53,6 +53,8 @@ static int session;
 static int32_t mx = SW / 2, my = SH / 2;
 static int dragging;
 static int32_t drag_dx, drag_dy;
+static int outline_on;       /* the drag outline (old-Windows style: the window moves on release) */
+static int32_t outline_x, outline_y; /* client position the window would get */
 static uint32_t capture_id;
 static uint8_t data[FND_IPC_MAX_DATA] __attribute__((aligned(4)));
 static uint8_t strip[STRIP_BYTES] __attribute__((aligned(4)));
@@ -102,6 +104,16 @@ static struct window *find_window(uint32_t id) {
     for (uint32_t i = 0; id && i < MAX_WINDOWS; ++i)
         if (wins[i].id == id) return &wins[i];
     return 0;
+}
+
+static rect outline_rect(void) {
+    struct window *w = find_window(capture_id);
+    rect r = {0, 0, 0, 0};
+    if (!w) return r;
+    struct window shifted = *w;
+    shifted.x = outline_x;
+    shifted.y = outline_y;
+    return outer(&shifted);
 }
 
 static struct window *top_window(void) { return nz ? &wins[zorder[nz - 1]] : 0; }
@@ -185,6 +197,24 @@ static void overlay_cursor(uint8_t *buf, int32_t bx, int32_t by, int32_t bw, int
     }
 }
 
+/* The drag outline is a 2 pixel black/white dotted frame around the would-be outer rectangle, added
+ * on the way out like the cursor. */
+static rect outline_rect(void);
+static void overlay_outline(uint8_t *buf, int32_t bx, int32_t by, int32_t bw, int32_t bh) {
+    if (!outline_on) return;
+    rect o = outline_rect();
+    for (int32_t j = 0; j < bh; ++j) {
+        int32_t y = by + j;
+        if (y < o.y || y >= o.y + o.h) continue;
+        for (int32_t i = 0; i < bw; ++i) {
+            int32_t x = bx + i;
+            if (x < o.x || x >= o.x + o.w) continue;
+            if (x >= o.x + 2 && x < o.x + o.w - 2 && y >= o.y + 2 && y < o.y + o.h - 2) continue;
+            buf[j * bw + i] = ((x + y) & 1) ? GUIS_PAL_WHITE : GUIS_PAL_BLACK;
+        }
+    }
+}
+
 /* Sends the rectangle of the shadow (plus the cursor) to the display. */
 static void flush(rect r) {
     r = clip_screen(r);
@@ -196,10 +226,21 @@ static void flush(rect r) {
             const uint8_t *src = shadow + (uint32_t)(y + j) * SW + (uint32_t)r.x;
             for (int32_t x = 0; x < r.w; ++x) strip[j * r.w + x] = src[x];
         }
+        overlay_outline(strip, r.x, y, r.w, n);
         overlay_cursor(strip, r.x, y, r.w, n);
         fnd_fb_blit b = {FND_FB_BLIT_DATA, 0, FND_FB_ROP_COPY, 0, 0, r.x, y, r.w, n, 0, 0};
         fnd_fb_blit_op(fbh, &b, strip, 0);
     }
+}
+
+static void flush(rect r);
+static void flush_outline_edges(rect o) {
+    rect top = {o.x, o.y, o.w, 2}, bottom = {o.x, o.y + o.h - 2, o.w, 2};
+    rect left = {o.x, o.y + 2, 2, o.h - 4}, right = {o.x + o.w - 2, o.y + 2, 2, o.h - 4};
+    flush(top);
+    flush(bottom);
+    flush(left);
+    flush(right);
 }
 
 static void redraw(rect r) {
@@ -310,7 +351,15 @@ static void destroy_window(struct window *w) {
     fnd_mem_free(w->pix);
     w->id = 0;
     w->pix = 0;
-    if (capture_id == id) capture_id = 0;
+    if (capture_id == id) {
+        if (outline_on) { /* the dragged window is gone: show the screen without the outline */
+            outline_on = 0;
+            rect all = {0, 0, SW, SH};
+            if (nz) redraw(all);
+        }
+        dragging = 0;
+        capture_id = 0;
+    }
     if (focus_id == id) {
         focus_id = 0;
         struct window *t = top_focusable();
@@ -373,7 +422,13 @@ static uint32_t word(const fnd_input_state *s, uint32_t off) { return fnd_input_
 static void on_move(void) {
     if (dragging) {
         struct window *w = find_window(capture_id);
-        if (w) move_window(w, mx - drag_dx, my - drag_dy);
+        if (w && outline_on) {
+            rect old = outline_rect();
+            outline_x = mx - drag_dx;
+            outline_y = my - drag_dy;
+            flush_outline_edges(old); /* erases it, except where the new outline lies */
+            flush_outline_edges(outline_rect());
+        }
         return;
     }
     struct window *w = find_window(capture_id);
@@ -397,6 +452,10 @@ static void on_button_down(void) {
         capture_id = w->id;
         drag_dx = mx - w->x;
         drag_dy = my - w->y;
+        outline_x = w->x;
+        outline_y = w->y;
+        outline_on = 1;
+        flush_outline_edges(outline_rect());
     } else {
         capture_id = w->id;
         send_window_event(w, GUIS_EV_MOUSE_DOWN, mx, my, 0);
@@ -406,6 +465,13 @@ static void on_button_down(void) {
 static void on_button_up(void) {
     struct window *w = find_window(capture_id);
     if (w && !dragging) send_window_event(w, GUIS_EV_MOUSE_UP, mx, my, 0);
+    if (w && dragging && outline_on) {
+        rect o = outline_rect();
+        outline_on = 0;
+        flush_outline_edges(o); /* the outline is gone from the output; the old contents show */
+        move_window(w, outline_x, outline_y);
+    }
+    outline_on = 0;
     dragging = 0;
     capture_id = 0;
 }

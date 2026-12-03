@@ -81,6 +81,17 @@ class GuiServerTests(unittest.TestCase):
             (190, 240, DESKTOP),                       # and the desktop where its lower left part was
             (250, 200, WHITE)])
 
+    def test_dragging_shows_only_an_outline_until_the_button_is_released(self):
+        # Held at (340,160): the window has not moved; a 2 px dotted frame (black where x+y is even) is
+        # drawn around where it would go (outer rectangle from (219,151)).
+        self.run_guest('guischeck d\\n', frames=420, running=True,
+                       mouse=['150:pos:300:130', '155:button:0:1', '160:pos:320:140', '165:pos:340:160'], pixels=[
+            (300, 130, TITLE),                         # the title bar has not moved
+            (190, 240, WHITE),                         # nor has the window's body
+            (300, 151, WHITE), (300, 152, 0),          # the outline's top edge, a dotted pattern
+            (301, 151, 0), (301, 152, WHITE),
+            (300, 170, WHITE)])                        # the body shows through inside the frame
+
     def test_events_reach_the_client_and_the_session_ends(self):
         text = self.run_guest('guischeck e\\n', 'echo status=$?\\n', frames=660,
                               mouse=['150:pos:250:200', '155:button:0:1', '160:button:0:0',

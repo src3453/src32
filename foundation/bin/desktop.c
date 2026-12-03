@@ -10,7 +10,7 @@
 #define SCREEN_H 480
 #define TB_H 28
 #define MENU_W 132
-#define NAPPS 2
+#define NAPPS 4
 #define MAX_PROCS 8
 
 typedef struct panel {
@@ -30,14 +30,18 @@ static int want_menu, want_quit, want_launch = -1, want_activate;
 
 static const char *app_label(uint32_t i) {
     switch (i) {
-    case 0: return "Calculator   ";
-    default: return "About       ";
+    case 0: return "Terminal     ";
+    case 1: return "Files        ";
+    case 2: return "Calculator   ";
+    default: return "About        ";
     }
 }
 
 static const char *app_path(uint32_t i) {
     switch (i) {
-    case 0: return "/bin/calc.wax";
+    case 0: return "/bin/terminal.wax";
+    case 1: return "/bin/files.wax";
+    case 2: return "/bin/calc.wax";
     default: return "/bin/about.wax";
     }
 }

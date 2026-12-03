@@ -80,7 +80,7 @@ DISK_INODES = 256
 MODE_EXEC = 0x003D  # owner RWX, other RX (doc/spec_FS2.md §8): /bin and /lib
 
 COMMANDS = ["cat", "clear", "cp", "echo", "free", "hex", "keymap", "ls", "mkdir", "mode", "mv", "ps", "pwd", "rm", "rmdir", "top",
-            "tree", "uname", "tinybasic", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "netfs", "desktop", "calc", "about"]
+            "tree", "uname", "tinybasic", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "netfs", "desktop", "calc", "about", "terminal", "files"]
 
 INCLUDES = ["-I", str(ROOT / "sdk/cpt32/include"), "-I", str(FOUNDATION / "include"),
             "-I", str(FOUNDATION / "lib/fnd")]
@@ -98,7 +98,7 @@ SGC_DIR = FOUNDATION / "lib/sgc"
 SGC_COMMANDS = {"chip8", "uxn"}
 CNET_DIR = FOUNDATION / "lib/cnet"
 # Commands that import /lib/gui.1.wal (libgui) as well as fnd: the desktop and its applications.
-GUI_COMMANDS = {"desktop", "calc", "about"}
+GUI_COMMANDS = {"desktop", "calc", "about", "terminal", "files"}
 # Commands that import /lib/cnet.1.wal (libcnet) as well as fnd.
 CNET_COMMANDS = {"cnet"}
 L3P_DIR = FOUNDATION / "lib/l3p"
