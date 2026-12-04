@@ -1,4 +1,5 @@
 import argparse
+import functools
 import sys
 import os
 import re
@@ -101,9 +102,15 @@ def strip_comment(line: str) -> str:
     return line.split(";", 1)[0].split("#", 1)[0].strip()
 
 
-def tokenize(line: str) -> list[str]:
+@functools.lru_cache(maxsize=1 << 16)
+def _tokens(line: str) -> tuple[str, ...]:
     # Keep [..] and ".." as single tokens.
-    return re.findall(r'\[.*?\]|".*?"|[^,\s]+', line)
+    return tuple(re.findall(r'\[.*?\]|".*?"|[^,\s]+', line))
+
+
+def tokenize(line: str) -> list[str]:
+    # Every pass tokenizes every line, and compiler output repeats lines a lot.
+    return list(_tokens(line))
 
 
 def parse_number(text: str) -> int:

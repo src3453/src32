@@ -20,6 +20,7 @@ from llvmlite import binding as llvm
 
 import fp
 from data import CompileError, DataImage, Layout, parse_type, split_top, symbol
+from irview import ModuleView
 
 
 # Extension P (doc/spec_CPU_priv.md) system register numbers accepted by
@@ -74,6 +75,13 @@ def _instruction_tail(inst):
 
 
 def _bits(ty):
+    bits = getattr(ty, "_src32_bits", None)
+    if bits is None:
+        bits = ty._src32_bits = _type_bits(ty)
+    return bits
+
+
+def _type_bits(ty):
     if ty.is_pointer:
         return 32
     if ty.type_kind == llvm.TypeKind.integer:
@@ -201,7 +209,8 @@ class _Function:
         self.slots, self.objects, self.shadows = {}, {}, {}
         self.materialized = {}
         self.used = 0
-        self.blocks = list(function.blocks)
+        self.blocks = function.blocks
+        self.block_index = {b: i for i, b in enumerate(self.blocks)}
         self.labels = {b: self.c.fresh("block") for b in self.blocks}
         self.epilogue = self.c.fresh("return")
         self.context = f"function @{function.name}"
@@ -210,7 +219,7 @@ class _Function:
         # va_start stores that address (call sites align each extra argument to
         # its own alignment, see call()).
         self.variadic = function.global_value_type.is_function_vararg
-        header = next(line for line in str(function).splitlines() if line.startswith("define "))
+        header = str(function)
         attributes = " ".join(a.decode("utf-8") if isinstance(a, bytes) else str(a) for a in function.attributes)
         header += " " + attributes
         header = _mask_identifiers(header)
@@ -228,7 +237,7 @@ class _Function:
             self.check_type(arg.type)
         for block in self.blocks:
             for inst in block.instructions:
-                if str(inst.type) != "void":
+                if not inst.is_void:
                     self.check_type(inst.type)
         self.regs = self.allocate_registers()
         # Callee-saved value registers this function uses, and their save slots.
@@ -243,7 +252,7 @@ class _Function:
         self.saved_origin = self.allocate(4) if owner.imports else None
         for block in self.blocks:
             for inst in block.instructions:
-                if str(inst.type) != "void" and inst not in self.regs:
+                if not inst.is_void and inst not in self.regs:
                     self.slots[inst] = self.allocate(self.storage(inst.type))
                 if inst.opcode == "phi":
                     self.shadows[inst] = self.allocate(self.storage(inst.type))
@@ -328,13 +337,10 @@ class _Function:
         arguments = {arg for arg in self.fn.arguments if scalar(arg.type)}
         values = [arg for arg in self.fn.arguments if arg in arguments]
         values += [inst for block in self.blocks for inst in block.instructions
-                   if str(inst.type) != "void" and scalar(inst.type)]
+                   if not inst.is_void and scalar(inst.type)]
         candidates = set(values)
         if not candidates:
             return {}
-
-        def block_of(value):
-            return self.blocks[self.blocks.index(value)]
 
         successors, phi_defs, phi_uses = {}, {}, {}
         upward, defined = {}, {}
@@ -350,7 +356,7 @@ class _Function:
         clobbers, calls, inner_calls = [], [], set()
         for block in self.blocks:
             instructions = list(block.instructions)
-            successors[block] = [block_of(op) for op in instructions[-1].operands
+            successors[block] = [op for op in instructions[-1].operands
                                  if op.value_kind == llvm.ValueKind.basic_block]
             phi_defs[block] = {i for i in instructions if i.opcode == "phi" and i in candidates}
             defs, ups = set(phi_defs[block]), set()
@@ -370,7 +376,6 @@ class _Function:
                         inner_calls.add(inst)
                 if inst.opcode == "phi":
                     for value, pred in zip(inst.operands, inst.incoming_blocks):
-                        pred = block_of(pred)
                         if inst in candidates:
                             touch(inst, end[pred])
                         if value in candidates:
@@ -499,7 +504,6 @@ class _Function:
             return
         if not value.is_constant:
             self.fail(f"cannot materialize value {value}")
-        text = str(value)
         if value.value_kind in (llvm.ValueKind.undef_value, llvm.ValueKind.poison_value):
             # Choosing zero is a valid concrete refinement of undef/poison.
             self.c.imm(reg, 0)
@@ -510,9 +514,9 @@ class _Function:
             elif value.value_kind == llvm.ValueKind.constant_int:
                 self.c.imm(reg, value.get_constant_value() >> shift)
             else:
-                self.c.imm(reg, ("constant", text, shift))
+                self.c.imm(reg, ("constant", str(value), shift))
         else:
-            self.c.imm(reg, ("bytes", (value.type, text, word * 4)))
+            self.c.imm(reg, ("bytes", (value.type, str(value), word * 4)))
 
     @staticmethod
     def quote_name(name):
@@ -592,7 +596,7 @@ class _Function:
         for block in self.blocks:
             c.label(self.labels[block])
             for inst in block.instructions:
-                self.context = f"function @{self.fn.name}, block %{block.name or self.blocks.index(block)}, {str(inst).strip()}"
+                self.context = f"function @{self.fn.name}, block %{block.name or self.block_index[block]}, {str(inst).strip()}"
                 self.instruction(inst, block)
         c.label(self.epilogue)
         for register, slot in self.saved_registers.items():
@@ -605,7 +609,6 @@ class _Function:
         self.owner.extents[self.fn.name] = (start, c.pc)
 
     def edge(self, source, target):
-        target = self.blocks[self.blocks.index(target)]
         # All reads precede all writes, including cycles such as a<-b,b<-a.
         phis = [i for i in target.instructions if i.opcode == "phi"]
         sources = []
@@ -1264,11 +1267,8 @@ class _Function:
         cases = [match.groups() for match in cases]
         labels = {"%" + self.quote_name(b.name): b for b in self.blocks if b.name}
         labels.update({"%" + b.name: b for b in self.blocks if b.name})
-        # Unnamed blocks have empty ValueRef names; recover their printed slot label.
-        for b in self.blocks:
-            m = re.search(r"^\s*([-a-zA-Z$._0-9]+|\".*?\"):", str(b), re.M)
-            if m:
-                labels["%" + m.group(1)] = b
+        # Unnamed blocks have empty ValueRef names; use their printed slot label.
+        labels.update({"%" + b.label: b for b in self.blocks if b.label is not None})
         bits = _bits(args[0].type)
         destinations = []
         for ty, literal, target in cases:
@@ -1337,7 +1337,7 @@ class _Function:
             # Only the empty template without outputs: the compiler barrier of
             # core::hint::black_box and `asm volatile("" ::: "memory")`. Every value
             # already lives in memory here, so it needs no code.
-            if str(inst.type) == "void" and re.search(r'\basm\s+(?:sideeffect\s+)?(?:alignstack\s+)?""\s*,', text):
+            if inst.is_void and re.search(r'\basm\s+(?:sideeffect\s+)?(?:alignstack\s+)?""\s*,', text):
                 return
             self.fail("inline assembly is unsupported (only an empty barrier without outputs)")
         syntax = _mask_identifiers(text)
@@ -1363,7 +1363,7 @@ class _Function:
         if name and not imported:
             if name not in self.owner.definitions:
                 self.fail(f"undefined external function @{name}; freestanding modules must provide a definition")
-        if str(inst.type) != "void" and self.storage(inst.type) > 8:
+        if not inst.is_void and self.storage(inst.type) > 8:
             self.fail("aggregate call results larger than 8 bytes require an sret pointer")
         # LLVM byval means the callee may mutate a private caller-created copy.
         # Locate byval types in the textual parameter list, preserving nesting.
@@ -1423,7 +1423,7 @@ class _Function:
             self.load(target, 12)
             c.emit("JALR R12")
         c.add_const(28, 28, total)
-        if str(inst.type) != "void":
+        if not inst.is_void:
             if self.storage(inst.type) > 4:
                 self.store(inst, 2, 0)
                 self.store(inst, 1, 1)
@@ -2211,7 +2211,8 @@ class _Module:
         self.image = DataImage(module)
         self.zero_last = zero_last
         self.code = _Code(origin, pic)
-        self.definitions = {f.name: f for f in module.functions if not f.is_declaration}
+        self.view = ModuleView(module)
+        self.definitions = self.view.definitions
         # Runtime-library functions (the driver names them) are emitted only
         # when something reaches them; everything else always is.
         self.live = self.reachable(prunable) if prunable else self.definitions
@@ -2228,6 +2229,9 @@ class _Module:
         self.uses_kernel_context = False
         self.uses_ctx_resume = False
         self.data_start = None
+        self.probe = 0  # also emit the image linked this much higher
+        self.moved_assembly = None
+        self.stack_line = None
 
     def reachable(self, prunable):
         reference = re.compile(r'@([-a-zA-Z$._0-9]+)')
@@ -2240,7 +2244,7 @@ class _Module:
             if function is None or name in live:
                 continue
             live[name] = function
-            pending.extend(reference.findall(str(function)))
+            pending.extend(reference.findall(function.full_text()))
             for block in function.blocks:
                 for inst in block.instructions:
                     pending.extend(fp.instruction_routines(inst))
@@ -2396,6 +2400,7 @@ class _Module:
         if str(result) not in ("void", "i32"):
             raise CompileError("freestanding entry must return i32 or void")
         c.label("__llvm_src32_start")
+        self.stack_line = len(c.lines)
         c.imm(28, self.stack_top)
         c.move(29, 0)
         if entry_arguments:
@@ -2553,11 +2558,48 @@ class _Module:
             raise CompileError("initial stack top overlaps the writable data area")
         moved = self.pic_probe(functions, base) if self.pic else None
         c.resolve(self.image, moved)
-        lines = c.lines + self.image.emit(functions, base, self.data_origin)
+        assembly = self.assembly(c.lines, functions, base)
+        if self.probe:
+            self.moved_assembly = self.relink(functions, base)
+        return assembly
+
+    def assembly(self, code, functions, base, shift=0):
+        """The resolved code followed by the static data and import slots."""
+        lines = code + self.image.emit(functions, base, self.data_origin)
         if self.imports:
-            lines.append(f".ORG 0x{self.slots[next(iter(self.imports))]:08X}")
+            lines.append(f".ORG 0x{self.slots[next(iter(self.imports))] + shift:08X}")
             lines.extend("    .DWORD 0" for _ in range(2 * len(self.imports)))
         return "\n".join(lines) + "\n"
+
+    def relink(self, functions, base):
+        """The same program with origin and stack top `probe` bytes higher, as a
+        second compilation would emit it, from the code already generated. The
+        driver compares the two images to find the words that hold addresses."""
+        c, image, probe = self.code, self.image, self.probe
+        # Every address is a fixup except the origin and the startup stack top,
+        # which must keep their LDIH/LDIL form for the line count to agree.
+        stack_top = self.stack_top + probe
+        if self.pic or self.data_origin is not None or self.stack_top <= 32767 or stack_top > 0xFFFFFFF8:
+            raise CompileError("cannot relink this image at another origin")
+        lines, labels = list(c.lines), c.labels
+        lines[0] = f".ORG 0x{self.origin + probe:08X}"
+        if self.stack_line is not None:
+            lines[self.stack_line] = f"    LDIH R28, 0x{stack_top >> 16:04X}"
+            lines[self.stack_line + 1] = f"    LDIL R28, 0x{stack_top & 65535:04X}"
+        moved = {name: address + probe for name, address in functions.items()}
+        symbols = dict(image.symbols)
+        c.labels = {name: address + probe for name, address in labels.items()}
+        try:
+            image.assign(base + probe, moved, self.data_origin)
+            for fix in c.fixups:
+                value = c.value(fix, image)
+                lines[fix.line] = f"    LDIH R{fix.register}, 0x{value >> 16:04X}"
+                lines[fix.line + 1] = f"    LDIL R{fix.register}, 0x{value & 65535:04X}"
+            return self.assembly(lines, moved, base + probe, probe)
+        finally:
+            c.labels = labels
+            image.assign(base, functions, self.data_origin)
+            assert image.symbols == symbols
 
     def pic_probe(self, functions, base):
         """Resolve everything again with the image moved by _PIC_PROBE.
@@ -2586,7 +2628,7 @@ class _Module:
 
 def compile_module(module, *, origin=0, stack_top=0x00100000, entry="main", protected=False, info=None,
                    data_origin=None, pic=False, imports=None, exit_syscall=0, page_align=False,
-                   prunable=None, zero_last=False):
+                   prunable=None, zero_last=False, probe=0):
     """Lower an official llvmlite ModuleRef into standalone SRC32 assembly.
 
     The module is verified by LLVM, keeps its big-endian 32-bit target layout,
@@ -2610,6 +2652,8 @@ def compile_module(module, *, origin=0, stack_top=0x00100000, entry="main", prot
     (function name -> [start, end)) and `symbols` (global name -> address).
     `prunable` names runtime-library functions that are emitted only when
     reachable from other code (including the routines fp instructions call).
+    A nonzero `probe` also stores in `info["moved_assembly"]` the assembly of
+    the program linked with origin and stack top that much higher (--pie).
     """
     if not 0 <= origin <= 0xFFFFFFFC or origin % 4:
         raise CompileError("origin must be a word-aligned 32-bit address")
@@ -2630,6 +2674,7 @@ def compile_module(module, *, origin=0, stack_top=0x00100000, entry="main", prot
     try:
         compiled = _Module(module, origin, stack_top, entry, protected, data_origin, pic, imports,
                            exit_syscall, page_align, prunable, zero_last)
+        compiled.probe = probe
         assembly = compiled.compile()
         if info is not None:
             info["data_start"] = compiled.data_start
@@ -2637,6 +2682,7 @@ def compile_module(module, *, origin=0, stack_top=0x00100000, entry="main", prot
             info["slots"] = compiled.slots
             info["symbols"] = dict(compiled.image.symbols)
             info["image_end"] = compiled.image_end
+            info["moved_assembly"] = compiled.moved_assembly
         return assembly
     except CompileError:
         raise

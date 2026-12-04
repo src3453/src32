@@ -198,6 +198,12 @@ class Layout:
                 raise CompileError(f"incompatible i{width} allocation size")
 
     def _validate(self, typ):
+        if getattr(typ, "_src32_storage", False):
+            return  # irview keeps one object per type, so this is remembered
+        self._check_storage(typ)
+        typ._src32_storage = True
+
+    def _check_storage(self, typ):
         text = str(typ)
         if re.search(r"addrspace\((?!0\))[0-9]+\)", text):
             raise CompileError("nonzero address spaces are unsupported")

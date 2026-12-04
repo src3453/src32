@@ -497,14 +497,12 @@ def run(args) -> Path:
                     raise DriverError(f"--import-wal {path}: different call ABI or OS ABI")
                 libraries.append(library)
             imports = v3_module.resolve_imports(linked, layout, libraries, wax3)
-            def generate(origin, stack_top, info):
-                return compile_module(linked, origin=origin, stack_top=stack_top,
+            assembly = compile_module(linked, origin=0 if args.wal else args.origin, stack_top=args.stack_top,
                                       entry=None if args.wal else args.entry, protected=True,
-                                      info=info, pic=args.wal, imports=imports.kinds,
+                                      info=layout_info, pic=args.wal, imports=imports.kinds,
                                       exit_syscall=V3_OSES[args.os]["exit"], page_align=args.page_align,
-                                      prunable=prunable, zero_last=True)
-
-            assembly = generate(0 if args.wal else args.origin, args.stack_top, layout_info)
+                                      prunable=prunable, zero_last=True,
+                                      probe=PIE_PROBE if args.pie else 0)
         else:
             assembly = compile_module(linked, origin=args.origin, stack_top=args.stack_top, entry=args.entry,
                                       protected=args.protected, info=layout_info, data_origin=args.data_origin,
@@ -525,7 +523,7 @@ def run(args) -> Path:
                                           stack_size=args.user_stack_size)
                 if args.pie:
                     # Link again PIE_PROBE higher: what moved is an address (spec_WAX_v3.md §3.1).
-                    moved_assembly = generate(args.origin + PIE_PROBE, args.stack_top + PIE_PROBE, {})
+                    moved_assembly = layout_info["moved_assembly"]
                     moved_assembler = assembler_module.Assembler(strip=True, sparse=True)
                     moved_assembler.assemble(moved_assembly, source="<llvm-src32>", base_dir=str(ROOT))
                     moved_blocks = protected_blocks(moved_assembler.blocks, layout_info["data_start"] + PIE_PROBE)
