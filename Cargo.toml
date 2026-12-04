@@ -11,6 +11,10 @@ jit = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-native"
 
 
 [[bin]]
+name = "cge-tool"
+path = "src/bin/cge_tool.rs"
+
+[[bin]]
 name = "cpt32-tool"
 path = "src/bin/cpt32_tool.rs"
 
@@ -39,9 +43,11 @@ wasmtime = { version = "30.0.2", default-features = false, features = ["cranelif
 zip = { version = "2.4.2", default-features = false, features = ["deflate-miniz"] }
 directories = "6.0.0"
 sha2 = "0.10.9"
+miniz_oxide = "0.9.1"
 crc32c = "0.6.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+socket2 = { version = "0.6", features = ["all"] }
 
 [dev-dependencies]
 wat = "1.246.2"

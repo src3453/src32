@@ -18,9 +18,18 @@
 #define CONTROL_ENABLE 1u
 #define CONTROL_RESET 2u
 #define SGC_ID 0x53474331u
+#define RESOLUTION 0x1Cu
 #define STATUS_MASK 0x1Eu /* sticky bits; BUSY is derived */
+/* Sprite pool (doc/spec_CGE.md 10.1, 12.3): the SAT, then the patterns. Pattern offsets
+ * from user space are relative to PATTERN_BASE. */
+#define VRAM_ABS 0x10000000u
+#define POOL_BASE 0x22000u
+#define POOL_END 0x100000u
+#define SAT_MAX 256u
+#define PATTERN_BASE (POOL_BASE + SAT_MAX * 16u)
+#define PATTERN_BYTES (POOL_END - PATTERN_BASE)
 
-static uint32_t opened, rights;
+static uint32_t opened, rights, sprites;
 static uint32_t saved_control, saved_sat, saved_count, saved_gp;
 
 /* RESET restores gp 1 and clears the command plane, then the stream state is
@@ -28,6 +37,7 @@ static uint32_t saved_control, saved_sat, saved_count, saved_gp;
 static void reset_enabled(void) {
     REG(CONTROL) = CONTROL_RESET;
     REG(CONTROL) = CONTROL_ENABLE;
+    sprites = 0;
 }
 
 int32_t sgc_open(uint32_t flags) {
@@ -56,6 +66,7 @@ void sgc_close(void) {
         REG(CONTROL) = saved_control & CONTROL_ENABLE;
     }
     opened = 0;
+    sprites = 0;
 }
 
 int32_t sgc_call(struct fnd_proc *proc, const fnd_msg *m, fnd_msg *r, uint32_t cap) {
@@ -83,6 +94,63 @@ int32_t sgc_call(struct fnd_proc *proc, const fnd_msg *m, fnd_msg *r, uint32_t c
     case FND_SGC_FIFO_CLEAR:
         if (!(rights & FND_OPEN_WRITE)) return FND_E_ACCESS;
         REG(FIFO_CONTROL) = 1u;
+        return FND_OK;
+    case FND_SGC_SPRITE_INIT: {
+        uint8_t zero[256];
+        if (!(rights & FND_OPEN_WRITE)) return FND_E_ACCESS;
+        if (m->a0 < 1u || m->a0 > SAT_MAX) return FND_E_BAD_ARG;
+        if (bmc_vram_bytes() < POOL_END) return FND_E_NO_MEDIA;
+        for (uint32_t i = 0; i < sizeof zero; i += 4u) *(uint32_t *)(void *)(zero + i) = 0;
+        for (uint32_t off = 0; off < m->a0 * 16u; off += sizeof zero) {
+            uint32_t n = m->a0 * 16u - off;
+            fb_vram_write(VRAM_ABS + POOL_BASE + off, zero, n < sizeof zero ? n : sizeof zero);
+        }
+        sprites = m->a0;
+        REG(SAT_BASE) = POOL_BASE;
+        REG(SPRITE_COUNT) = sprites;
+        r->a0 = PATTERN_BYTES;
+        return FND_OK;
+    }
+    case FND_SGC_SAT_WRITE: {
+        uint8_t data[FND_IPC_MAX_DATA];
+        if (!(rights & FND_OPEN_WRITE)) return FND_E_ACCESS;
+        if (!sprites) return FND_E_BAD_ARG;
+        if (!m->len || (m->len & 15u)) return FND_E_BAD_ARG;
+        uint32_t count = m->len / 16u;
+        if (m->a0 >= sprites || count > sprites - m->a0) return FND_E_BAD_ARG;
+        mm_copy_from_user(data, proc, m->buf, m->len);
+        for (uint32_t i = 0; i < count; ++i) {
+            uint8_t *e = data + i * 16u;
+            uint32_t off = ((uint32_t)e[6] << 24) | ((uint32_t)e[7] << 16) | ((uint32_t)e[8] << 8) | e[9];
+            if (e[0xE] & 1u) { /* enabled: the whole pattern must lie inside the pool */
+                uint32_t bytes = ((uint32_t)e[4] * e[5] + 1u) / 2u;
+                if (!e[4] || e[4] > 64u || !e[5] || e[5] > 64u || off > PATTERN_BYTES || bytes > PATTERN_BYTES - off)
+                    return FND_E_BAD_ARG;
+            }
+            off += PATTERN_BASE;
+            e[6] = (uint8_t)(off >> 24);
+            e[7] = (uint8_t)(off >> 16);
+            e[8] = (uint8_t)(off >> 8);
+            e[9] = (uint8_t)off;
+            e[0xF] = 0;
+        }
+        fb_vram_write(VRAM_ABS + POOL_BASE + m->a0 * 16u, data, m->len);
+        return FND_OK;
+    }
+    case FND_SGC_PATTERN_WRITE: {
+        uint8_t data[FND_IPC_MAX_DATA];
+        if (!(rights & FND_OPEN_WRITE)) return FND_E_ACCESS;
+        if (!sprites) return FND_E_BAD_ARG;
+        if (!m->len) return FND_E_BAD_ARG;
+        if (m->a0 > PATTERN_BYTES || m->len > PATTERN_BYTES - m->a0) return FND_E_BAD_ARG;
+        mm_copy_from_user(data, proc, m->buf, m->len);
+        fb_vram_write(VRAM_ABS + PATTERN_BASE + m->a0, data, m->len);
+        return FND_OK;
+    }
+    case FND_SGC_SET_RESOLUTION:
+        if (!(rights & FND_OPEN_WRITE)) return FND_E_ACCESS;
+        if (m->a0 > 1u) return FND_E_BAD_ARG;
+        REG(RESOLUTION) = m->a0;
         return FND_OK;
     case FND_ST_STAT: {
         if (cap < sizeof(fnd_stat_t)) return FND_E_LIMIT;

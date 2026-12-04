@@ -63,7 +63,7 @@ AmigaやPlayStation、PC-98などに影響を受けつつ、モダンな設計�
 ## 2.4 Memory
 
 ### Main RAM
-- 容量: 既定 16 MiB。`config.yaml` の `memory.ram_mib` で 1〜256 MiB に設定できる。
+- 容量: 既定 16 MiB。`config.yaml` の `memory.ram_mib` で 16〜256 MiB に設定できる。
 - 用途:
   - プログラム
   - データ
@@ -129,9 +129,10 @@ SGUの音源コア、MMIOインターフェース、レジスタマップは [`s
   - VRAMの属性テーブルとパターンから2Dスプライトを描画
   - MMIO FIFOコマンドによる線分、矩形、三角形などの2D描画
   - スプライトのpriority/index順制御、flip、整数拡大縮小
+  - 320×240（既定）と640×480の描画面
   - 選択したGPへの画素出力
 
-詳細は [`spec_SGC.md`](spec_SGC.md) を参照。回転とBitBltは初版SGC仕様に含めない。
+詳細は [`spec_SGC.md`](spec_SGC.md) を参照。回転は初版SGC仕様に含めない。BitBlt（矩形転送・ラスタ演算・カラーキー）はDMACが行う（[`spec_BMC_DMAC.md` §2.4](spec_BMC_DMAC.md)）。
 
 ---
 
@@ -146,6 +147,7 @@ SGUの音源コア、MMIOインターフェース、レジスタマップは [`s
   - 座標変換（行列）
   - ラスタライズ
   - Zバッファ
+  - 320×240（既定）と640×480のビューポート
 
 ---
 
@@ -223,7 +225,7 @@ BMCとDMACの詳細は [`spec_BMC_DMAC.md`](spec_BMC_DMAC.md) を参照。
 
 | Address Range | Size | Description | Attributes |
 |--------------|------|------------|-----------|
-| 0x00000000 - (0x00000000 + configured size - 1) | 1–256 MiB | Main RAM (default 16 MiB) | RWC |
+| 0x00000000 - (0x00000000 + configured size - 1) | 16–256 MiB | Main RAM (default 16 MiB) | RWC |
 | 0x10000000 - 0x17FFFFFF | up to 128 MiB configured VRAM | VRAM (default 4 MiB) | RW |
 | 0x18000000 - 0x180FFFFF | 1MB | PCMRAM | RW |
 
@@ -414,7 +416,7 @@ CPUレジスタを `0xFFFF0200` から配置する。CPUレジスタは次の通
 # 10. Future Extensions
 
 - カートリッジ領域
-- ネットワーク
+- ネットワーク（第 1 版: [spec_NET.md](spec_NET.md)）
 - ストレージ
 - デバッグ機構
 

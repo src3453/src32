@@ -9,7 +9,7 @@ Windows／Linuxで起動設定を操作できるPython GUIランチャーを用�
 - **CPT32 エミュレータ** — Rust で実装した CPU、メモリ／バス、描画・音声・周辺機器。
 - **SRC32** — 32-bit RISC CPU。命令セット仕様は [`doc/spec_CPU.md`](doc/spec_CPU.md)。
 - **sol** — スタック指向言語。Python 製 VM と SRC32 アセンブリへのコンパイラを含みます。標準ライブラリ（`sol/solstd`、`sol/cpt32`）は名前空間を宣言しており、`pcg.prnscr` や `softfloat.sf32_add` のように `名前空間.名前` で参照します（[`doc/spec_sol.md`](doc/spec_sol.md)）。
-- **CPT32 Cライブラリ** — sol版の描画・IRQ・ストレージ・音楽APIを、LLVM/SRC32向けfreestanding Cへ移植。SDKは [`sdk/cpt32`](sdk/cpt32/README.md)、サンプルは [`3D Cube`](examples/3d-cube-c/README.md)、[`Terrain Flight`](examples/vpu-terrain-flight-c/README.md)、[`DOS`](examples/dos-c/README.md)、[`TinyBASIC`](examples/tinybasic-c/README.md)。
+- **CPT32 Cライブラリ** — sol版の描画・IRQ・ストレージ・音楽APIを、LLVM/SRC32向けfreestanding Cへ移植。SDKは [`sdk/cpt32`](sdk/cpt32/README.md)、サンプルは [`3D Cube`](examples/3d-cube-c/README.md)、[`Terrain Flight`](examples/vpu-terrain-flight-c/README.md)、[`Flappy`](examples/flappy-c/README.md)、[`DOS`](examples/dos-c/README.md)、[`TinyBASIC`](examples/tinybasic-c/README.md)。
 - **C++17 + LLVM サンプル** — クラスを使う複数ファイルと C SDK をリンクし、文字画面に結果を表示。CMake／CLI の手順は [`Hello C++`](examples/hello-cpp/README.md)。
 - **C 外部ライブラリデモ** — [`Berkeley SoftFloat Release 3e`](examples/softfloat-c/README.md) を組み込み、浮動小数点の四則演算・丸め・例外フラグをゲストで検証して表示。
 - **Foundation（OS）** — [Foundation 仕様](doc/spec_Foundation.md)に沿った CPT32 用 OS。フェーズ1の最小カーネル（U モードのプロセス、1 ms tick と 10 tick のタイムスライスによる優先度付きラウンドロビン、保護違反でのプロセス終了）が [`foundation`](foundation/README.md) にあります。
@@ -104,6 +104,8 @@ cargo run --release --bin emulator_component_bench
 
 Bus tick（デバイス構成別）、VDP/PCG合成、SGCのfill/sprite、VPU三角形、SGUの無音/ノイズ音声をそれぞれ測ります。GPU upload、disk/DMA動作、IDC disk audio は含まれないため、利用環境の frame profile と合わせて判断してください。
 
+SGU v3 の録音入力は、`config.yaml` の `audio.input_device` に OS の録音デバイス名を完全一致で指定できます。省略時は OS の既定入力を使用します。設定例とデバイスが見つからない場合の動作は [34SI22 仕様](doc/spec_34SI22.md) を参照してください。
+
 ログは `tracing` から標準エラーへ出力され、端末ではレベルごとに色分けされます。既定のレベルは `info` です。`config.yaml` の `logging.level` で `trace` / `debug` / `info` / `warn` / `error` / `off` を指定できます。`RUST_LOG` が設定されている場合はそちらを優先します。
 
 ```sh
@@ -119,6 +121,15 @@ pcg:
 ```
 
 旧来の `<program.bin> [font.bin]` 形式は使えません。
+
+GUI は FPGA の VDP と同じく 640×480 のフレームバッファを表示します。320×240 と 640×240 のモードは画素・ラインの繰り返しで 640×480 に拡大し、border color はフレームバッファの外側のオーバースキャン領域（上下左右 8 画素）にだけ表示します。`config.yaml` の `display.crt` を指定するか `--crt` を付けると、crt-royale 風の CRT フィルター（輝度で太さが変わるガウス型スキャンライン、アパーチャーグリル／スロット／シャドウマスク、ブルーム、曲面、ビネット）を使います。スキャンラインはゲストのライン単位で描くので、240 ラインのモードは太く、480 ラインのモードは細くなります。1 ラインが画面上で約 3 画素未満になると、モアレを避けるためスキャンラインを弱めます。`--debug-gui` の「Display」メニューで実行中に調整できます。launcher の起動設定タブ「画面」でもオン／オフとマスクを切り替えられます。設定項目は `config.example.yaml` を参照してください。
+
+```yaml
+display:
+  crt:
+    mask: slot_mask
+    curvature: 0.03
+```
 
 launcherの「ROM・ディスク・拡張」には8×8と8×16それぞれの選択欄があります。8×16の指定は画面モードを変更しません。ゲストで `SCREEN_MODE=3` を選びます。ゲストがフォントを書き換えた場合はそちらが優先されます。Foundation の `mode 8x16` は設定済みフォントをそのまま使い、上書きしません。
 
@@ -217,7 +228,7 @@ initial record の後に各 frame の big-endian u16 record count と record を
 record は target u8 / address u24 big-endian / value u8 の5 byte。target 0/1 は各 SGU の offset `0..8FF`、target 2 は共有 PCMRAM の offset `0..FFFFF`。
 不正 header、範囲外 address、切り詰め、余剰 byte は再生前に拒否します。VSYNC は60 Hz、tracker tick は accumulator に BPM を加え150ごとに発生します。
 
-Music Editorはv1を出力し、FurnaceのROM exporterはpool参照方式のv2を出力します。共通driverは両方に対応します。v2の詳細は [SGUB v2仕様](doc/spec_SGUB_v2.md) を参照してください。古いdriver binaryやSGUBと同じ場所にあるdriver sourceのコピーを使用している場合は、最新の `sol/cpt32/sgu_music_driver.sol` に更新し再コンパイルしてください。SGUBの再exportは不要です。
+Music Editorはv1を出力し、FurnaceのROM exporterはpool参照方式のv2（S3W2）、v3（S3HS）、v4（34SI22、3HS816カード、複数カード、PeCタイマ周期のフレーム）を出力します。C driver（`sol/cpt32/sgu_music_driver.c`）はv1〜v4に対応します。v2の詳細は [SGUB v2仕様](doc/spec_SGUB_v2.md)、v4は [SGUB v4仕様](doc/spec_SGUB_v4.md) を参照してください。古いdriver binaryやSGUBと同じ場所にあるdriver sourceのコピーを使用している場合は、最新の `sol/cpt32/sgu_music_driver.sol` に更新し再コンパイルしてください。SGUBの再exportは不要です。
 
 ```sh
 python3 tools/solc/solc.py compile sol/cpt32/sgu_music_driver.sol -O speed --out target/sgu_music_driver.asm
@@ -229,6 +240,33 @@ cargo run --bin src32_testbench -- target/sgu_music_driver.bin --allow-running -
 Windows で Python が `python3` として見つからない場合は `py -3` を使用します。
 stream は主 RAM の `0x00200000` にロードされます。driver image は2 MiB未満、stream は `0x00E00000` byte 以下。
 driver は IRQ0 ごとに1 frame を処理し、repeat／非repeat終端停止を扱います。`--expect-mem-u8` は複数指定でき、各 frame の IRQ0 処理後に全指定値を検査します。
+
+## SGUB Player
+
+エミュレータもゲストドライバも使わず、SGUB（v1〜v4）をホスト上で直接再生する単体プレイヤーです。2 基の SGU コア、34SI22、拡張カード（WASM）を鳴らし、演奏中のレジスタ状態をモニタ表示します。
+
+```sh
+cargo run --release --bin sgub_player -- path/to/song.sgub
+cargo run --release --bin sgub_player -- --sgu-version 2.1 path/to/song.sgub
+cargo run --release --bin sgub_player -- --card 0=path/to/3hs816.cpt32card song.sgub
+```
+
+ファイルはウィンドウへのドラッグ＆ドロップでも開けます。`--sgu-version` は SGU の版（`1`／`2`／`2.1`／`3`／`3.1`、既定は `3.1`。34SI22 は `3` 以上）です。
+
+表示は文字や 7 セグメントがぼけないよう、常に整数倍（1 ドット = N×N 画素）で描きます。倍率はウィンドウに収まる最大の整数で、ウィンドウを広げると上がります。`--scale N`（1〜8）で固定できます。OS の表示倍率が 125%／150% のときは 1 倍になり、画面上は小さく見えます。
+
+- **v4 のフレーム周期**: `frame_period` が 0 なら 800 sample（VSync）ごと、0 以外なら `frame_period / 1000` sample ごとに 1 フレームを進めます（端数は繰り越すので周期はずれません）。時間表示と seek もこの周期で換算します。
+- **拡張カード**: v4 のカード要件表（v3 は slot 0 の 3WS88PWN4）にある slot ごとに `--card SLOT=PACKAGE` のパッケージを読み込みます。指定がなければ既知のカード（3HS816 → `3hs816.cpt32card`、3HS88PWN4 → `3ws88pwn4.cpt32card`）を、`.sgub` と同じフォルダ、実行ファイルのフォルダ、カレントディレクトリ、それぞれの `cards/` と `examples/wasm-*/target/` から探します。読み込んだら要件表の ID を MMIO で照合し、見つからない・ID が違う・カードが fault したときは、その slot への書き込みだけを捨てて再生を続けます。
+- 左（`Tab`／タブのクリックで切り替え）:
+  - **SGU+SI22 18CH**: SGU0／SGU1 × 8ch の 16 トラックと、その下に 34SI22 の PLAY A／B（トラック 17／18）。SGU は波形種別、ノート名と鍵盤（Wavetable は FREQUENCY 1 = 1 Hz の 256 標本周期。Noise／PCM／SQV4 は FREQUENCY を Hz とみなし、PCM／SQV4 は再生上限 48000／12000 で頭打ち。FIFO DAC は表示なし）、FREQUENCY、VOLUME、PAN、変調、波形テーブル／PCM 再生位置／FIFO 残量、レベルと左右パン。34SI22 は状態、形式、標本化レート、音量、出力 L/R、START〜STOP の再生位置。
+  - **SLOTn 3HS816**: HS 16ch。Gate（キーオンで点灯）、OP1 周波数とノート名、アルゴリズム、フィードバック、パン、OP1〜8 の音量。
+  - **SLOTn 3HS88PWN4**: HS 8ch、PCM/WT 4ch（モード、フィルタ、32 点の表、PCM 範囲）とマスター（音量、コンプ、EQ）。
+  - **MIXER**（`X` でも開閉）: SGU0、SGU1、34SI22、各カード slot、MASTER（全デバイスを混ぜた後の出力）のゲインフェーダー（0〜200%、100% = 記録どおり）、MUTE ボタン、フェーダー後の L/R メーター。ドラッグ（100% 付近に吸着、Shift で吸着なし）、ホイール 5%（Shift で 1%）、右クリック／ダブルクリックで 100%、`RESET ALL 100%` で全部を戻します。ゲインはファイルを開き直しても残ります（カードは slot 番号で引き継ぎ）。SGU の MUTE はそのコアの 8 チャンネルをまとめてミュートします。
+- 右上の再生コントロール部（FRAME 表示の右、マスターメーターの上）にマスター音量（`VOL`）を常に表示します。MIXER の MASTER と同じ値で、バーのドラッグかホイールで変更、右クリックで 100%、`VOL` のクリックでマスターをミュートします。
+- 右: 再生状態、経過時間と総時間、seek バー、マスターレベル、左右のスペクトラムアナライザ、オシロスコープ、レジスタ表（SGU 表示では 16ch + 34SI22、カード表示では選択チャンネルのダンプと OP 表、カードの出力レベル）。
+- 操作: Space 再生／一時停止、S 停止、F 早送り（4 倍）、←／→ 5 秒、PageUp／PageDown 30 秒、Home 先頭、`1`〜`8`／Shift+`1`〜`8` で SGU チャンネルをミュート、`0` で全解除。SGU トラックは左クリックでミュート、右クリックでソロ。34SI22 のトラックをクリックすると 34SI22 全体をミュート。カード表示ではクリックでチャンネルを選択し、`M` でそのデバイスをミュート。
+
+カードの表示はプレイヤーが送った書き込みの写し（シャドウ）から作り、カードを読み返しません。seek は先頭から指定フレームまでレジスタ書き込みだけを適用する（カードはリセットして書き込みを再送する）ため、PCM／FIFO の再生位置は厳密には再現しません。
 
 ## ドキュメント
 

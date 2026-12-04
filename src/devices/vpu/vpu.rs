@@ -6,6 +6,8 @@ pub(crate) const VPU_MMIO_BASE: u32 = 0x80030000;
 pub(crate) const VPU_MMIO_SIZE: u32 = 0x10000;
 pub const VPU_WIDTH: usize = 320;
 pub const VPU_HEIGHT: usize = 240;
+pub const VPU_HD_WIDTH: usize = 640;
+pub const VPU_HD_HEIGHT: usize = 480;
 const FIFO_CAPACITY: usize = 4096;
 const MAX_COMMAND_WORDS: usize = 3 + 1024 * 1024 / 2;
 
@@ -56,14 +58,28 @@ pub struct Vpu {
     pub(crate) write_latch: u32,
     pub(crate) write_mask: u8,
     pub(crate) output_gp: u8,
+    hi_res: bool,
+    vram_size: u32,
+    target: Option<Target>,
+}
+
+#[derive(Clone, Copy)]
+#[allow(dead_code)] // recorded for diagnostics; the rasterizer uses the VDP plane
+struct Target {
+    color_base: u32,
+    z_base: u32,
+    width: u32,
+    height: u32,
+    color_stride: u32,
+    z_stride: u32,
 }
 
 impl Vpu {
     pub fn new() -> Self {
         Self {
-            plane: vec![0; VPU_WIDTH * VPU_HEIGHT * 4],
-            depth: vec![i32::MAX; VPU_WIDTH * VPU_HEIGHT],
-            depth_f32: vec![1.0; VPU_WIDTH * VPU_HEIGHT],
+            plane: vec![0; VPU_HD_WIDTH * VPU_HD_HEIGHT * 4],
+            depth: vec![i32::MAX; VPU_HD_WIDTH * VPU_HD_HEIGHT],
+            depth_f32: vec![1.0; VPU_HD_WIDTH * VPU_HD_HEIGHT],
             matrices: [identity_matrix(); 3],
             shading_mode: 0,
             lighting_enabled: false,
@@ -77,14 +93,59 @@ impl Vpu {
             write_latch: 0,
             write_mask: 0,
             output_gp: 7,
+            hi_res: false,
+            vram_size: 0x0040_0000,
+            target: None,
         }
     }
 
+    /// The VPU validates `SET_TARGET` against the VDP's VRAM; `with_vram_size`
+    /// keeps the two in sync.
+    pub(crate) fn set_vram_size(&mut self, vram_size: u32) {
+        self.vram_size = vram_size;
+    }
+
+    pub fn width(&self) -> usize {
+        if self.hi_res {
+            VPU_HD_WIDTH
+        } else {
+            VPU_WIDTH
+        }
+    }
+
+    pub fn height(&self) -> usize {
+        if self.hi_res {
+            VPU_HD_HEIGHT
+        } else {
+            VPU_HEIGHT
+        }
+    }
+
+    pub fn resolution(&self) -> (usize, usize) {
+        (self.width(), self.height())
+    }
+
+    pub fn high_resolution(&self) -> bool {
+        self.hi_res
+    }
+
+    /// A resolution change cannot remap the existing plane, so it clears the
+    /// color and depth targets.
+    pub(crate) fn set_high_resolution(&mut self, hi_res: bool) {
+        if self.hi_res == hi_res {
+            return;
+        }
+        self.hi_res = hi_res;
+        self.plane.fill(0);
+        self.depth.fill(i32::MAX);
+        self.depth_f32.fill(1.0);
+    }
+
     pub fn pixel(&self, x: usize, y: usize) -> (u8, u8, u8, u8) {
-        if x >= VPU_WIDTH || y >= VPU_HEIGHT {
+        if x >= self.width() || y >= self.height() {
             return (0, 0, 0, 0);
         }
-        let i = (y * VPU_WIDTH + x) * 4;
+        let i = (y * self.width() + x) * 4;
         (
             self.plane[i],
             self.plane[i + 1],
@@ -94,10 +155,10 @@ impl Vpu {
     }
 
     fn write_pixel(&mut self, x: usize, y: usize, rgba: [u8; 4]) {
-        if x >= VPU_WIDTH || y >= VPU_HEIGHT {
+        if x >= self.width() || y >= self.height() {
             return;
         }
-        let index = (y * VPU_WIDTH + x) * 4;
+        let index = (y * self.width() + x) * 4;
         let rgb555 = rgb555_dither(rgba[..3].try_into().unwrap(), x, y);
         self.plane[index..index + 3].copy_from_slice(&rgb555);
         self.plane[index + 3] = rgba[3];
@@ -153,8 +214,9 @@ impl Vpu {
                 let flags = p[0];
                 if flags & 1 != 0 {
                     let rgba = p[1].to_be_bytes();
-                    for y in 0..VPU_HEIGHT {
-                        for x in 0..VPU_WIDTH {
+                    let (width, height) = (self.width(), self.height());
+                    for y in 0..height {
+                        for x in 0..width {
                             self.write_pixel(x, y, rgba);
                         }
                     }
@@ -173,6 +235,8 @@ impl Vpu {
             0x01 if p.len() == 2 && p[0] == 1 && p[1] <= 1 => {
                 self.lighting_enabled = p[1] != 0;
             }
+            // SET_TARGET: color base, Z base, width, height, color stride, Z stride.
+            0x03 if p.len() == 6 => self.set_target(&p),
             0x02 if p.len() == 17 && p[0] <= 2 => {
                 let mut matrix = [0.0; 16];
                 for (dst, bits) in matrix.iter_mut().zip(&p[1..]) {
@@ -218,8 +282,10 @@ impl Vpu {
             0x1a if p.len() >= 2 => self.upload_model(&p),
             // DRAW_MODEL: model ID and shading mode.
             0x1b if p.len() == 2 => self.draw_model(&p),
+            // NOP: consume the payload and do nothing.
+            0x7f => {}
             // The interpreter deliberately rejects commands it cannot safely consume.
-            0x01 | 0x02 | 0x03 | 0x10 | 0x11 | 0x13 | 0x15 | 0x7f => self.status |= 1 << 3,
+            0x01 | 0x02 | 0x03 | 0x10 | 0x11 | 0x13 | 0x15 => self.status |= 1 << 3,
             _ => self.status |= 1 << 3,
         }
         self.expected = None;
@@ -245,10 +311,12 @@ impl Vpu {
         if area == 0 {
             return;
         }
+        let width = self.width();
+        let height = self.height();
         let min_x = x.iter().copied().min().unwrap().max(0) as usize;
-        let max_x = x.iter().copied().max().unwrap().min(VPU_WIDTH as i32 - 1);
+        let max_x = x.iter().copied().max().unwrap().min(width as i32 - 1);
         let min_y = y.iter().copied().min().unwrap().max(0) as usize;
-        let max_y = y.iter().copied().max().unwrap().min(VPU_HEIGHT as i32 - 1);
+        let max_y = y.iter().copied().max().unwrap().min(height as i32 - 1);
         if max_x < min_x as i32 || max_y < min_y as i32 {
             return;
         }
@@ -268,7 +336,7 @@ impl Vpu {
                     continue;
                 }
                 let d = ((w0 * z[0] as i64 + w1 * z[1] as i64 + w2 * z[2] as i64) / area) as i32;
-                let index = py * VPU_WIDTH + px;
+                let index = py * width + px;
                 if d < self.depth[index] {
                     self.depth[index] = d;
                     self.write_pixel(px, py, color);
@@ -523,6 +591,46 @@ impl Vpu {
         self.models.insert(p[0], Arc::from(p[2..].to_vec()));
     }
 
+    /// SET_TARGET only validates and records the configuration: the
+    /// emulator's rasterizer writes the RGBA plane that the VDP composites,
+    /// so it does not address VRAM directly. Pixel output still follows the
+    /// `RESOLUTION` viewport (spec_VPU §5).
+    fn set_target(&mut self, p: &[u32]) {
+        let (color_base, z_base, width, height, color_stride, z_stride) =
+            (p[0], p[1], p[2], p[3], p[4], p[5]);
+        if width == 0
+            || height == 0
+            || color_stride < 4
+            || color_stride % 4 != 0
+            || z_stride < 4
+            || z_stride % 4 != 0
+            || color_base % 4 != 0
+            || z_base % 4 != 0
+        {
+            self.status |= 1 << 4;
+            return;
+        }
+        let color_end = color_base as u64
+            + (height as u64 - 1) * color_stride as u64
+            + width as u64 * 4;
+        let z_end = z_base as u64 + (height as u64 - 1) * z_stride as u64 + width as u64 * 4;
+        if color_end > u64::from(self.vram_size)
+            || z_end > u64::from(self.vram_size)
+            || (color_base < z_end as u32 && z_base < color_end as u32)
+        {
+            self.status |= 1 << 4;
+            return;
+        }
+        self.target = Some(Target {
+            color_base,
+            z_base,
+            width,
+            height,
+            color_stride,
+            z_stride,
+        });
+    }
+
     fn draw_model(&mut self, p: &[u32]) {
         if p[1] > 2 {
             self.status |= 1 << 3;
@@ -550,6 +658,7 @@ impl Vpu {
         mode: u32,
         flat_color: [f32; 4],
     ) {
+        let (vp_width, vp_height) = (self.width(), self.height());
         let mut screen = [[0.0f32; 2]; 3];
         let mut inv_w = [0.0; 3];
         let mut depth = [0.0; 3];
@@ -560,8 +669,8 @@ impl Vpu {
             }
             inv_w[i] = 1.0 / w;
             screen[i] = [
-                (tri[i].position[0] * inv_w[i] + 1.0) * VPU_WIDTH as f32 * 0.5,
-                (1.0 - tri[i].position[1] * inv_w[i]) * VPU_HEIGHT as f32 * 0.5,
+                (tri[i].position[0] * inv_w[i] + 1.0) * vp_width as f32 * 0.5,
+                (1.0 - tri[i].position[1] * inv_w[i]) * vp_height as f32 * 0.5,
             ];
             depth[i] = tri[i].position[2] * inv_w[i];
         }
@@ -584,7 +693,7 @@ impl Vpu {
             .map(|p| p[0].ceil() as i32)
             .max()
             .unwrap()
-            .min(VPU_WIDTH as i32 - 1);
+            .min(vp_width as i32 - 1);
         let miny = screen
             .iter()
             .map(|p| p[1].floor() as i32)
@@ -596,7 +705,7 @@ impl Vpu {
             .map(|p| p[1].ceil() as i32)
             .max()
             .unwrap()
-            .min(VPU_HEIGHT as i32 - 1);
+            .min(vp_height as i32 - 1);
         if maxx < minx as i32 || maxy < miny as i32 {
             return;
         }
@@ -615,7 +724,7 @@ impl Vpu {
                 }
                 let b = weights.map(|w| w / area);
                 let z = b[0] * depth[0] + b[1] * depth[1] + b[2] * depth[2];
-                let idx = y * VPU_WIDTH + x;
+                let idx = y * vp_width + x;
                 if z < 0.0 || z > 1.0 || z >= self.depth_f32[idx] {
                     continue;
                 }
@@ -756,6 +865,7 @@ impl Vpu {
     }
 
     fn rasterize_transformed_triangle(&mut self, tri: [ClipVertex; 3], flat: Option<[f32; 4]>) {
+        let (vp_width, vp_height) = (self.width(), self.height());
         let mut screen = [[0.0f32; 2]; 3];
         let mut inv_w = [0.0f32; 3];
         let mut depth = [0.0f32; 3];
@@ -766,8 +876,8 @@ impl Vpu {
             }
             inv_w[i] = 1.0 / w;
             screen[i] = [
-                (tri[i].position[0] * inv_w[i] + 1.0) * (VPU_WIDTH as f32 * 0.5),
-                (1.0 - tri[i].position[1] * inv_w[i]) * (VPU_HEIGHT as f32 * 0.5),
+                (tri[i].position[0] * inv_w[i] + 1.0) * (vp_width as f32 * 0.5),
+                (1.0 - tri[i].position[1] * inv_w[i]) * (vp_height as f32 * 0.5),
             ];
             depth[i] = tri[i].position[2] * inv_w[i];
         }
@@ -790,7 +900,7 @@ impl Vpu {
             .map(|p| p[0].ceil() as i32)
             .max()
             .unwrap()
-            .min(VPU_WIDTH as i32 - 1);
+            .min(vp_width as i32 - 1);
         let min_y = screen
             .iter()
             .map(|p| p[1].floor() as i32)
@@ -802,7 +912,7 @@ impl Vpu {
             .map(|p| p[1].ceil() as i32)
             .max()
             .unwrap()
-            .min(VPU_HEIGHT as i32 - 1);
+            .min(vp_height as i32 - 1);
         if max_x < min_x as i32 || max_y < min_y as i32 {
             return;
         }
@@ -821,7 +931,7 @@ impl Vpu {
                 }
                 let bary = weights.map(|weight| weight / area);
                 let z = bary[0] * depth[0] + bary[1] * depth[1] + bary[2] * depth[2];
-                let index = y * VPU_WIDTH + x;
+                let index = y * vp_width + x;
                 if z < 0.0 || z > 1.0 || z >= self.depth_f32[index] {
                     continue;
                 }
@@ -1030,6 +1140,73 @@ mod texture_tests {
         for word in payload {
             vpu.push(*word);
         }
+    }
+
+    #[test]
+    fn set_target_accepts_the_cge_regions_and_rejects_overlap_or_out_of_range() {
+        let mut vpu = Vpu::new();
+        send(&mut vpu, 0x03, &[0x30_0000, 0x34_B000, 320, 240, 1280, 1280]);
+        assert_eq!(vpu.status & (1 << 4), 0);
+        let target = vpu.target.unwrap();
+        assert_eq!((target.width, target.height), (320, 240));
+
+        // The color and Z ranges overlap.
+        send(&mut vpu, 0x03, &[0x30_0000, 0x30_1000, 320, 240, 1280, 1280]);
+        assert_ne!(vpu.status & (1 << 4), 0);
+        vpu.status = 0;
+        // Z ends past a 4 MiB VRAM.
+        send(&mut vpu, 0x03, &[0x30_0000, 0x3F_0000, 320, 240, 1280, 1280]);
+        assert_ne!(vpu.status & (1 << 4), 0);
+    }
+
+    #[test]
+    fn nop_is_consumed_without_a_command_error() {
+        let mut vpu = Vpu::new();
+        send(&mut vpu, 0x7f, &[1, 2, 3]);
+        assert_eq!(vpu.status & (1 << 3), 0);
+    }
+
+    #[test]
+    fn high_resolution_clear_flat_and_transformed_triangles_use_640x480() {
+        let mut vpu = Vpu::new();
+        vpu.set_high_resolution(true);
+        assert_eq!(vpu.resolution(), (640, 480));
+        send(&mut vpu, 0x04, &[3, 0xff00_00ff, 0]);
+        assert_eq!(vpu.pixel(639, 479), (255, 0, 0, 255));
+
+        let mut vpu = Vpu::new();
+        vpu.set_high_resolution(true);
+        send(
+            &mut vpu,
+            0x12,
+            &[
+                400,
+                300,
+                100,
+                600,
+                300,
+                100,
+                400,
+                500,
+                100,
+                0x0000_ff00,
+                255,
+            ],
+        );
+        assert_eq!(vpu.pixel(450, 350), (0, 255, 0, 255));
+
+        let mut vpu = Vpu::new();
+        vpu.set_high_resolution(true);
+        let mut payload = Vec::new();
+        for [x, y] in [[-0.5f32, -0.5f32], [0.5, -0.5], [-0.5, 0.5]] {
+            payload.extend([x.to_bits(), y.to_bits(), 0.5f32.to_bits(), 0xffff_ffff]);
+        }
+        send(&mut vpu, 0x14, &payload);
+        assert_eq!(vpu.pixel(300, 300), (255, 255, 255, 255));
+
+        vpu.set_high_resolution(false);
+        assert_eq!(vpu.resolution(), (320, 240));
+        assert_eq!(vpu.pixel(300, 300), (0, 0, 0, 0));
     }
 
     #[test]

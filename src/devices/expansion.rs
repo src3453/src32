@@ -1,4 +1,6 @@
+mod network;
 mod package;
+mod ui;
 use std::cell::Cell;
 use std::io::Cursor;
 use std::path::Path;
@@ -10,6 +12,8 @@ use wasmtime::{
 };
 
 use crate::bus::Device;
+use network::{MAX_FRAME, NetPort, Segments};
+pub use ui::{ExpansionUiEvent, ExpansionUiItem, UI_MAX_ITEMS, UI_MAX_TEXT};
 
 pub const EXPANSION_SLOT_COUNT: u8 = 8;
 pub const EXPANSION_SLOT_SIZE: u32 = 0x0200_0000;
@@ -30,10 +34,12 @@ pub enum ExpansionCallKind {
     Tick,
     DebugRead,
     AudioRender,
+    NetRx,
+    Ui,
 }
 
 impl ExpansionCallKind {
-    pub const COUNT: usize = 7;
+    pub const COUNT: usize = 9;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Start,
         Self::Reset,
@@ -42,6 +48,8 @@ impl ExpansionCallKind {
         Self::Tick,
         Self::DebugRead,
         Self::AudioRender,
+        Self::NetRx,
+        Self::Ui,
     ];
 
     pub fn label(self) -> &'static str {
@@ -53,6 +61,8 @@ impl ExpansionCallKind {
             Self::Tick => "cpt32_tick",
             Self::DebugRead => "cpt32_debug_read",
             Self::AudioRender => "cpt32_audio_render",
+            Self::NetRx => "cpt32_net_rx",
+            Self::Ui => "cpt32_ui",
         }
     }
 }
@@ -96,6 +106,12 @@ pub struct ExpansionCardDebugInfo {
     pub memory_bytes: Option<usize>,
     pub memory_limit: usize,
     pub asset_count: i32,
+    /// Whether the manifest declares the `network` capability.
+    pub network_capable: bool,
+    /// CNET segment the card is attached to, if any.
+    pub network_segment: Option<String>,
+    /// Whether the manifest declares the `gui` capability (a panel exists).
+    pub gui_capable: bool,
 }
 
 impl ExpansionCardDebugInfo {
@@ -136,6 +152,12 @@ impl ExpansionCardDebugInfo {
         if self.has_debug_read {
             features.push("debug read");
         }
+        if self.network_capable {
+            features.push("network");
+        }
+        if self.gui_capable {
+            features.push("GUI panel");
+        }
         features
     }
 }
@@ -158,6 +180,7 @@ impl ExpansionRuntime {
         slot: u8,
         path: &Path,
         cycles: Rc<Cell<u64>>,
+        net: Option<NetPort>,
     ) -> Result<ExpansionCard, String> {
         let label = path.display().to_string();
         if slot >= EXPANSION_SLOT_COUNT {
@@ -168,7 +191,7 @@ impl ExpansionRuntime {
         }
         let context = |message: String| format!("slot {slot} package {label}: {message}");
         let (module_bytes, assets) = package::PackageAssets::load(path).map_err(context)?;
-        self.load_card_components(slot, &label, &module_bytes, cycles, assets)
+        self.load_card_components(slot, &label, &module_bytes, cycles, assets, net)
     }
     pub(crate) fn load_card_package_bytes(
         &self,
@@ -183,7 +206,7 @@ impl ExpansionRuntime {
         ))
             as Box<dyn package::ReadSeek>)
         .map_err(context)?;
-        self.load_card_components(slot, label, &module_bytes, cycles, assets)
+        self.load_card_components(slot, label, &module_bytes, cycles, assets, None)
     }
 
     fn load_card_components(
@@ -193,6 +216,7 @@ impl ExpansionRuntime {
         bytes: &[u8],
         cycles: Rc<Cell<u64>>,
         assets: package::PackageAssets<Box<dyn package::ReadSeek>>,
+        net: Option<NetPort>,
     ) -> Result<ExpansionCard, String> {
         if slot >= EXPANSION_SLOT_COUNT {
             return Err(format!(
@@ -203,13 +227,24 @@ impl ExpansionRuntime {
         let context = |message: String| format!("slot {slot} module {label}: {message}");
         let module =
             Module::new(&self.engine, bytes).map_err(|error| context(error.to_string()))?;
-        validate_module(&module).map_err(context)?;
+        let network_capable = assets.network_capability();
+        let gui_capable = assets.gui_capability();
+        validate_module(&module, network_capable, gui_capable).map_err(context)?;
+        if net.is_some() && !network_capable {
+            return Err(context(
+                "config attaches a network segment but the manifest does not declare \"network\""
+                    .into(),
+            ));
+        }
 
         let state = HostState {
             cycles,
+            net,
+            net_seed: rand::random(),
             deadline: None,
             irq_asserted: false,
             faulted: false,
+            ui: ui::UiHost::default(),
             assets,
             limits: StoreLimitsBuilder::new()
                 .memory_size(MEMORY_LIMIT)
@@ -289,6 +324,76 @@ impl ExpansionRuntime {
                 },
             )
             .map_err(|error| context(error.to_string()))?;
+        linker
+            .func_wrap(
+                "cpt32_host",
+                "net_info",
+                |caller: Caller<'_, HostState>, key: i32| -> wasmtime::Result<i32> {
+                    let state = caller.data();
+                    Ok(match key {
+                        0 => i32::from(state.net.is_some()),
+                        1 => state.net.as_ref().map_or(0, |net| i32::from(net.network())),
+                        2 => state
+                            .net
+                            .as_ref()
+                            .and_then(|net| net.static_node)
+                            .map_or(-1, i32::from),
+                        3 => state.net_seed as i32,
+                        _ => return Err(wasmtime::Error::msg("net_info received an unknown key")),
+                    })
+                },
+            )
+            .map_err(|error| context(error.to_string()))?;
+        linker
+            .func_wrap(
+                "cpt32_host",
+                "net_send",
+                |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> wasmtime::Result<i32> {
+                    let len = usize::try_from(len)
+                        .ok()
+                        .filter(|len| (network::FRAME_HEADER..=MAX_FRAME).contains(len))
+                        .ok_or_else(|| wasmtime::Error::msg("net_send length out of range"))?;
+                    let memory = guest_memory(&mut caller)?;
+                    let mut frame = vec![0u8; len];
+                    memory
+                        .read(&caller, ptr as u32 as usize, &mut frame)
+                        .map_err(|_| wasmtime::Error::msg("net_send pointer out of range"))?;
+                    let Some(net) = &caller.data().net else {
+                        return Ok(1);
+                    };
+                    if network::frame_shape_ok(&frame) {
+                        net.send(&frame);
+                    }
+                    Ok(0)
+                },
+            )
+            .map_err(|error| context(error.to_string()))?;
+        linker
+            .func_wrap(
+                "cpt32_host",
+                "net_recv",
+                |mut caller: Caller<'_, HostState>, ptr: i32, cap: i32| -> wasmtime::Result<i32> {
+                    if usize::try_from(cap).map_or(true, |cap| cap < MAX_FRAME) {
+                        return Err(wasmtime::Error::msg("net_recv capacity is below 1048"));
+                    }
+                    let memory = guest_memory(&mut caller)?;
+                    if (ptr as u32 as usize)
+                        .checked_add(MAX_FRAME)
+                        .is_none_or(|end| end > memory.data_size(&caller))
+                    {
+                        return Err(wasmtime::Error::msg("net_recv pointer out of range"));
+                    }
+                    let Some(frame) = caller.data().net.as_ref().and_then(NetPort::recv) else {
+                        return Ok(-1);
+                    };
+                    memory
+                        .write(&mut caller, ptr as u32 as usize, &frame)
+                        .map_err(|_| wasmtime::Error::msg("net_recv pointer out of range"))?;
+                    Ok(frame.len() as i32)
+                },
+            )
+            .map_err(|error| context(error.to_string()))?;
+        ui::add_imports(&mut linker).map_err(|error| context(error.to_string()))?;
         // Fuel is present before instantiation because a module start function is guest code.
         let instance = linker
             .instantiate(&mut store, &module)
@@ -352,6 +457,30 @@ impl ExpansionRuntime {
             None
         };
 
+        let net_rx = if module
+            .exports()
+            .any(|export| export.name() == "cpt32_net_rx")
+        {
+            Some(
+                instance
+                    .get_typed_func::<(), ()>(&mut store, "cpt32_net_rx")
+                    .map_err(|error| context(error.to_string()))?,
+            )
+        } else {
+            None
+        };
+
+        // Only `gui` cards are asked for a panel; validation ensured the export.
+        let ui = if gui_capable {
+            Some(
+                instance
+                    .get_typed_func::<(), ()>(&mut store, "cpt32_ui")
+                    .map_err(|error| context(error.to_string()))?,
+            )
+        } else {
+            None
+        };
+
         let memory = instance.get_memory(&mut store, "memory");
         let imports = module
             .imports()
@@ -375,8 +504,17 @@ impl ExpansionRuntime {
             mmio_write,
             tick,
             audio,
+            net_rx,
+            ui,
         })
     }
+}
+
+fn guest_memory(caller: &mut Caller<'_, HostState>) -> wasmtime::Result<Memory> {
+    caller
+        .get_export("memory")
+        .and_then(wasmtime::Extern::into_memory)
+        .ok_or_else(|| wasmtime::Error::msg("host imports require exported memory"))
 }
 
 #[derive(Debug)]
@@ -499,15 +637,25 @@ pub fn load_expansion_cards(config_path: &Path, bus: &mut crate::bus::Bus) -> Re
         } else {
             base.join(package_path)
         };
-        modules.push((slot, package.to_owned(), resolved));
+        let network = table
+            .get("network")
+            .map(network::parse_card_network)
+            .transpose()
+            .map_err(|error| format!("expansion_card slot {slot}, package {package}: {error}"))?;
+        modules.push((slot, package.to_owned(), resolved, network));
     }
 
+    let mut segments = Segments::parse(&root, config_path)?;
     let runtime = ExpansionRuntime::new()?;
     let cycle_clock = bus.cycle_clock();
     let mut cards = Vec::with_capacity(modules.len());
-    for (slot, label, path) in modules {
+    for (slot, label, path, network) in modules {
+        let net = network
+            .map(|(segment, node)| segments.attach(&segment, node))
+            .transpose()
+            .map_err(|error| format!("slot {slot} package {label}: {error}"))?;
         let card = runtime
-            .load_card_package(slot, &path, Rc::clone(&cycle_clock))
+            .load_card_package(slot, &path, Rc::clone(&cycle_clock), net)
             .map_err(|error| format!("slot {slot} package {label}: {error}"))?;
         cards.push((slot, card));
         tracing::info!(slot, package = %label, path = %path.display(), "Loaded expansion card");
@@ -515,11 +663,76 @@ pub fn load_expansion_cards(config_path: &Path, bus: &mut crate::bus::Bus) -> Re
     bus.install_expansion_cards(cards)
 }
 
+/// One expansion card driven directly by a host tool instead of a [`crate::bus::Bus`]
+/// (the SGUB player). It keeps its own 48 MHz cycle clock for `cpt32_tick` deadlines.
+pub struct HostedCard {
+    card: ExpansionCard,
+    cycles: Rc<Cell<u64>>,
+}
+
+impl HostedCard {
+    /// Load a `.cpt32card` / `.cpt32pkg` package for `slot` (0..7).
+    pub fn load(slot: u8, path: &Path) -> Result<Self, String> {
+        let cycles = Rc::new(Cell::new(0));
+        let card =
+            ExpansionRuntime::new()?.load_card_package(slot, path, Rc::clone(&cycles), None)?;
+        Ok(Self { card, cycles })
+    }
+
+    pub fn slot(&self) -> u8 {
+        self.card.slot()
+    }
+
+    /// Slot-relative MMIO read (may have card-defined side effects).
+    pub fn read(&mut self, offset: u32) -> u8 {
+        Device::read(&mut self.card, offset)
+    }
+
+    /// Slot-relative MMIO write.
+    pub fn write(&mut self, offset: u32, value: u8) {
+        Device::write(&mut self.card, offset, value);
+    }
+
+    pub fn reset(&mut self) {
+        self.card.reset_card();
+    }
+
+    /// Advance the card clock by `cycles` and run any `cpt32_tick` that became due.
+    pub fn advance_cycles(&mut self, cycles: u64) {
+        let now = self.cycles.get().saturating_add(cycles);
+        self.cycles.set(now);
+        // A tick may schedule the next deadline in the past; bound the catch-up.
+        for _ in 0..64 {
+            match self.card.next_event_cycle() {
+                Some(deadline) if deadline <= now => self.card.run_scheduled_event(now),
+                _ => break,
+            }
+        }
+    }
+
+    /// Add the card's output at `sample_rate` to the buffers (saturating).
+    pub fn render_audio(&mut self, sample_rate: u32, left: &mut [i16], right: &mut [i16]) {
+        Device::render_audio(&mut self.card, sample_rate, left, right);
+    }
+
+    pub fn is_faulted(&self) -> bool {
+        self.card.is_faulted()
+    }
+
+    pub fn debug_info(&self) -> ExpansionCardDebugInfo {
+        self.card.debug_info()
+    }
+}
+
 struct HostState {
     cycles: Rc<Cell<u64>>,
+    net: Option<NetPort>,
+    /// Per-load random value for node selection and probe nonces (`net_info(3)`).
+    net_seed: u32,
     deadline: Option<u64>,
     irq_asserted: bool,
     faulted: bool,
+    ui: ui::UiHost,
     assets: package::PackageAssets<Box<dyn package::ReadSeek>>,
     limits: StoreLimits,
 }
@@ -540,6 +753,8 @@ pub(crate) struct ExpansionCard {
     mmio_write: TypedFunc<(i32, i32), ()>,
     tick: TypedFunc<(), ()>,
     audio: Option<(TypedFunc<(i32, i32), i32>, Memory)>,
+    net_rx: Option<TypedFunc<(), ()>>,
+    ui: Option<TypedFunc<(), ()>>,
 }
 
 impl ExpansionCard {
@@ -568,6 +783,9 @@ impl ExpansionCard {
             memory_bytes: self.memory.map(|memory| memory.data_size(&self.store)),
             memory_limit: MEMORY_LIMIT,
             asset_count: state.assets.count(),
+            network_capable: state.assets.network_capability(),
+            network_segment: state.net.as_ref().map(|net| net.segment_name().to_owned()),
+            gui_capable: self.ui.is_some(),
         }
     }
 
@@ -581,9 +799,15 @@ impl ExpansionCard {
 
     pub fn next_event_cycle(&self) -> Option<u64> {
         if self.is_faulted() {
-            None
-        } else {
-            self.store.data().deadline
+            return None;
+        }
+        let state = self.store.data();
+        // Received frames are delivered at the next event point (now).
+        let receive = (self.net_rx.is_some() && state.net.as_ref().is_some_and(NetPort::pending))
+            .then(|| state.cycles.get());
+        match (state.deadline, receive) {
+            (Some(deadline), Some(now)) => Some(deadline.min(now)),
+            (deadline, receive) => deadline.or(receive),
         }
     }
 
@@ -592,6 +816,10 @@ impl ExpansionCard {
             let state = self.store.data_mut();
             state.deadline = None;
             state.irq_asserted = false;
+            state.ui.clear_events();
+            if let Some(net) = &state.net {
+                net.clear();
+            }
         }
         if self.is_faulted() {
             return;
@@ -604,12 +832,30 @@ impl ExpansionCard {
     }
 
     pub fn run_scheduled_event(&mut self, cycle: u64) {
-        if self.is_faulted()
-            || !self
+        if self.is_faulted() {
+            return;
+        }
+        if let Some(net_rx) = self.net_rx.clone() {
+            if self
                 .store
                 .data()
-                .deadline
-                .is_some_and(|deadline| deadline <= cycle)
+                .net
+                .as_ref()
+                .is_some_and(NetPort::take_pending)
+            {
+                if let Err(error) =
+                    self.call_guest(ExpansionCallKind::NetRx, |store| net_rx.call(store, ()))
+                {
+                    self.fault(format!("cpt32_net_rx trapped: {error}"));
+                    return;
+                }
+            }
+        }
+        if !self
+            .store
+            .data()
+            .deadline
+            .is_some_and(|deadline| deadline <= cycle)
         {
             return;
         }
@@ -617,6 +863,32 @@ impl ExpansionCard {
         let tick = self.tick.clone();
         if let Err(error) = self.call_guest(ExpansionCallKind::Tick, |store| tick.call(store, ())) {
             self.fault(format!("cpt32_tick trapped: {error}"));
+        }
+    }
+
+    /// Run `cpt32_ui` and return the panel widgets. `None` for cards without
+    /// the `gui` capability and for faulted cards (including a fault in this call).
+    pub fn run_ui(&mut self) -> Option<Vec<ExpansionUiItem>> {
+        let ui = self.ui.clone()?;
+        if self.is_faulted() {
+            return None;
+        }
+        self.store.data_mut().ui.begin();
+        let result = self.call_guest(ExpansionCallKind::Ui, |store| ui.call(store, ()));
+        let items = self.store.data_mut().ui.finish();
+        match result {
+            Ok(()) => Some(items),
+            Err(error) => {
+                self.fault(format!("cpt32_ui trapped: {error:#}"));
+                None
+            }
+        }
+    }
+
+    /// Queue user input for the widget `id`; the next [`Self::run_ui`] delivers it.
+    pub fn queue_ui_event(&mut self, id: i32, event: ExpansionUiEvent) {
+        if self.ui.is_some() && !self.is_faulted() {
+            self.store.data_mut().ui.queue(id, event);
         }
     }
 
@@ -775,6 +1047,14 @@ impl Device for ExpansionCard {
     fn reset_expansion_card_debug_stats(&mut self) {
         self.reset_debug_stats();
     }
+
+    fn expansion_card_ui(&mut self) -> Option<Vec<ExpansionUiItem>> {
+        self.run_ui()
+    }
+
+    fn expansion_card_ui_event(&mut self, id: i32, event: ExpansionUiEvent) {
+        self.queue_ui_event(id, event);
+    }
 }
 
 fn function_type_matches(
@@ -790,8 +1070,41 @@ fn function_type_matches(
     actual.matches(&expected)
 }
 
-fn validate_module(module: &Module) -> Result<(), String> {
+/// `ui_*` imports: name, i32 parameter count, i32 result count.
+const UI_IMPORTS: [(&str, usize, usize); 8] = [
+    ("ui_text", 2, 0),
+    ("ui_text_colored", 3, 0),
+    ("ui_separator", 0, 0),
+    ("ui_same_line", 0, 0),
+    ("ui_button", 3, 1),
+    ("ui_checkbox", 4, 1),
+    ("ui_input_int", 6, 1),
+    ("ui_input_text", 6, 1),
+];
+
+fn validate_module(
+    module: &Module,
+    network_capable: bool,
+    gui_capable: bool,
+) -> Result<(), String> {
     let engine = module.engine();
+    let ui_export = module.exports().find(|export| export.name() == "cpt32_ui");
+    if let Some(export) = &ui_export {
+        if !function_type_matches(engine, &export.ty(), &[], &[]) {
+            return Err("wrong type for export cpt32_ui".into());
+        }
+    }
+    if let Some(export) = module
+        .exports()
+        .find(|export| export.name() == "cpt32_net_rx")
+    {
+        if !function_type_matches(engine, &export.ty(), &[], &[]) {
+            return Err("wrong type for export cpt32_net_rx".into());
+        }
+    }
+    let exports_memory = module
+        .exports()
+        .any(|export| export.name() == "memory" && matches!(export.ty(), ExternType::Memory(_)));
     if let Some(export) = module
         .exports()
         .find(|export| export.name() == "cpt32_debug_read")
@@ -819,6 +1132,15 @@ fn validate_module(module: &Module) -> Result<(), String> {
             return Err("audio requires exported memory".into());
         }
     }
+    if gui_capable {
+        if ui_export.is_none() {
+            return Err("the \"gui\" capability requires export cpt32_ui".into());
+        }
+        if !exports_memory {
+            return Err("the \"gui\" capability requires exported memory".into());
+        }
+    }
+    let i32s = |count: usize| vec![ValType::I32; count];
     for import in module.imports() {
         if import.module() != "cpt32_host" {
             return Err(format!("unsupported import namespace {}", import.module()));
@@ -837,6 +1159,39 @@ fn validate_module(module: &Module) -> Result<(), String> {
                 &[ValType::I32, ValType::I32],
                 &[ValType::I32],
             ),
+            "net_info" | "net_send" | "net_recv" if !network_capable => {
+                return Err(format!(
+                    "import cpt32_host::{} requires the \"network\" capability in manifest.yaml",
+                    import.name()
+                ));
+            }
+            "net_info" => {
+                function_type_matches(engine, &import.ty(), &[ValType::I32], &[ValType::I32])
+            }
+            "net_send" | "net_recv" => {
+                if !exports_memory {
+                    return Err("network imports require exported memory".into());
+                }
+                function_type_matches(
+                    engine,
+                    &import.ty(),
+                    &[ValType::I32, ValType::I32],
+                    &[ValType::I32],
+                )
+            }
+            name if UI_IMPORTS.iter().any(|(n, ..)| *n == name) => {
+                if !gui_capable {
+                    return Err(format!(
+                        "import cpt32_host::{name} requires the \"gui\" capability in manifest.yaml"
+                    ));
+                }
+                let (_, params, results) = UI_IMPORTS
+                    .iter()
+                    .copied()
+                    .find(|(n, ..)| *n == name)
+                    .unwrap();
+                function_type_matches(engine, &import.ty(), &i32s(params), &i32s(results))
+            }
             name => return Err(format!("unsupported import cpt32_host::{name}")),
         };
         if !valid {

@@ -307,6 +307,7 @@ WAX v3 の WAL を必要とするプログラムでは、`fnd_proc_exec` と同�
 |---|---|---|
 | `pwd` | `pwd` | 起動ブロックの cwd（絶対パス）を表示する |
 | `ls` | `ls [-1l] [path...]` | ディレクトリの内容を表示する（§10.4）。`path` がファイルならそのファイルだけ。省略時は cwd |
+| `tree` | `tree [-d] [path...]` | ディレクトリを ASCII の枝（`\|-- `、`` `-- ``）で階層表示する。各階層は `ls` と同じ順（英字は大小を無視）。`-d` はディレクトリだけ。複数の `path` の後に `N directories, M files`（`-d` では `N directories`）を表示する。`path` がファイルならその名前だけ。省略時は cwd（`.`）。32 階層より深いディレクトリは名前だけ表示して中へは入らない。エラーは §11.1 の形式で報告し、残りの `path` は続ける |
 | `cat` | `cat path...` | ファイルの内容をそのまま STDOUT に書く。ディレクトリは `FND_E_IS_DIR` 相当のエラー |
 | `cp` | `cp [-f] src... dst` | ファイルを複製する（§10.5） |
 | `rm` | `rm path...` | ファイルを削除する。ディレクトリは削除しない。確認はしない |
@@ -315,15 +316,22 @@ WAX v3 の WAL を必要とするプログラムでは、`fnd_proc_exec` と同�
 | `rmdir` | `rmdir path...` | 空のディレクトリを削除する |
 | `hex` | `hex path` | ANSI カラー TUI の16進エディタ。80桁では16行×16バイト、40桁では16行×8バイトを表示。矢印で移動し、Hex 欄で `0–9/A–F` を入力すると上位・下位ニブルを順に上書きする。Tab で ASCII 欄へ切り替え、印字可能 ASCII を上書きできる。ASCII 欄は私用文字 U+E000–U+E0FF を使って PCG の全256字形を表示し、制御文字を `.` に置換しない。0x00 は灰色、選択バイトはシアン背景。ファイルは1–65536バイトで、保存時もサイズを変えない。操作の詳細は下記 |
 | `clear` | `clear` | 画面を消す（CONSOLE の役割を使う。STDOUT がリダイレクトされていても画面を消す）。CONSOLE がなければ `FND_E_BAD_HANDLE` |
+| `keymap` | `keymap [en_US\|ja_JP]` | 引数なしは現在のキーボードレイアウト名を1行でSTDOUTへ表示。引数ありは CONSOLE の `CON_SET_LAYOUT`（API §8.3）で切り替える（再起動で `en_US` に戻る）。未知の名前・余分な引数は usage を STDERR へ出し `FND_E_BAD_ARG`、CONSOLE がなければ `FND_E_BAD_HANDLE`。`ja_JP` では `_` が Shift+ろ になるため、`en_US` へ戻すには JIS 配列どおりに入力する |
 | `mode` | `mode [40\|80\|8x16]` | 引数なしは現在の表示を `40x30, 8x8`／`80x30, 8x8`／`80x30, 8x16` の1行でSTDOUTへ表示。引数ありはCONSOLEの役割を使い40列8×8／80列8×8／80列8×16へ切替（API §8.1.2）。切替は画面消去とカーソル・スクロール・保存位置・ANSI解析の初期化を伴う。同じモードの再指定も消去。STDOUTリダイレクト時も切り替わる。その他の引数・余分な引数はusageをSTDERRへ出し `FND_E_BAD_ARG`、CONSOLEがなければ `FND_E_BAD_HANDLE` |
+| `cnet` | `cnet [info]`、`cnet ping ADDR [count]`、`cnet send ADDR:SOCK TEXT...`、`cnet recv SOCK [count]` | CNET ネットワーク（API §9.6、libcnet を import）。引数なしはリンク状態と自アドレスを表示する。`ping` はエコー（ソケット 4）を送り、200 tick 待っても応答がなければ `no reply` として、全部の応答があれば 0、そうでなければ `FND_E_TIMEOUT`。`send` は PROTO 0x80 のテキストを動的ソケットから送り、`recv` は指定ソケットで受信し、送信元を `NET.NODE:SOCK` で付けて表示する（印字できない byte は `.`）。ADDR は `NET.NODE`（既定は 16 進、先頭に `!` を付けると 10 進。[spec_NET §2](spec_NET.md)）。ローカルネットワークのノードは短縮表記 `.NODE` または `NODE`（例: `cnet ping .20`、`cnet ping 20`、10 進なら `cnet ping !32`）でも指定でき、NET 0（自ネットワーク）として扱う。送信先のソケットはアドレスの後にコロンで続けて `NET.NODE:SOCK` と書く。SOCK は常に 10 進の `0`〜`255`（例: `cnet send 20:64 hello`、アドレスが 10 進なら `cnet send !32:64 hello`。0 は使えない）。受信の表示は `from 0001.0020:153: TEXT` のようにフル表記。`recv` の SOCK は自ノードのソケットで、`:SOCK` とも書ける。各操作の前にアドレス取得を最大 300 tick 待つ |
+| `telnet` | `telnet [-b ADDR[:SOCK]] [-t TERM] HOST [PORT]` | CNET の [TCP ブリッジ](spec_NET_bridge.md)（ホストの `tools/cnet-bridge`）経由で `telnet://HOST:PORT`（既定 23）に接続する端末（libcnet を import）。ADDR はブリッジの CNET アドレス（既定 `.FF01`）、SOCK はそのソケット（10 進、既定 `23`）、TERM は TTYPE で送る端末名（既定 `ansi`）。コンソールを RAW にし、キーを VT100 系の byte 列で送る。Ctrl+C はシェルの中断で、相手へは Ctrl+] の後に `c` で送る。Ctrl+] の後の `q` で接続を閉じる。相手が閉じたら `Connection closed by foreign host.` を出して 0、ブリッジの拒否（RESET）は理由を出して `FND_E_IO`、15 秒で接続できなければ `FND_E_TIMEOUT` |
+| `netfs` | `netfs`／`netfs exports [ADDR]`／`netfs mount ADDR EXPORT NAME [-r] [-e]`／`netfs umount NAME` | [CFP](spec_NET_FP.md) のサーバーの輸出を `/net/NAME` に mount する（spec_NET_FP §11.4、API §9.7）。引数なしで mount の一覧（名前、アドレス、輸出、up／down、`ro`）。`exports` は L3P の UREQ で輸出を問い合わせ、ADDR を省くとブロードキャストで探して約 1 秒待つ。`mount` の `-r` は読み取り専用、`-e` は暗号化（libl3p が未対応のため今は `FND_E_UNSUPPORTED`）。`umount` は開いているファイルがあれば `FND_E_BUSY`。名前と輸出名は 1〜31 文字の英小文字・数字・`_`・`-` |
+| `ssh` | `ssh [-b ADDR[:SOCK]] [-t TERM] [-p PORT] [USER@]HOST` | `telnet` と同じクライアントで `ssh://[USER@]HOST:PORT`（既定 22）をブリッジに開かせる。ブリッジが SSH クライアントになり、ホスト鍵の確認・ログイン名・パスワードを画面で尋ねる（spec_NET_bridge §5） |
 | `echo` | `echo [word...]` | 語を空白 1 つでつなぎ、改行を付けて書く。引数がなければ改行だけ |
 | `chip8` | `chip8 [-c N\|--cycles N] ROM.ch8` | オリジナル CHIP-8 を /dev/fb0 と /dev/sgu で実行。Nは60 Hz換算の1 VSyncあたりの命令数（1〜10000）、省略時700命令/秒。1234/QWER/ASDF/ZXCV、Esc で終了。[詳細](spec_Foundation_chip8.md) |
-| `sgubplay` | `sgubplay FILE` | FS2のSGUB v1/v2/v3（SGU/PCM target）を /dev/sgu へ再生。repeatフラグに従い、Esc/qで停止。拡張カードtargetは事前拒否。[詳細](spec_Foundation_sgubplay.md) |
+| `uxn` | `uxn ROM.rom [args...]` | Uxn/Varvara 仮想マシンを実行。320×240 の Screen、Console、Audio、Controller、File、Datetime、System。Esc で終了。[詳細](spec_Foundation_uxn.md) |
+| `sgubplay` | `sgubplay FILE` | FS2のSGUB v1〜v4（SGU/PCM target）を /dev/sgu へ再生。v4はフレーム周期に従う。repeatフラグに従い、Esc/qで停止。拡張カード・34SI22 targetは事前拒否。[詳細](spec_Foundation_sgubplay.md) |
 | `wavplay` | `wavplay FILE` | PCM WAV（8/16bit、mono/stereo）をSGU v2.1 FIFO DACへ再生。ステレオは2chを左右へ振り切る。Esc/qで停止。[詳細](spec_Foundation_wavplay.md) |
 | `uname` | `uname` | OS の版 `Foundation OS (kernel ABI <major>.<minor>)`（`sys_info` sel 0）を 1 行表示する |
 | `free` | `free` | Main RAM の容量と空き容量、VRAM と PCMRAM の容量を KiB で表示する（`sys_info` sel 0, 3） |
 | `ps` | `ps` | プロセス一覧を表示する（`sys_info` sel 1）。列は PID、PARENT、STATE、PRIO、MEM、NAME |
 | `top` | `top [-n count]` | 1 秒ごとの差分から user / kernel（概算）/ idle の CPU 使用率、メモリ容量、CPU 使用率順のプロセス一覧を表示する（`sys_info` sel 0, 1, 2）。引数なしでは画面を更新し、q または Ctrl+C で終了（キーは `fnd_con_pollkey` で待たずに読む）。`-n` は正の整数で、指定回数を通常出力して終了する |
+| `pika` | `pika [SCRIPT]` | PikaPython 1.14 の REPL（引数なし、`exit()` で終了）またはスクリプト実行。`/lib/pika.1.wal` を import する。詳細は [PikaPython](spec_Foundation_pikapython.md) |
 
 `hex` は CONSOLE のキー入力・画面出力を使います（STDIN/STDOUT のリダイレクト先は使いません）。表示モード・フォント・入力モードは変更しません。終了時は ANSI の色を既定値へ戻し、カーソルを表示してシェルへ戻ります。
 

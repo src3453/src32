@@ -15,6 +15,7 @@ use cpt32::cpu_privilege::{DebugTranslation, describe_cause};
 use cpt32::cpu_select::{AnyCpu, CpuKind, resolve_cpu_kind, split_cpu_arg};
 use cpt32::devices::expansion::{
     EXPANSION_SLOT_COUNT, ExpansionCallKind, ExpansionCallStats, ExpansionCardDebugInfo,
+    ExpansionUiEvent, ExpansionUiItem,
 };
 use cpt32::devices::pec::idc::idc::connect_idc_from_config;
 use cpt32::devices::pec::pec::{HostInputEvent, connect_pec_input, pec_trace_enabled};
@@ -79,8 +80,8 @@ const BUILD_TITLE: &str = concat!(
     ")"
 );
 
-const WIDTH: u32 = render::PRESENT_WIDTH;
-const HEIGHT: u32 = render::PRESENT_HEIGHT;
+const WIDTH: u32 = render::DISPLAY_WIDTH;
+const HEIGHT: u32 = render::DISPLAY_HEIGHT;
 const FRAME_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 const CPU_RUN_BATCH_CYCLES: usize = 256;
 const DEFAULT_CPU_TIME_SLICE_MS: i32 = 8;
@@ -268,10 +269,8 @@ fn build_guest_machine(
     } else {
         connect_idc_from_config(&mut bus)?
     };
-    let sound = connect_sound_with_version(
-        &mut bus,
-        sgu_version_from_config(Path::new("config.yaml"))?,
-    );
+    let sound =
+        connect_sound_with_version(&mut bus, sgu_version_from_config(Path::new("config.yaml"))?);
     let (sgu, si22) = (sound.sgus, sound.si22);
     let program = match cartridge.as_ref() {
         Some(cartridge) => cartridge.program.as_slice(),
@@ -571,6 +570,51 @@ fn guest_key_input(
     keyboard_hid_usage(*code).map(|usage| (usage, state == ElementState::Pressed))
 }
 
+/// "Display" menu of the debug GUI: live CRT filter controls.
+fn draw_crt_menu(ui: &Ui, crt: &mut render::CrtSettings) {
+    ui.menu_item_config("CRT filter")
+        .build_with_ref(&mut crt.enabled);
+    ui.separator();
+    let _disabled = ui.begin_disabled(!crt.enabled);
+    ui.menu("Phosphor mask", || {
+        for mask in render::CrtMask::ALL {
+            if ui
+                .menu_item_config(mask.label())
+                .selected(crt.mask == mask)
+                .build()
+            {
+                crt.mask = mask;
+            }
+        }
+    });
+    ui.set_next_item_width(160.0);
+    ui.slider("Scanlines", 0.0, 1.0, &mut crt.scanline_strength);
+    ui.set_next_item_width(160.0);
+    if ui.slider("Beam min", 0.05, 1.0, &mut crt.beam_min) {
+        crt.beam_max = crt.beam_max.max(crt.beam_min);
+    }
+    ui.set_next_item_width(160.0);
+    if ui.slider("Beam max", 0.05, 1.0, &mut crt.beam_max) {
+        crt.beam_min = crt.beam_min.min(crt.beam_max);
+    }
+    ui.set_next_item_width(160.0);
+    ui.slider("Mask strength", 0.0, 1.0, &mut crt.mask_strength);
+    ui.set_next_item_width(160.0);
+    ui.slider("Curvature", 0.0, 0.2, &mut crt.curvature);
+    ui.set_next_item_width(160.0);
+    ui.slider("Bloom", 0.0, 2.0, &mut crt.bloom);
+    ui.set_next_item_width(160.0);
+    ui.slider("Brightness", 0.25, 4.0, &mut crt.brightness);
+    ui.set_next_item_width(160.0);
+    ui.slider("Vignette", 0.0, 1.0, &mut crt.vignette);
+    if ui.menu_item("Reset to defaults") {
+        *crt = render::CrtSettings {
+            enabled: crt.enabled,
+            ..render::CrtSettings::default()
+        };
+    }
+}
+
 fn debug_menu_reserve_px(gui: Option<&DebugGui>) -> f64 {
     gui.map(|gui| {
         let scale = f64::from(gui.imgui.io().display_framebuffer_scale[1]);
@@ -579,19 +623,32 @@ fn debug_menu_reserve_px(gui: Option<&DebugGui>) -> f64 {
     .unwrap_or(0.0)
 }
 
+/// Maps a window position to guest 640×480 coordinates. The viewport shows
+/// the active video plus the overscan margin; `crt_curvature` applies the
+/// same barrel warp as the CRT filter (0 when it is off).
 fn mouse_position_to_guest(
     position: PhysicalPosition<f64>,
     size: PhysicalSize<u32>,
     top_reserve_px: f64,
+    crt_curvature: f64,
 ) -> (u16, u16) {
     let (scale, viewport_x, viewport_y) = render::game_viewport(size, top_reserve_px);
     if scale == 0.0 {
         return (0, 0);
     }
-    let x = ((position.x - viewport_x) / scale - f64::from(render::BORDER_SIZE))
+    let mut raster_x = (position.x - viewport_x) / scale;
+    let mut raster_y = (position.y - viewport_y) / scale;
+    if crt_curvature != 0.0 {
+        let width = f64::from(render::DISPLAY_WIDTH);
+        let height = f64::from(render::DISPLAY_HEIGHT);
+        let (u, v) = render::crt_warp(raster_x / width, raster_y / height, crt_curvature);
+        raster_x = u * width;
+        raster_y = v * height;
+    }
+    let x = (raster_x - f64::from(render::OVERSCAN))
         .floor()
         .clamp(0.0, f64::from(render::FRAME_WIDTH - 1)) as u16;
-    let y = ((position.y - viewport_y) / scale - f64::from(render::BORDER_SIZE))
+    let y = (raster_y - f64::from(render::OVERSCAN))
         .floor()
         .clamp(0.0, f64::from(render::FRAME_HEIGHT - 1)) as u16;
     (x, y)
@@ -767,6 +824,7 @@ struct GuiApp {
     audio_host: Option<audio::AudioHost>,
     /// The host recording device was tried for the current 34SI22 (opened on first use).
     audio_input_tried: bool,
+    audio_input_device: Option<String>,
     audio_left: Vec<i16>,
     audio_right: Vec<i16>,
     input_sender: tokio::sync::mpsc::UnboundedSender<HostInputEvent>,
@@ -788,6 +846,7 @@ struct GuiApp {
     music_stream: Option<PathBuf>,
     title: String,
     next_frame_deadline: Instant,
+    crt_settings: render::CrtSettings,
 }
 
 impl GuiApp {
@@ -822,6 +881,7 @@ impl GuiApp {
                 (None, [None; 4])
             }
         };
+        let audio_input_device = audio::input_device_from_config(Path::new("config.yaml"))?;
         let audio_host = match audio::AudioHost::new() {
             Ok(host) => Some(host),
             Err(error) => {
@@ -838,6 +898,7 @@ impl GuiApp {
             idc: machine.idc,
             audio_host,
             audio_input_tried: false,
+            audio_input_device,
             audio_left: Vec::new(),
             audio_right: Vec::new(),
             input_sender: machine.input_sender,
@@ -859,6 +920,7 @@ impl GuiApp {
             music_stream: music_stream.map(Path::to_path_buf),
             title: machine.title.unwrap_or_else(|| BUILD_TITLE.to_owned()),
             next_frame_deadline: Instant::now(),
+            crt_settings: render::CrtSettings::default(),
         })
     }
     fn release_mouse_buttons(&mut self) {
@@ -1232,6 +1294,8 @@ struct ExpansionDebugState {
     /// (calls, fuel) per entry point since the previous GUI frame.
     frame: [[(u64, u64); ExpansionCallKind::COUNT]; EXPANSION_SLOT_COUNT as usize],
     detail_open: [bool; EXPANSION_SLOT_COUNT as usize],
+    /// Card panels (`gui` capability, `doc/spec_WASM_expansion_card.md` §3.4).
+    panel_open: [bool; EXPANSION_SLOT_COUNT as usize],
 }
 
 impl ExpansionDebugState {
@@ -1257,6 +1321,77 @@ impl ExpansionDebugState {
         self.frame[usize::from(slot)]
             .iter()
             .fold((0, 0), |(calls, fuel), &(c, f)| (calls + c, fuel + f))
+    }
+}
+
+/// Draw widgets described by a card's `cpt32_ui` and collect user input.
+fn draw_expansion_ui_items(
+    ui: &Ui,
+    items: &[ExpansionUiItem],
+    events: &mut Vec<(i32, ExpansionUiEvent)>,
+) {
+    for item in items {
+        match item {
+            ExpansionUiItem::Text { text, color: None } => ui.text(text),
+            ExpansionUiItem::Text {
+                text,
+                color: Some(color),
+            } => ui.text_colored(*color, text),
+            ExpansionUiItem::Separator => ui.separator(),
+            ExpansionUiItem::SameLine => ui.same_line(),
+            ExpansionUiItem::Button { id, label } => {
+                let _id = ui.push_id_int(*id);
+                if ui.button(label) {
+                    events.push((*id, ExpansionUiEvent::Clicked));
+                }
+            }
+            ExpansionUiItem::Checkbox { id, label, value } => {
+                let _id = ui.push_id_int(*id);
+                let mut value = *value;
+                if ui.checkbox(label, &mut value) {
+                    events.push((*id, ExpansionUiEvent::Checkbox(value)));
+                }
+            }
+            ExpansionUiItem::InputInt {
+                id,
+                label,
+                value,
+                min,
+                max,
+            } => {
+                let _id = ui.push_id_int(*id);
+                let mut edited = *value;
+                if ui.input_int(label, &mut edited).build() {
+                    let edited = edited.clamp(*min, *max);
+                    if edited != *value {
+                        events.push((*id, ExpansionUiEvent::Int(edited)));
+                    }
+                }
+            }
+            ExpansionUiItem::InputText {
+                id,
+                label,
+                value,
+                capacity,
+            } => {
+                let _id = ui.push_id_int(*id);
+                // While the field is active ImGui edits its own copy; the
+                // card's value is shown again after Enter or focus loss.
+                let mut text = value.clone();
+                if ui
+                    .input_text(label, &mut text)
+                    .enter_returns_true(true)
+                    .build()
+                {
+                    let mut end = text.len().min(*capacity);
+                    while !text.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    text.truncate(end);
+                    events.push((*id, ExpansionUiEvent::Text(text)));
+                }
+            }
+        }
     }
 }
 
@@ -1422,9 +1557,11 @@ impl DebugUiState {
         cpu: &mut AnyCpu,
         vdp: &Rc<RefCell<Vdp>>,
         cpu_execution: &mut CpuExecutionSettings,
+        crt: &mut render::CrtSettings,
     ) {
         self.expansion.update(cpu.expansion_card_debug_info());
         ui.main_menu_bar(|| {
+            ui.menu("Display", || draw_crt_menu(ui, crt));
             ui.menu("Windows", || {
                 for window in DebugWindow::ALL {
                     let index = window as usize;
@@ -1459,6 +1596,13 @@ impl DebugUiState {
                     }
                     if ui.menu_item_config(label).selected(*open).build() {
                         *open = !*open;
+                    }
+                    if card.gui_capable {
+                        let open = &mut self.expansion.panel_open[usize::from(card.slot)];
+                        let label = format!("Slot {} panel", card.slot);
+                        if ui.menu_item_config(label).selected(*open).build() {
+                            *open = !*open;
+                        }
                     }
                 }
             });
@@ -1531,6 +1675,42 @@ impl DebugUiState {
             self.draw_mmu(ui, cpu);
         }
         self.draw_expansion_details(ui, cpu);
+        self.draw_expansion_panels(ui, cpu);
+    }
+
+    /// Draw the panel of each open `gui` card. The card describes its widgets
+    /// in `cpt32_ui`; input is queued and returned to it on the next frame.
+    fn draw_expansion_panels(&mut self, ui: &Ui, cpu: &mut AnyCpu) {
+        for card in &self.expansion.cards {
+            let slot = usize::from(card.slot);
+            if !card.gui_capable || !self.expansion.panel_open[slot] {
+                continue;
+            }
+            // Faulted cards are not called; the panel shows the reason instead.
+            let items = cpu.expansion_card_ui(card.slot);
+            let fault = card.fault_reason.clone().or_else(|| {
+                items
+                    .is_none()
+                    .then(|| "the card faulted while drawing its panel".to_string())
+            });
+            let mut events = Vec::new();
+            ui.window(format!(
+                "Panel slot {}: {}###wasm_panel_{slot}",
+                card.slot, card.label
+            ))
+            .opened(&mut self.expansion.panel_open[slot])
+            .size([520.0, 420.0], Condition::FirstUseEver)
+            .build(|| match &items {
+                Some(items) => draw_expansion_ui_items(ui, items, &mut events),
+                None => ui.text_colored(
+                    [1.0, 0.4, 0.4, 1.0],
+                    format!("Fault: {}", fault.as_deref().unwrap_or("unknown")),
+                ),
+            });
+            for (id, event) in events {
+                cpu.expansion_card_ui_event(card.slot, id, event);
+            }
+        }
     }
 
     fn draw_expansion_overview(&mut self, ui: &Ui, cpu: &mut AnyCpu) {
@@ -1584,6 +1764,13 @@ impl DebugUiState {
                         let open = &mut self.expansion.detail_open[usize::from(card.slot)];
                         if ui.small_button(format!("Details##card{}", card.slot)) {
                             *open = true;
+                        }
+                        if card.gui_capable {
+                            ui.same_line();
+                            let open = &mut self.expansion.panel_open[usize::from(card.slot)];
+                            if ui.small_button(format!("Panel##card{}", card.slot)) {
+                                *open = true;
+                            }
                         }
                     }
                 }
@@ -1646,6 +1833,12 @@ impl DebugUiState {
                     }
                 ));
                 ui.text(format!("Package assets: {}", card.asset_count));
+                if card.network_capable {
+                    ui.text(format!(
+                        "Network segment: {}",
+                        card.network_segment.as_deref().unwrap_or("(not attached)")
+                    ));
+                }
                 match card.memory_bytes {
                     Some(bytes) => {
                         ui.text(format!(
@@ -1713,7 +1906,13 @@ impl DebugUiState {
     }
 
     fn draw_audio_mixer(&mut self, ui: &Ui) {
-        const SOURCES: [&str; 5] = ["SGU 1", "SGU 2", "IDC disk audio", "Expansion card", "34SI22"];
+        const SOURCES: [&str; 5] = [
+            "SGU 1",
+            "SGU 2",
+            "IDC disk audio",
+            "Expansion card",
+            "34SI22",
+        ];
         ui.window(DebugWindow::AudioMixer.label())
             .size([480.0, 240.0], Condition::FirstUseEver)
             .build(|| {
@@ -2506,7 +2705,10 @@ impl DebugGui {
 
             let ui = self.imgui.frame();
             self.menu_bar_height = ui.frame_height();
-            self.state.draw_windows(ui, cpu, vdp, cpu_execution);
+            let mut crt = presenter.crt_settings();
+            self.state
+                .draw_windows(ui, cpu, vdp, cpu_execution, &mut crt);
+            presenter.set_crt_settings(crt);
             self.platform.prepare_render(ui, window);
             let framebuffer_scale = f64::from(self.imgui.io().display_framebuffer_scale[1]);
             let top_reserve_px = (f64::from(self.menu_bar_height) * framebuffer_scale).max(0.0);
@@ -2574,15 +2776,18 @@ impl ApplicationHandler for GuiApp {
             .display_handle
             .take()
             .expect("Missing display handle for rendering");
-        let presenter = render::WgpuPresenter::new(&window, Box::new(display_handle));
+        let mut presenter = render::WgpuPresenter::new(&window, Box::new(display_handle));
+        presenter.set_crt_settings(self.crt_settings);
         let debug_gui = if self.enable_debug_gui {
-            Some(DebugGui::new(
+            let mut gui = DebugGui::new(
                 &window,
                 &presenter,
                 self.start_paused,
                 self.frame_profiler.is_some(),
                 self.boot_pc,
-            ))
+            );
+            gui.state.cycles_per_frame_input = self.cpu.cycles_per_frame().to_string();
+            Some(gui)
         } else {
             None
         };
@@ -2730,8 +2935,15 @@ impl ApplicationHandler for GuiApp {
                 if self.focused && !self.mouse_captured && !imgui_captures {
                     if let Some(window) = self.window.as_ref() {
                         let top_reserve_px = debug_menu_reserve_px(self.debug_gui.as_ref());
-                        let (x, y) =
-                            mouse_position_to_guest(position, window.inner_size(), top_reserve_px);
+                        let curvature = self.presenter.as_ref().map_or(0.0, |presenter| {
+                            presenter.crt_settings().effective_curvature()
+                        });
+                        let (x, y) = mouse_position_to_guest(
+                            position,
+                            window.inner_size(),
+                            top_reserve_px,
+                            curvature,
+                        );
                         let _ = self
                             .input_sender
                             .send(HostInputEvent::MousePosition { x, y });
@@ -2776,6 +2988,7 @@ impl ApplicationHandler for GuiApp {
                     .as_ref()
                     .map(|_| FrameProfile::default());
                 let device_start = profile.as_ref().map(|_| Instant::now());
+                let cycles_per_frame = self.cpu.cycles_per_frame();
                 self.vdp.borrow_mut().tick();
                 self.cpu.set_irq_source(0, true);
                 self.cpu.set_irq_source(0, false);
@@ -2800,8 +3013,7 @@ impl ApplicationHandler for GuiApp {
                         result
                     } else {
                         let cpu_start = profile.as_ref().map(|_| Instant::now());
-                        self.cpu_execution
-                            .run(&mut self.cpu, cpt32::cpu::CYCLES_PER_FRAME as usize);
+                        self.cpu_execution.run(&mut self.cpu, cycles_per_frame);
                         if let (Some(profile), Some(start)) = (profile.as_mut(), cpu_start) {
                             profile.stages[1] = start.elapsed();
                         }
@@ -2857,7 +3069,7 @@ impl ApplicationHandler for GuiApp {
                             // recording or reads REC_x_ADC.
                             if !self.audio_input_tried && si22.borrow().wants_adc() {
                                 self.audio_input_tried = true;
-                                match audio::AudioInput::new() {
+                                match audio::AudioInput::new(self.audio_input_device.as_deref()) {
                                     Ok(input) => si22.borrow_mut().set_adc(Box::new(input)),
                                     Err(error) => {
                                         tracing::warn!(%error, "34SI22: no host audio input, recording silence")
@@ -2963,6 +3175,20 @@ struct GuiLaunchOptions {
     music_stream: Option<PathBuf>,
     cpu: Option<CpuKind>,
     cpu_execution: CpuExecutionSettings,
+    crt: Option<bool>,
+}
+
+fn crt_settings_from_config(path: &Path) -> Result<render::CrtSettings, String> {
+    let contents = match std::fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(render::CrtSettings::default());
+        }
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+    };
+    let root: yaml_serde::Value = yaml_serde::from_str(&contents)
+        .map_err(|error| format!("invalid YAML in {}: {error}", path.display()))?;
+    render::crt_settings_from_yaml(&root)
 }
 
 fn pcg_font_path_from_config(key: &str) -> Result<Option<PathBuf>, String> {
@@ -3019,6 +3245,7 @@ fn parse_gui_args(args: &[String]) -> Result<GuiLaunchOptions, String> {
     let mut enable_debug_gui = false;
     let mut profile_cpu = false;
     let mut start_paused = false;
+    let mut crt = None;
 
     let mut music_stream = None;
     let mut cpu: Option<CpuKind> = None;
@@ -3034,6 +3261,12 @@ fn parse_gui_args(args: &[String]) -> Result<GuiLaunchOptions, String> {
                 enable_debug_gui = true;
             }
             "--start-paused" | "--pause-on-start" => start_paused = true,
+            "--crt" | "--no-crt" => {
+                if crt.is_some() {
+                    return Err("Duplicate --crt/--no-crt".into());
+                }
+                crt = Some(arg == "--crt");
+            }
             "--music-stream" => {
                 if music_stream.is_some() {
                     return Err("Duplicate --music-stream".into());
@@ -3110,6 +3343,7 @@ fn parse_gui_args(args: &[String]) -> Result<GuiLaunchOptions, String> {
         music_stream,
         cpu,
         cpu_execution,
+        crt,
     })
 }
 
@@ -3142,13 +3376,13 @@ fn main() {
             Err(message) => {
                 tracing::error!(%message, "Invalid command line");
                 eprintln!(
-                    "Usage: cargo run -- <program.bin> [--debug-gui] [--profile-cpu] [--start-paused] [--cpu-execution strict|best-effort|cycle-independent] [--cpu-time-slice-ms 1..16] [--music-stream song.sgub] [--cpu scalar|cached|cached-relaxed|jit|pipeline] | cargo run -- [-m|--monitor] [program.bin] [--cpu scalar|cached|cached-relaxed|jit|pipeline]; editor: cargo run --bin music_editor -- [project.yaml]"
+                    "Usage: cargo run -- <program.bin> [--debug-gui] [--profile-cpu] [--start-paused] [--crt|--no-crt] [--cpu-execution strict|best-effort|cycle-independent] [--cpu-time-slice-ms 1..16] [--music-stream song.sgub] [--cpu scalar|cached|cached-relaxed|jit|pipeline] | cargo run -- [-m|--monitor] [program.bin] [--cpu scalar|cached|cached-relaxed|jit|pipeline]; editor: cargo run --bin music_editor -- [project.yaml]"
                 );
             }
         },
         None => {
             eprintln!(
-                "Usage: cargo run -- <program.bin> [--debug-gui] [--profile-cpu] [--start-paused] [--cpu-execution strict|best-effort|cycle-independent] [--cpu-time-slice-ms 1..16] [--music-stream song.sgub] [--cpu scalar|cached|cached-relaxed|jit|pipeline] | cargo run -- [-m|--monitor] [program.bin] [--cpu scalar|cached|cached-relaxed|jit|pipeline]; editor: cargo run --bin music_editor -- [project.yaml]"
+                "Usage: cargo run -- <program.bin> [--debug-gui] [--profile-cpu] [--start-paused] [--crt|--no-crt] [--cpu-execution strict|best-effort|cycle-independent] [--cpu-time-slice-ms 1..16] [--music-stream song.sgub] [--cpu scalar|cached|cached-relaxed|jit|pipeline] | cargo run -- [-m|--monitor] [program.bin] [--cpu scalar|cached|cached-relaxed|jit|pipeline]; editor: cargo run --bin music_editor -- [project.yaml]"
             );
         }
     }
@@ -3170,6 +3404,11 @@ fn run_gui_with_options(options: &GuiLaunchOptions) -> Result<(), String> {
         cpu_kind,
         options.cpu_execution,
     )?;
+    let mut crt = crt_settings_from_config(Path::new("config.yaml"))?;
+    if let Some(enabled) = options.crt {
+        crt.enabled = enabled;
+    }
+    app.crt_settings = crt;
     event_loop
         .run_app(&mut app)
         .map_err(|error| format!("Failed to run application: {error}"))
@@ -3297,27 +3536,45 @@ mod input_tests {
 
     #[test]
     fn maps_mouse_coordinates_through_centered_viewport_and_clamps() {
-        let size = PhysicalSize::new(render::PRESENT_WIDTH * 2, render::PRESENT_HEIGHT * 2);
+        let size = PhysicalSize::new(render::DISPLAY_WIDTH * 2, render::DISPLAY_HEIGHT * 2);
         assert_eq!(
-            mouse_position_to_guest(PhysicalPosition::new(16.0, 16.0), size, 0.0),
+            mouse_position_to_guest(PhysicalPosition::new(16.0, 16.0), size, 0.0, 0.0),
             (0, 0)
         );
         assert_eq!(
-            mouse_position_to_guest(PhysicalPosition::new(1294.0, 974.0), size, 0.0),
+            mouse_position_to_guest(PhysicalPosition::new(1294.0, 974.0), size, 0.0, 0.0),
             (639, 479)
         );
         assert_eq!(
-            mouse_position_to_guest(PhysicalPosition::new(-100.0, 4000.0), size, 0.0),
+            mouse_position_to_guest(PhysicalPosition::new(-100.0, 4000.0), size, 0.0, 0.0),
             (0, 479)
         );
 
         let wide = PhysicalSize::new(2000, 600);
         let (scale, _, viewport_y) = render::game_viewport(wide, 0.0);
-        let content_top = viewport_y + f64::from(render::BORDER_SIZE) * scale;
+        let content_top = viewport_y + f64::from(render::OVERSCAN) * scale;
         assert_eq!(
-            mouse_position_to_guest(PhysicalPosition::new(1000.0, content_top), wide, 0.0).1,
+            mouse_position_to_guest(PhysicalPosition::new(1000.0, content_top), wide, 0.0, 0.0).1,
             0
         );
+    }
+
+    #[test]
+    fn crt_curvature_keeps_mouse_on_the_warped_picture() {
+        let size = PhysicalSize::new(render::DISPLAY_WIDTH * 2, render::DISPLAY_HEIGHT * 2);
+        let centre = PhysicalPosition::new(
+            f64::from(render::DISPLAY_WIDTH),
+            f64::from(render::DISPLAY_HEIGHT),
+        );
+        assert_eq!(
+            mouse_position_to_guest(centre, size, 0.0, 0.05),
+            mouse_position_to_guest(centre, size, 0.0, 0.0)
+        );
+        // Near a corner the warp pushes the sampled point outwards.
+        let near_corner = PhysicalPosition::new(200.0, 160.0);
+        let flat = mouse_position_to_guest(near_corner, size, 0.0, 0.0);
+        let curved = mouse_position_to_guest(near_corner, size, 0.0, 0.05);
+        assert!(curved.0 < flat.0 && curved.1 < flat.1);
     }
 
     #[test]
@@ -3327,18 +3584,19 @@ mod input_tests {
         let (scale, viewport_x, viewport_y) = render::game_viewport(size, reserve);
         assert!(scale > 0.0);
         assert!(viewport_y >= reserve);
-        let content_top = viewport_y + f64::from(render::BORDER_SIZE) * scale;
+        let content_top = viewport_y + f64::from(render::OVERSCAN) * scale;
         assert_eq!(
             mouse_position_to_guest(
                 PhysicalPosition::new(viewport_x, content_top),
                 size,
-                reserve
+                reserve,
+                0.0
             )
             .1,
             0
         );
         assert_eq!(
-            mouse_position_to_guest(PhysicalPosition::new(viewport_x, 0.0), size, reserve).1,
+            mouse_position_to_guest(PhysicalPosition::new(viewport_x, 0.0), size, reserve, 0.0).1,
             0
         );
     }
@@ -3741,6 +3999,7 @@ mod input_tests {
             idc: None,
             audio_host: None,
             audio_input_tried: false,
+            audio_input_device: None,
             audio_left: Vec::new(),
             audio_right: Vec::new(),
             input_sender: old_sender,
@@ -3762,6 +4021,7 @@ mod input_tests {
             music_stream: None,
             title: BUILD_TITLE.to_owned(),
             next_frame_deadline: Instant::now(),
+            crt_settings: render::CrtSettings::default(),
         };
 
         app.handle_dropped_file(&package_path);

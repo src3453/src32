@@ -326,6 +326,12 @@ class DataImage:
             raise CompileError("writable data overlaps the read-only image")
         return self.symbols
 
+    def zero_data_last(self):
+        """Move zero-initialized writable globals behind everything else, so
+        a loadable image can end before them (WAX v3 memory_size). Call before
+        `assign`."""
+        self.globals.sort(key=lambda item: not item.constant and item.initializer.strip() in _ZERO_INITIALIZERS)
+
     def read_only_globals(self):
         return [item for item in self.globals if self.writable_base is None or item.constant]
 
@@ -450,7 +456,9 @@ class DataImage:
         """Serialize an untyped initializer, including ABI padding, exactly once."""
         size = self.layout.size(typ)
         text = text.strip()
-        if text == "zeroinitializer":
+        if text == "zeroinitializer" or (text in ("undef", "poison") and (typ.is_array or typ.is_struct)):
+            # rustc writes padding and uninitialized parts of constants as undef aggregates;
+            # zero is a valid concrete value for them.
             return bytes(size)
         if str(typ) in ("float", "double"):
             from fp import literal_bits

@@ -7,6 +7,10 @@
 #define FND_SGC_SET_OUTPUT 0x1201u
 #define FND_SGC_RESET 0x1202u
 #define FND_SGC_FIFO_CLEAR 0x1203u
+#define FND_SGC_SPRITE_INIT 0x1204u
+#define FND_SGC_SAT_WRITE 0x1205u
+#define FND_SGC_PATTERN_WRITE 0x1206u
+#define FND_SGC_SET_RESOLUTION 0x1207u
 
 #define FND_SGC_STATUS_BUSY 0x01u
 #define FND_SGC_STATUS_INVALID_CONFIG 0x02u
@@ -70,5 +74,29 @@ static inline fnd_status fnd_sgc_submit(fnd_handle h, const uint32_t *words, uin
     }
     *done = total;
     return st == FND_E_WOULD_BLOCK && total ? FND_OK : st;
+}
+
+/* Sprites (spec_CGE.md 12.3). The pool is a 256-entry SAT followed by the pattern area;
+ * SAT pattern offsets and SGC_PATTERN_WRITE offsets are relative to the pattern area. */
+#define FND_SGC_SAT_ENTRY 16u
+static inline fnd_status fnd_sgc_sprite_init(fnd_handle h, uint32_t count, uint32_t *pattern_bytes) {
+    uint32_t args[4] = {count, 0, 0, 0};
+    fnd_msg rep;
+    fnd_status st = fnd_call(h, FND_SGC_SPRITE_INIT, args, 0, 0, 0, 0, &rep);
+    if (st == FND_OK && pattern_bytes) *pattern_bytes = rep.a0;
+    return st;
+}
+/* entries: 16 bytes each. At most FND_IPC_MAX_DATA / 16 entries per call. */
+static inline fnd_status fnd_sgc_sat_write(fnd_handle h, uint32_t first, const void *entries, uint32_t count) {
+    uint32_t args[4] = {first, count, 0, 0};
+    return fnd_call(h, FND_SGC_SAT_WRITE, args, entries, count * FND_SGC_SAT_ENTRY, 0, 0, 0);
+}
+static inline fnd_status fnd_sgc_pattern_write(fnd_handle h, uint32_t offset, const void *data, uint32_t bytes) {
+    uint32_t args[4] = {offset, 0, 0, 0};
+    return fnd_call(h, FND_SGC_PATTERN_WRITE, args, data, bytes, 0, 0, 0);
+}
+static inline fnd_status fnd_sgc_set_resolution(fnd_handle h, uint32_t high) {
+    uint32_t args[4] = {high, 0, 0, 0};
+    return fnd_call(h, FND_SGC_SET_RESOLUTION, args, 0, 0, 0, 0, 0);
 }
 #endif

@@ -76,7 +76,23 @@ int32_t sys_irq_ack(struct fnd_proc *proc, uint32_t irq);
 int ipc_irq_notify(uint32_t irq); /* masks bound IRQ, leaves PENDING latched */
 void ipc_irq_proc_exited(struct fnd_proc *proc);
 /* Kernel channel kinds for PeC streams; the factory kind is stream - 1. */
-enum { KDEV_TRNG = 8u, KDEV_PRNG = 10u, KDEV_UART0 = 12u };
+enum { KDEV_TRNG = 8u, KDEV_PRNG = 10u, KDEV_UART0 = 12u, KDEV_CNET = 14u, KDEV_INPUT = 16u, KDEV_CONINPUT = 18u, KDEV_VPU = 20u };
+/* /dev/input (input.c) and the console's raw event feed dev.coninput: the kernel is the only reader of the PeC event FIFO. */
+int32_t input_open(uint32_t kind, struct fnd_proc *proc, uint32_t flags);
+void input_close(uint32_t kind);
+int32_t input_call(struct fnd_proc *proc, uint32_t kind, const fnd_msg *req, fnd_msg *rep, uint32_t cap);
+void input_poll(void);
+uint32_t fb_vsync_count(void);
+void fb_vram_write(uint32_t address, const uint8_t *data, uint32_t n); /* absolute address; word accesses when aligned */
+void fb_vsync_acquire(void), fb_vsync_release(void), fb_vsync_refresh(void);
+int ipc_irq_owned(uint32_t irq);
+void fb_vsync_irq(void);
+/* /dev/cnet (cnet.c). CNET_PARK: an empty blocking receive, retried each tick. */
+#define CNET_PARK 1
+int32_t cnet_open(uint32_t flags);
+void cnet_close(uint32_t badge);
+int32_t cnet_call(struct fnd_proc *proc, uint32_t *badge, const fnd_msg *req, fnd_msg *rep,
+                  uint32_t cap);
 void ipc_pec_poll(void);
 int32_t pec_open(uint32_t kind, uint32_t flags);
 int32_t pec_call(struct fnd_proc *proc, uint32_t kind, uint32_t rights,
@@ -100,6 +116,9 @@ void sgu_close(void);
 int32_t sgc_open(uint32_t flags);
 void sgc_close(void);
 int32_t sgc_call(struct fnd_proc *proc, const fnd_msg *req, fnd_msg *rep, uint32_t cap);
+int32_t vpu_open(uint32_t flags);
+void vpu_close(void);
+int32_t vpu_call(struct fnd_proc *proc, const fnd_msg *req, fnd_msg *rep, uint32_t cap);
 int32_t sgu_call(struct fnd_proc *proc, const fnd_msg *req, fnd_msg *rep, uint32_t cap);
 void fb_close(void);
 int32_t fb_call(struct fnd_proc *proc, const fnd_msg *req, fnd_msg *rep, uint32_t cap);
@@ -113,6 +132,7 @@ void sys_thread_exit(struct fnd_thread *thread, int32_t code);
 #define FND_REG16(address) (*(volatile uint16_t *)(uintptr_t)(address))
 #define FND_IRQC_PENDING 0xFFFF0040u
 #define FND_IRQC_ENABLE 0xFFFF0044u
+#define FND_IRQ_VSYNC 0u
 #define FND_IRQ_TIMER 4u
 #define FND_IRQ_IDC 2u
 

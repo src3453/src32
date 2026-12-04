@@ -198,6 +198,123 @@ int main(void) {
                 self.execute(image, 42)
                 self.execute(image, 42, 'pipeline')
 
+    def test_rustc_intrinsics_and_constants(self):
+        # The lowerings rustc's IR needs (tools/llvm-src32/cargo_src32.py), as plain
+        # IR so they are checked without a Rust toolchain: overflow intrinsics in
+        # narrow and 64-bit widths, three-way compares with i8 results,
+        # saturating float-to-int casts, is.constant, noalias scope declarations,
+        # the empty inline-asm barrier, llvm.trap and undef padding in constants.
+        source = self.ir('''
+@pad = constant { i8, [3 x i8], i32 } { i8 7, [3 x i8] undef, i32 9 }
+define i32 @main() {
+entry:
+  call void @llvm.experimental.noalias.scope.decl(metadata !0)
+  call void asm sideeffect "", "r,~{memory}"(ptr @pad)
+  %s8 = call { i8, i1 } @llvm.sadd.with.overflow.i8(i8 100, i8 28)
+  %s8v = extractvalue { i8, i1 } %s8, 0
+  %s8o = extractvalue { i8, i1 } %s8, 1
+  %c1a = icmp eq i8 %s8v, -128
+  %c1 = and i1 %c1a, %s8o
+  %u64 = call { i64, i1 } @llvm.usub.with.overflow.i64(i64 4294967296, i64 1)
+  %u64v = extractvalue { i64, i1 } %u64, 0
+  %u64o = extractvalue { i64, i1 } %u64, 1
+  %c2a = icmp eq i64 %u64v, 4294967295
+  %c2b = xor i1 %u64o, true
+  %c2 = and i1 %c2a, %c2b
+  %b64 = call { i64, i1 } @llvm.usub.with.overflow.i64(i64 5, i64 6)
+  %c3 = extractvalue { i64, i1 } %b64, 1
+  %a64 = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 9223372036854775807, i64 1)
+  %c4 = extractvalue { i64, i1 } %a64, 1
+  %m32 = call { i32, i1 } @llvm.smul.with.overflow.i32(i32 -46341, i32 46341)
+  %c5 = extractvalue { i32, i1 } %m32, 1
+  %m16 = call { i16, i1 } @llvm.umul.with.overflow.i16(i16 255, i16 257)
+  %m16v = extractvalue { i16, i1 } %m16, 0
+  %m16o = extractvalue { i16, i1 } %m16, 1
+  %c6a = icmp eq i16 %m16v, -1
+  %c6b = xor i1 %m16o, true
+  %c6 = and i1 %c6a, %c6b
+  %cmp1 = call i8 @llvm.scmp.i8.i64(i64 -1, i64 1)
+  %cmp2 = call i8 @llvm.ucmp.i8.i64(i64 -1, i64 1)
+  %cmp3 = call i8 @llvm.scmp.i8.i16(i16 -3, i16 5)
+  %cmp4 = call i8 @llvm.ucmp.i8.i64(i64 8589934593, i64 8589934594)
+  %c7a = icmp eq i8 %cmp1, -1
+  %c7b = icmp eq i8 %cmp2, 1
+  %c7c = icmp eq i8 %cmp3, -1
+  %c7d = icmp eq i8 %cmp4, -1
+  %c7ab = and i1 %c7a, %c7b
+  %c7cd = and i1 %c7c, %c7d
+  %c7 = and i1 %c7ab, %c7cd
+  %f1 = call i8 @llvm.fptosi.sat.i8.f32(float 1.000000e+03)
+  %f2 = call i32 @llvm.fptoui.sat.i32.f64(double -5.000000e+00)
+  %f3 = call i64 @llvm.fptosi.sat.i64.f64(double 0x7FF8000000000000)
+  %f4 = call i32 @llvm.fptosi.sat.i32.f32(float -7.500000e+00)
+  %c8a = icmp eq i8 %f1, 127
+  %c8b = icmp eq i32 %f2, 0
+  %c8c = icmp eq i64 %f3, 0
+  %c8d = icmp eq i32 %f4, -7
+  %c8ab = and i1 %c8a, %c8b
+  %c8cd = and i1 %c8c, %c8d
+  %c8 = and i1 %c8ab, %c8cd
+  %k = call i1 @llvm.is.constant.i32(i32 3)
+  %c9 = xor i1 %k, true
+  %byte = load i8, ptr @pad
+  %field = getelementptr { i8, [3 x i8], i32 }, ptr @pad, i32 0, i32 2
+  %word = load i32, ptr %field
+  %c10a = icmp eq i8 %byte, 7
+  %c10b = icmp eq i32 %word, 9
+  %c10 = and i1 %c10a, %c10b
+  %all1 = and i1 %c1, %c2
+  %all2 = and i1 %all1, %c3
+  %all3 = and i1 %all2, %c4
+  %all4 = and i1 %all3, %c5
+  %all5 = and i1 %all4, %c6
+  %all6 = and i1 %all5, %c7
+  %all7 = and i1 %all6, %c8
+  %all8 = and i1 %all7, %c9
+  %all = and i1 %all8, %c10
+  br i1 %all, label %ok, label %bad
+ok:
+  ret i32 42
+bad:
+  %code = select i1 %c1, i32 101, i32 100
+  ret i32 %code
+never:
+  call void @llvm.trap()
+  unreachable
+}
+declare void @llvm.experimental.noalias.scope.decl(metadata)
+declare { i8, i1 } @llvm.sadd.with.overflow.i8(i8, i8)
+declare { i64, i1 } @llvm.usub.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
+declare { i32, i1 } @llvm.smul.with.overflow.i32(i32, i32)
+declare { i16, i1 } @llvm.umul.with.overflow.i16(i16, i16)
+declare i8 @llvm.scmp.i8.i64(i64, i64)
+declare i8 @llvm.ucmp.i8.i64(i64, i64)
+declare i8 @llvm.scmp.i8.i16(i16, i16)
+declare i8 @llvm.fptosi.sat.i8.f32(float)
+declare i32 @llvm.fptoui.sat.i32.f64(double)
+declare i64 @llvm.fptosi.sat.i64.f64(double)
+declare i32 @llvm.fptosi.sat.i32.f32(float)
+declare i1 @llvm.is.constant.i32(i32)
+declare void @llvm.trap()
+!0 = !{!1}
+!1 = distinct !{!1, !2}
+!2 = distinct !{!2}
+''')
+        image = self.work / 'rustc.wax'
+        self.driver(source, '-o', image)
+        self.execute(image, 42)
+        self.execute(image, 42, 'pipeline')
+        # Inline assembly other than the empty barrier stays an error.
+        source = self.ir('''
+define i32 @main() {
+  call void asm sideeffect "nop", ""()
+  ret i32 0
+}
+''', name='asm.ll')
+        result = self.driver(source, '-o', self.work / 'asm.wax', success=False)
+        self.assertIn('inline assembly is unsupported', result.stderr)
+
     def test_constant_pointer_arithmetic(self):
         source = self.ir('''
 @data = global [4 x i8] c"abc\\00"
@@ -753,6 +870,63 @@ int main(void) {
         self.execute(image, 42)
         self.execute(image, 42, 'pipeline')
 
+    def test_cpt32_dmac_blit_helpers(self):
+        # sdk/cpt32 dmac.h: keyed 2D copy, XOR ROP, VRAM fill, and the
+        # config-error / unavailable results (doc/spec_BMC_DMAC.md §2.4).
+        source = self.work / 'blit.c'
+        source.write_text('''
+#include <cpt32/dmac.h>
+#include <stdint.h>
+
+static uint8_t src[2][4] = {{0, 5, 0, 6}, {7, 0, 8, 9}};
+static uint8_t dst[3][8];
+static uint32_t xor_src = 0x0F0F0F0Fu, xor_dst = 0xFF00FF00u;
+
+int main(void) {
+    uint32_t r, c;
+    dmac_blit_t b;
+    if (!dmac_has_blit()) return 1;
+    for (r = 0; r < 3; ++r)
+        for (c = 0; c < 8; ++c) dst[r][c] = 0xAA;
+    b.src = (uint32_t)(uintptr_t)&src[0][0];
+    b.dst = (uint32_t)(uintptr_t)&dst[1][2];
+    b.row_bytes = 4; b.rows = 2; b.src_stride = 4; b.dst_stride = -8;
+    b.flags = DMAC_WIDTH_8 | DMAC_KEY_EN; b.key = 0;
+    if (dmac_blit(2, &b) != DMAC_OK) return 2;
+    /* Row 0 lands on dst[1], row 1 on dst[0] (negative stride); 0 is clear. */
+    if (dst[1][2] != 0xAA || dst[1][3] != 5 || dst[1][4] != 0xAA || dst[1][5] != 6)
+        return 3;
+    if (dst[0][2] != 7 || dst[0][3] != 0xAA || dst[0][4] != 8 || dst[0][5] != 9)
+        return 4;
+    if (dst[0][1] != 0xAA || dst[0][6] != 0xAA || dst[2][2] != 0xAA) return 5;
+
+    b.src = (uint32_t)(uintptr_t)&xor_src;
+    b.dst = (uint32_t)(uintptr_t)&xor_dst;
+    b.row_bytes = 4; b.rows = 1; b.src_stride = 0; b.dst_stride = 0;
+    b.flags = DMAC_WIDTH_32 | DMAC_ROP_XOR; b.key = 0;
+    if (dmac_blit(3, &b) != DMAC_OK || xor_dst != 0xF00FF00Fu) return 6;
+
+    if (dmac_fill(4, 0x10000100u, 64, 8, 3, DMAC_WIDTH_16, 0x7C00u) != DMAC_OK)
+        return 7;
+    for (r = 0; r < 3; ++r) {
+        volatile uint16_t *row = (volatile uint16_t *)(uintptr_t)(0x10000100u + r * 64u);
+        if (row[0] != 0x7C00u || row[3] != 0x7C00u || row[4] != 0u) return 8;
+    }
+
+    b.rows = 0;
+    if (dmac_blit(5, &b) != DMAC_E_CONFIG) return 9;
+    if (dmac_blit(6, &b) != DMAC_E_UNAVAILABLE) return 10;
+    return 42;
+}
+''', encoding='utf-8')
+        for opt in ('-O0', '-O2'):
+            with self.subTest(optimization=opt):
+                image = self.work / (opt[1:] + '.wax')
+                self.driver(source, ROOT / 'sdk/cpt32/src/dmac.c',
+                            '-I', ROOT / 'sdk/cpt32/include', opt, '-o', image)
+                self.execute(image, 42)
+                self.execute(image, 42, 'pipeline')
+
     def test_user_mode_syscall_example(self):
         # Extension P: kernel.c runs user.c in user mode; user.c checks the
         # caller mode, a SYSCALL result, the context byte path and a refused
@@ -905,7 +1079,7 @@ int main(void) {
         # process checks sleep, priority preemption and syscall errors.
         foundation = ROOT / 'foundation'
         sources = [foundation / 'tests/phase1/user.c', foundation / 'tests/phase1/main.c',
-                   *(foundation / 'kernel' / name for name in ('sched.c', 'proc.c', 'mm.c', 'trap.c', 'ipc.c', 'fb.c', 'sgu.c', 'sgc.c', 'pec.c', 'blk.c', 'wax.c'))]
+                   *(foundation / 'kernel' / name for name in ('sched.c', 'proc.c', 'mm.c', 'trap.c', 'ipc.c', 'fb.c', 'sgu.c', 'sgc.c', 'vpu.c', 'pec.c', 'input.c', 'cnet.c', 'blk.c', 'wax.c'))]
         for opt in ('-O0', '-O1', '-O2'):
             with self.subTest(optimization=opt):
                 image = self.work / ('foundation' + opt[1:] + '.wax')
@@ -935,7 +1109,7 @@ int main(void) {
             capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=300)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         sources = [foundation / 'tests/wax/main.c',
-                   *(foundation / 'kernel' / name for name in ('sched.c', 'proc.c', 'mm.c', 'trap.c', 'ipc.c', 'fb.c', 'sgu.c', 'sgc.c', 'pec.c', 'blk.c', 'wax.c'))]
+                   *(foundation / 'kernel' / name for name in ('sched.c', 'proc.c', 'mm.c', 'trap.c', 'ipc.c', 'fb.c', 'sgu.c', 'sgc.c', 'vpu.c', 'pec.c', 'input.c', 'cnet.c', 'blk.c', 'wax.c'))]
         for opt in ('-O0', '-O1', '-O2'):
             with self.subTest(optimization=opt):
                 image = self.work / ('wax' + opt[1:] + '.wax')
@@ -956,7 +1130,7 @@ int main(void) {
         sources = [foundation / 'tests/fork/main.c',
                    *(foundation / 'kernel' / name for name in
                      ('sched.c', 'proc.c', 'mm.c', 'trap.c', 'ipc.c', 'fb.c',
-                      'sgu.c', 'sgc.c', 'pec.c', 'blk.c', 'wax.c'))]
+                      'sgu.c', 'sgc.c', 'vpu.c', 'pec.c', 'input.c', 'cnet.c', 'blk.c', 'wax.c'))]
         for slot in (False, True):
             (self.work / 'config.yaml').write_text(
                 f'memory:\n  ram_mib: {16 if slot else 5}\n', encoding='utf-8')
@@ -1001,7 +1175,7 @@ int main(void) {
             capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=300)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         sources = [foundation / 'tests/vm/main.c',
-                   *(foundation / 'kernel' / name for name in ('sched.c', 'proc.c', 'mm.c', 'trap.c', 'ipc.c', 'fb.c', 'sgu.c', 'sgc.c', 'pec.c', 'blk.c', 'wax.c'))]
+                   *(foundation / 'kernel' / name for name in ('sched.c', 'proc.c', 'mm.c', 'trap.c', 'ipc.c', 'fb.c', 'sgu.c', 'sgc.c', 'vpu.c', 'pec.c', 'input.c', 'cnet.c', 'blk.c', 'wax.c'))]
         for opt in ('-O0', '-O1', '-O2'):
             with self.subTest(optimization=opt):
                 image = self.work / ('vm' + opt[1:] + '.wax')
@@ -1024,7 +1198,7 @@ int main(void) {
         # checks are in foundation/tests/wal/app.c; the kernel stops with 42.
         foundation = ROOT / 'foundation'
         kernel = [foundation / 'tests/wal/main.c',
-                  *(foundation / 'kernel' / name for name in ('sched.c', 'proc.c', 'mm.c', 'trap.c', 'ipc.c', 'fb.c', 'sgu.c', 'sgc.c', 'pec.c', 'blk.c', 'wax.c'))]
+                  *(foundation / 'kernel' / name for name in ('sched.c', 'proc.c', 'mm.c', 'trap.c', 'ipc.c', 'fb.c', 'sgu.c', 'sgc.c', 'vpu.c', 'pec.c', 'input.c', 'cnet.c', 'blk.c', 'wax.c'))]
         for opt in ('-O0', '-O1', '-O2'):
             with self.subTest(optimization=opt):
                 images = self.work / ('wal' + opt[1:])
@@ -1250,6 +1424,143 @@ int main(void) {
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn('PASS:', result.stdout)
 
+    def build_3hs816_card(self):
+        """Package examples/wasm-3hs816, or skip without the wasm32 target."""
+        installed = subprocess.run(['rustup', 'target', 'list', '--installed'],
+                                   capture_output=True, text=True)
+        if 'wasm32-unknown-unknown' not in installed.stdout:
+            self.skipTest('rustup target wasm32-unknown-unknown is not installed')
+        manifest = ROOT / 'examples/wasm-3hs816/Cargo.toml'
+        result = subprocess.run(
+            ['cargo', 'build', '--manifest-path', str(manifest), '--release',
+             '--target', 'wasm32-unknown-unknown'],
+            capture_output=True, text=True, timeout=600)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        card = self.work / '3hs816.cpt32card'
+        result = subprocess.run(
+            [sys.executable, str(ROOT / 'sdk/wasm-expansion-card/package.py'),
+             str(ROOT / 'examples/wasm-3hs816/target/wasm32-unknown-unknown/release/cpt32_3hs816.wasm'),
+             str(card)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return card
+
+    @staticmethod
+    def sgub_v4(period, cards, pools, initial, frames, flags=0):
+        """Canonical SGUB v4 bytes (doc/spec_SGUB_v4.md)."""
+        def u32(value):
+            return value.to_bytes(4, 'big')
+        body = bytearray()
+        for slot, id_offset, ident, bulk_start, bulk_length in cards:
+            entry = bytes([slot, len(ident), 0, 0]) + u32(id_offset) + u32(bulk_start) + u32(bulk_length)
+            body += entry + ident.ljust(16, b'\0')
+        directory = 48 + len(body)
+        offset = directory + 16 * len(pools)
+        for index, (kind, data) in enumerate(pools):
+            body += index.to_bytes(2, 'big') + bytes([kind, 0]) + u32(len(data)) * 2 + u32(offset)
+            offset += len(data)
+        for _, data in pools:
+            body += data
+        initial_offset = 48 + len(body)
+        body += b''.join(initial)
+        frame_offset = 48 + len(body)
+        for frame in frames:
+            body += len(frame).to_bytes(2, 'big') + b''.join(frame)
+        header = (b'SGUB' + bytes([4, 16, flags, 0]) + u32(len(frames)) + u32(len(pools))
+                  + u32(len(initial)) + u32(directory) + u32(initial_offset)
+                  + u32(frame_offset) + u32(48 + len(body)) + (48).to_bytes(2, 'big')
+                  + bytes([len(cards), 0]) + u32(period) + u32(0))
+        return header + bytes(body)
+
+    def test_sgub_v4_timer_frames_drive_si22_and_3hs816_card(self):
+        def write(target, address, value):
+            return bytes([0, target]) + address.to_bytes(4, 'big') + bytes([value])
+
+        def copy(target, address, pool, length):
+            return (bytes([2, target]) + address.to_bytes(4, 'big') + pool.to_bytes(2, 'big')
+                    + (0).to_bytes(4, 'big') + length.to_bytes(4, 'big'))
+
+        card = self.build_3hs816_card()
+        sources = [ROOT / 'sol/cpt32/sgu_music_driver.c'] + [
+            ROOT / 'sdk/cpt32/src' / name for name in ('sgub.c', 'irqc.c', 'pcg.c')]
+        image = self.work / 'driver.wax'
+        self.driver(*sources, '-I', ROOT / 'sdk/cpt32/include', '-O1', '-o', image)
+        # Ten 120 Hz frames: each writes its number to SGU0 wave RAM, the
+        # 34SI22 volume register and the 3HS816 (slot 2) ch3 frequency.
+        # Eight VSyncs reach at most frame 9, so the stream ends (34SI22
+        # stopped) only if the timer, not VSync, drives the frames.
+        pcm = bytes([0x80, 0xff, 0x00, 0x80] * 64)
+        frames = []
+        for number in range(1, 11):
+            frame = [write(0, 0x000, number), write(11, 0x0d, number),
+                     write(5, 0x0c1, number)]
+            if number == 1:
+                frame += [write(11, a, v) for a, v in (
+                    (0x00, 0), (0x01, 0x10), (0x02, 0), (0x03, 0), (0x04, 0x11), (0x05, 0),
+                    (0x0e, 15), (0x21, 0), (0x0c, 0x01))]
+                frame.append(write(5, 0x0de, 1))  # ch3 gate: key-on
+            frames.append(frame)
+        stream = self.sgub_v4(400_000, [(2, 0x4F8, b'3HS816\x01', 0, 0)], [(2, pcm)],
+                              [copy(2, 0x1000, 0, len(pcm))], frames)
+        song = self.work / 'song.sgub'
+        song.write_bytes(stream)
+
+        def run(config, *expectations):
+            (self.work / 'config.yaml').write_text(config, encoding='utf-8')
+            args = [str(self.harness), str(image), '--cpu', 'pipeline',
+                    '--music-stream', str(song), '--frames', '8', '--allow-running',
+                    '--irq-drain-cycles', '40000000']
+            # Checked after the last frame: the testbench's startup budget
+            # already spans many timer periods but no VSync.
+            for expectation in expectations:
+                args += ['--expect-final-mem-u8', expectation]
+            return subprocess.run(args, cwd=self.work, capture_output=True, text=True,
+                                  timeout=180)
+
+        installed = f'expansion_card:\n  - slot: 2\n    package: "{card.as_posix()}"\n'
+        result = run(installed,
+                     '0x80020000=10',      # last frame reached SGU0
+                     '0x8002200D=10',      # and the 34SI22 volume register
+                     '0xA40000C1=10',      # and the card in slot 2
+                     '0xA40000DE=1',       # gate stored
+                     '0x8002200C=0',       # end of stream stopped the 34SI22
+                     '0x18001001=255')     # PCM pool copied to shared RAM
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS:', result.stdout)
+        # The card is in another slot: the driver stops before any write.
+        moved = installed.replace('slot: 2', 'slot: 1')
+        result = run(moved, '0x18001001=0', '0x8002200D=0', '0xA20000C1=0')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_sgub_v4_furnace_mix_plays_si22_and_3hs816(self):
+        # Furnace export (test/sgub/v4_check.py "mix"): S3W2 PCM + 34SI22 +
+        # 3HS816 in slot 0, A4 on each from stream frame 6, VSync frames.
+        card = self.build_3hs816_card()
+        sources = [ROOT / 'sol/cpt32/sgu_music_driver.c'] + [
+            ROOT / 'sdk/cpt32/src' / name for name in ('sgub.c', 'irqc.c', 'pcg.c')]
+        image = self.work / 'driver.wax'
+        self.driver(*sources, '-I', ROOT / 'sdk/cpt32/include', '-O1', '-o', image)
+        (self.work / 'config.yaml').write_text(
+            f'expansion_card:\n  - slot: 0\n    package: "{card.as_posix()}"\n', encoding='utf-8')
+
+        def run(frames, *expectations):
+            args = [str(self.harness), str(image), '--cpu', 'pipeline',
+                    '--music-stream', str(ROOT / 'tests/fixtures/furnace_v4_mix.sgub'),
+                    '--frames', str(frames), '--allow-running', '--irq-drain-cycles', '40000000']
+            for expectation in expectations:
+                args += ['--expect-final-mem-u8', expectation]
+            result = subprocess.run(args, cwd=self.work, capture_output=True, text=True, timeout=180)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        run(8,
+            # 34SI22 bank after the S3W2 PCM (0x1010..0x2010), pointers
+            # relocated, channel A playing (status 1).
+            '0x18001011=64', '0x80022001=16', '0x80022002=16',
+            '0x80022004=32', '0x80022005=16', '0x8002200C=1',
+            # 3HS816 ch0: neutral feedback from the reset snapshot, 440 Hz, gate on.
+            '0xA000001F=128', '0xA0000000=1', '0xA0000001=184', '0xA000001E=1')
+        # The one-shot sample has finished: status 3, sticky PLAY_A_DONE.
+        run(30, '0x8002200C=3', '0x80022020=16')
+
     def test_irq_drain_rejects_handler_that_never_returns(self):
         source = self.work / 'stuck-irq.c'
         source.write_text('''
@@ -1340,6 +1651,91 @@ done:
         self.driver(source, '-o', image)
         self.execute(image, 21)
         self.execute(image, 21, 'pipeline')
+
+    def test_register_allocated_values_survive_calls_spills_and_longjmp(self):
+        # SSA values in R13..R27 (backend.allocate_registers): callee-saved
+        # across calls and recursion, spilled when more than 15 are live, not
+        # kept in registers across setjmp/longjmp; also narrow signed values,
+        # negative constant GEP indices and indirect calls.
+        self.run_c(r"""
+#include <stdint.h>
+typedef int jmp_buf[3];
+int setjmp(jmp_buf);
+void longjmp(jmp_buf, int);
+static jmp_buf env;
+static volatile int sink;
+__attribute__((noinline)) static uint32_t mix(uint32_t depth, uint32_t a, uint32_t b) {
+    uint32_t x = a * 3u + b, y = a ^ (b << 2), z = depth * 7u;
+    if (depth) x += mix(depth - 1, y, z);
+    return x + y + z + a + b;
+}
+static uint32_t mix_ref(uint32_t depth, uint32_t a, uint32_t b) {
+    uint32_t total = 0, carry = 1;
+    uint32_t xs[16], ys[16], zs[16], as[16], bs[16];
+    for (uint32_t d = depth + 1; d-- > 0;) {
+        uint32_t i = depth - d;
+        as[i] = a; bs[i] = b; xs[i] = a * 3u + b; ys[i] = a ^ (b << 2); zs[i] = d * 7u;
+        a = ys[i]; b = zs[i];
+    }
+    for (uint32_t i = depth + 1; i-- > 0;) {
+        uint32_t x = xs[i] + (i == depth ? 0 : total);
+        total = x + ys[i] + zs[i] + as[i] + bs[i];
+    }
+    (void)carry;
+    return total;
+}
+__attribute__((noinline)) static uint32_t many(volatile uint32_t *in) {
+    uint32_t v[20];
+    for (int i = 0; i < 20; i++) v[i] = in[i];
+    uint32_t a0 = v[0], a1 = v[1], a2 = v[2], a3 = v[3], a4 = v[4], a5 = v[5], a6 = v[6], a7 = v[7],
+             a8 = v[8], a9 = v[9], a10 = v[10], a11 = v[11], a12 = v[12], a13 = v[13], a14 = v[14],
+             a15 = v[15], a16 = v[16], a17 = v[17], a18 = v[18], a19 = v[19];
+    for (int r = 0; r < 3; r++) {
+        sink = r;
+        a0 += a19; a1 += a0; a2 += a1; a3 += a2; a4 += a3; a5 += a4; a6 += a5; a7 += a6;
+        a8 += a7; a9 += a8; a10 += a9; a11 += a10; a12 += a11; a13 += a12; a14 += a13;
+        a15 += a14; a16 += a15; a17 += a16; a18 += a17; a19 += a18;
+    }
+    return a0 ^ a3 ^ a7 ^ a11 ^ a15 ^ a19 ^ (a5 + a9 + a13 + a17);
+}
+static uint32_t many_ref(void) {
+    uint32_t a[20];
+    for (int i = 0; i < 20; i++) a[i] = (uint32_t)(i * 2654435761u);
+    for (int r = 0; r < 3; r++) {
+        a[0] += a[19];
+        for (int i = 1; i < 20; i++) a[i] += a[i - 1];
+    }
+    return a[0] ^ a[3] ^ a[7] ^ a[11] ^ a[15] ^ a[19] ^ (a[5] + a[9] + a[13] + a[17]);
+}
+__attribute__((noinline)) static void deep(int n) { if (n) deep(n - 1); else longjmp(env, 7); sink = n; }
+static int narrow(volatile int8_t *p, volatile int16_t *q) {
+    int8_t a = p[0], b = p[1];
+    int16_t c = q[0], d = q[1];
+    return (a < b) + 2 * (c / d == -3) + 4 * ((int8_t)(a + b) == -126) + 8 * (c % d == -2);
+}
+static uint32_t twice(uint32_t v) { return v * 2u; }
+int main(void) {
+    static volatile uint32_t in[20];
+    for (int i = 0; i < 20; i++) in[i] = (uint32_t)(i * 2654435761u);
+    if (mix(9, 5, 11) != mix_ref(9, 5, 11)) return 1;
+    if (many(in) != many_ref()) return 2;
+    volatile uint32_t keep = 12345;
+    uint32_t live = keep * 3u;
+    int jumped = setjmp(env);
+    if (jumped == 0) { sink = (int)live; deep(4); return 3; }
+    if (jumped != 7 || live != 37035u) return 4;
+    static volatile int8_t bytes[2] = {-100, -26};
+    static volatile int16_t halves[2] = {-20, 6};
+    if (narrow(bytes, halves) != 1 + 2 + 4 + 8) return 5;
+    static uint32_t table[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    uint32_t *p = &table[6];
+    if (p[-3] + p[1] != 12) return 6;
+    uint32_t (*volatile fn)(uint32_t) = twice;
+    uint32_t before = keep;
+    if (fn(before) + before != 37035u) return 7;
+    return 42;
+}
+""", name='regalloc')
 
     def test_long_forward_jump_and_relocated_image(self):
         # Side effects keep the unreachable-by-branch block large. The taken

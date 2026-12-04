@@ -6,8 +6,9 @@
  * an HDD, 100 ms on an FDD) while one call moves only 8 sectors, so a read
  * that misses fetches up to 128 sectors into one of four LRU windows.
  * Metadata, executable and WAL reads can then coexist. Writes reach the
- * drive at once and drop every overlapping window; errors drop all windows
- * and IDENTIFY drops the drive's windows. */
+ * drive at once and then update every overlapping window (dropping them made
+ * fs reread 64 KiB after each metadata write); errors drop all windows and
+ * IDENTIFY drops the drive's windows. */
 #include <foundation/fnd.h>
 #include <foundation/sys.h>
 
@@ -93,10 +94,11 @@ int main(void) {
                 rep.buf = (uint32_t)(uintptr_t)sectors;
                 rep.len = st == FND_OK ? count * 512u : 0;
             } else {
-                disk_cache_write(m->a0, m->a1, count);
                 st = blk(m->a0, BLK_WRITE, m->a1, count, data);
-                if (st == FND_OK)
+                if (st == FND_OK) {
+                    disk_cache_write(m->a0, m->a1, count, data);
                     rep.a0 = count;
+                }
             }
             if (st != FND_OK)
                 disk_cache_drop(DISK_CACHE_ALL);

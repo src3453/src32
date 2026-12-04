@@ -47,11 +47,23 @@ static void replacement(void) {
     assert(reads == 6);
     /* Repeated invalidation must preserve LRU ranks without an age clock. */
     for (uint32_t i = 0; i < 100; ++i) {
-        disk_cache_write(0, 128, 1);
+        disk_cache_drop(2); /* an uncached drive drops nothing */
+        disk_cache_drop(0);
         get(0, 128, 8, 1024);
         get(0, 0, 8, 1024);
     }
-    assert(reads == 106);
+    assert(reads == 206);
+}
+
+/* A successful write goes to the media, then into the cache. */
+static void put(uint32_t drive, uint32_t lba, uint32_t count, uint8_t value) {
+    static uint32_t words[16 * 128];
+    uint8_t *data = (uint8_t *)words;
+    for (uint32_t i = 0; i < count * 512; ++i)
+        data[i] = (uint8_t)(value + i / 512);
+    if (drive < 4 && lba < 1024 && count <= 1024 - lba)
+        memcpy(media[drive] + lba * 512, data, count * 512);
+    disk_cache_write(drive, lba, count, data);
 }
 
 static void writes(void) {
@@ -60,15 +72,18 @@ static void writes(void) {
     get(0, 120, 16, 1024); /* overlapping second window [120,248) */
     get(1, 0, 8, 1024);
     assert(reads == 3);
-    disk_cache_write(0, 124, 8); /* invalidates both overlapping windows */
-    memset(media[0] + 124 * 512, 0xA5, 8 * 512);
-    get(0, 124, 8, 1024);
+    put(0, 124, 8, 0xA5); /* updates both overlapping windows */
+    get(0, 124, 4, 1024); /* tail of the first window */
+    get(0, 120, 16, 1024);
     get(0, 0, 8, 1024);
     get(1, 0, 8, 1024);
-    assert(reads == 5);
-    disk_cache_write(0, 0xFFFFFFFEu, 8); /* no addition overflow */
+    put(0, 116, 8, 0x11); /* starts before the second window */
+    get(0, 120, 16, 1024);
+    get(0, 100, 28, 1024);
+    put(0, 0xFFFFFFFEu, 8, 0x22); /* no addition overflow */
+    put(0, 0, 1, 0x33);
     get(0, 0, 8, 1024);
-    assert(reads == 5);
+    assert(reads == 3); /* get() compares every byte with the media */
 }
 
 static void identify(void) {

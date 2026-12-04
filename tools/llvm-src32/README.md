@@ -4,7 +4,7 @@
 `tools/csc` は非推奨 (deprecated) です。今後更新しません。C guest の新規開発にはこの LLVM/SRC32 ツールチェーンを使用してください。
 CPT32 の RAM 上で起動し、引数なしの `int main(void)` を呼び、戻り値を R1 に残して HALT します。入口は `uint32_t` 引数を 2 つまで受け取れます（例：`int main(uint32_t r1, uint32_t r2)`）。その場合、起動時点の R1 と R2 がそのまま引数になります（ローダからの引き渡し用。Foundation の stage1 → カーネルで使用）。
 
-`<cpt32/cpu.h>` の `cpt32_halt()` はSRC32の`HALT`命令を出力するintrinsicです。引数・戻り値はなく、有効なIRQが受理されると呼出し直後から再開します。この関数名は予約済みで、ユーザー定義しないでください。inline assembly全般が使えるわけではなく、引き続き拒否されます。
+`<cpt32/cpu.h>` の `cpt32_halt()` はSRC32の`HALT`命令を出力するintrinsicです。引数・戻り値はなく、有効なIRQが受理されると呼出し直後から再開します。この関数名は予約済みで、ユーザー定義しないでください。inline assembly全般が使えるわけではなく、引き続き拒否されます（出力のない空のテンプレート、つまりコンパイラバリアだけは受け付けてコードを出しません）。
 拡張P（特権レベルとSYSCALL）用のintrinsicとSYSCALLハンドラーは下の「Extension P」を参照してください。
 
 CMake 用モジュールは `cmake/SRC32.cmake`。
@@ -20,6 +20,22 @@ Clang は MIPS の 32-bit big-endian 設定で LLVM IR のみを生成し、機�
 
 Python と llvmlite は同じ環境へインストールしてください。複数 Python がある場合、CMake の `SRC32_PYTHON_EXECUTABLE` を明示します。
 llvmlite は LLVM 自身による IR のパース・検証・モジュールリンク・データレイアウト計算に使用します。
+
+## コンパイルキャッシュ
+
+ccache をインストールして、ビルドを起動するシェルで `SRC32_CLANG_LAUNCHER` を設定すると、C/C++ から LLVM IR へのコンパイル結果を再利用できます。この設定は `driver.py` の直接実行、CMake、Foundation のビルドで共通です。
+
+PowerShell の例
+
+```powershell
+$env:SRC32_CLANG_LAUNCHER = "ccache"
+python foundation/boot/build.py target/foundation-boot
+ccache -s
+```
+
+Bash では `export SRC32_CLANG_LAUNCHER=ccache` を使います。設定値には PATH 上の実行ファイル名か実行ファイルのフルパスを指定します。キャッシュの保存先を指定する場合は `CCACHE_DIR` を設定します。
+
+キャッシュは翻訳単位ごとに利用します。LLVM IR のリンク、SRC32 コード生成、WAX/WAL やディスクイメージの組み立ては毎回実行されます。設定を解除すると Clang を直接起動します。
 
 ## CMake
 
@@ -122,6 +138,7 @@ python tools/llvm-src32/driver.py app.c --protected --origin 0x100000 --stack-to
 
 - 出力は [保護付き WAX](../../doc/spec_WAX.md)。コード block は R/X、データ（静的データとゼロ初期化領域）block は R/W、ユーザースタックは `--stack-top` の下 `--user-stack-size` byte（既定 0x4000、8の倍数）です。
 - `--page-align` はデータ block の先頭を 4 KiB 境界にそろえます（`--protected`／`--wax3`／`--wal` 用）。コードのページとデータのページが分かれるので、ページ単位で権限を付ける Foundation の仮想記憶（Extension V）で W^X になります。WAX v3 ではデータ block の整列も 4096 になります。
+- WAX v3（`--wax3`／`--wal`）では、ゼロ初期化の書換可能な大域変数をデータの末尾に並べ、ファイルには block の最後の非ゼロ語（または再配置語）までだけを書きます。残りは `memory_size` で表し、ローダがゼロ埋めします。Foundation は起動のたびにファイル全体を読むため、ゼロの配列をファイルに含めないでください。
 - 起動コードは HALT できないので、`main` の戻り値を R1 に置いて `SYSCALL 0` を発行します。**`SYSCALL 0` を exit とするのはこのツールチェーンの規約**で、読み込む BIOS/OS が定義します（Foundation では 0 番は `sys_info` で、終了は `proc_exit` です。[Foundation §12](../../doc/spec_Foundation.md)）。
 - `cpt32_halt`、`cpt32_mfsr`、`cpt32_mtsr`、`cpt32_run_user`、`cpt32_return_to_kernel`、`cpt32_ctx_resume`、`irqc_dispatch`、`syscall_dispatch`、`kernel_trap` はSモード専用なのでエラーです。デバイスは BIOS/OS が SYSCALL で提供します。
 - 現在、保護付き WAX を起動できるのは BIOS の WAX loader（未実装）だけです。ホストの直接ロードは拒否します。
@@ -149,6 +166,20 @@ python tools/llvm-src32/driver.py app.c --wax3 --import-wal lib.wal --origin 0x8
 - `--image-id` の既定は出力ファイル名（小文字）、`--abi-version` の既定は `1.0` です。WAX では `abi_major` はアプリケーションの契約の版です。
 - 実例：[`foundation/tests/wal`](../../foundation/tests/wal)（WAL から WAL を import する例）、libfnd の WAL 化（`foundation/boot/build.py` がシェルと `/bin` のコマンドをそれを import する WAX v3 にする。export 一覧は `foundation/lib/fnd/fnd.exports`）。
 
+## Rust
+
+`no_std` の Rust クレートは `cargo_src32.py` でビルドします。Cargo で `core`（と `alloc`）を rust-src からビルドし、fat LTO 後の LLVM IR（[`rust/src32-none.json`](rust/src32-none.json) のターゲット、C と同じデータレイアウト）を globaldce で整理してから `driver.py` に渡します。`-o` などそれ以外のオプションは `driver.py` へそのまま渡ります。
+
+```sh
+python tools/llvm-src32/cargo_src32.py --manifest-path game/Cargo.toml -o game.wax
+python tools/llvm-src32/cargo_src32.py --manifest-path cmd/Cargo.toml --build-std core,alloc \
+    --foundation-wal target/foundation-boot/root/lib/fnd.1.wal -o hello.wax
+```
+
+rustc の LLVM メジャー版は llvmlite と一致している必要があり、stable の Rust は `RUSTC_BOOTSTRAP=1` で起動します。ベアメタル用の [`cpt32`](../../sdk/rust/cpt32/)、Foundation 用の [`fnd`](../../sdk/rust/fnd/) クレートと使い方・制約は [Rust ガイド](../../sdk/rust/README.md) にあります。テスト: `test_rust.py`（[`rust/conformance`](rust/conformance/) を opt-level 0/2 で実行。Rust がない環境では skip）と `foundation/tests/rust`。
+
+rustc の IR のために、バックエンドは次も扱います（C からも使えます）: `llvm.{s,u}{add,sub,mul}.with.overflow`（i1〜i32 と i64 の add/sub）、任意の結果幅の `llvm.scmp`/`llvm.ucmp`（i1〜i32、i64 のオペランド）、飽和変換 `llvm.fptosi.sat`/`llvm.fptoui.sat`（NaN は 0、範囲外は端の値。SoftFloat の `__src32_fix*_sat`）、`llvm.trap`（`unreachable` と同じく HALT して停止）、`llvm.is.constant`（常に偽）、`llvm.experimental.noalias.scope.decl`（無視）、出力のない空のインラインアセンブリ（`core::hint::black_box` のバリア。コードなし）、定数の `undef` の配列・構造体（0 で埋める）。
+
 ## C++ 開発サンプル
 
 [`examples/hello-cpp`](../../examples/hello-cpp/README.md) はクラスを使う複数翻訳単位と C SDK の混在プロジェクトです。CMake と CLI の両方でビルドできます。
@@ -169,7 +200,7 @@ C++ の起動関数は `extern "C" int main()` とし、C SDK ヘッダーも `e
 | ランタイム | memcpy、memmove、memset、memcmp、strlen。未解決のものだけ同梱実装をリンク。ユーザー実装を優先 |
 | 可変長引数 | `<stdarg.h>`（`va_list`/`va_start`/`va_arg`/`va_copy`/`va_end`）と可変長関数の直接・間接呼出。Clang の MIPS o32 規約（`va_list` は `char *`）に従い、`va_arg` は Clang がインライン展開し、バックエンドは `llvm.va_start`/`va_copy`/`va_end` と `llvm.ptrmask` を実装。可変部の引数は型のアラインメント（最大8 byte）に揃えて積む。`printf` 系のようなユーザー実装の整形関数や `vprintf` へ `va_list` を渡す呼出に使える（`printf` 自体は付属しない） |
 | 浮動小数点 | `float`/`double` を IEEE-754 のビット列として整数と同じスロット・引数 word・戻り値で運ぶ（double は上位 word が先）。算術・比較・変換・`fneg`/`fabs`/`copysign`/`sqrt`/`fma`/`fmuladd` は FPU を使わず、compiler-rt 互換ルーチン（`__addsf3` など）の呼出に変換する。実体は Berkeley SoftFloat（`runtime/softfloat`）で、必要なときだけリンクし、到達できる関数だけを出力 |
-| LLVM intrinsic | メモリ操作、整数 min/max/abs/bswap/ctpop/ctlz/cttz、符号なし飽和減算 `llvm.usub.sat`（i1–i32/i64）、`llvm.umul.with.overflow.i32`、32-bit三方向比較 scmp/ucmp、expect/assume、lifetime/debug 等の対応部分 |
+| LLVM intrinsic | メモリ操作、整数 min/max/abs/bswap/ctpop/ctlz/cttz、符号なし飽和減算 `llvm.usub.sat`（i1–i32/i64）、`llvm.{s,u}{add,sub,mul}.with.overflow`（i1–i32、i64 は add/sub と umul）、三方向比較 scmp/ucmp（i1–i32/i64、結果は任意幅）、飽和変換 `llvm.fpto{s,u}i.sat`、trap/debugtrap、is.constant、noalias.scope.decl、expect/assume、lifetime/debug 等の対応部分 |
 
 ### 浮動小数点ランタイム
 
@@ -191,7 +222,7 @@ LLVM の `ccc` / `fastcc` と元ターゲット ABI ヒント `inreg` は、直�
 
 ### 明示的に非対応
 
-SIMD・ベクトル、`half`/`fp128`、atomic、例外、inline asm、TLS、alias/ifunc、weak/comdat 等の未対応 linkage、`ccc` / `fastcc` 以外の calling convention、`musttail`、i33–i63/i65以上。
+SIMD・ベクトル、`half`/`fp128`、atomic、例外、inline asm（空のバリアを除く）、TLS、alias/ifunc、weak/comdat 等の未対応 linkage、`ccc` / `fastcc` 以外の calling convention、`musttail`、i33–i63/i65以上。
 未対応命令・intrinsic・定数は位置情報を含むエラーにし、不正な命令へ置換しません。
 LLVM IR 全仕様／C11 全仕様を実装したという意味ではありません。
 
@@ -205,14 +236,15 @@ LLVM IR 全仕様／C11 全仕様を実装したという意味ではありま�
 
 ## SRC32 ABI とメモリ配置
 
-- R0 はゼロ、R28 は SP、R29 は FP、R31 は LR。IRQライブラリ使用時はR30がベクタの分岐先用に予約されます。その他のレジスタは caller-saved。拡張Pでは R28〜R30 がS/Uでバンクされます。
+- R0 はゼロ、R28 は SP、R29 は FP、R31 は LR。IRQライブラリ使用時はR30がベクタの分岐先用に予約されます。R13〜R27 は 32 bit 以下のスカラー SSA 値の置き場で、このツールチェーンが作る関数どうしでは R13〜R20 が caller-saved（呼出しをまたがない値用）、R21〜R27 が callee-saved（使う関数がフレームに保存し、戻る前に復元）。その他のレジスタは caller-saved。拡張Pでは R28〜R30 がS/Uでバンクされます。
+- 公開 call ABI 1 では R1〜R27 が caller-saved なので、import 関数の呼出し、`setjmp`/`longjmp`、`cpt32_run_user`/`cpt32_return_to_kernel`/`cpt32_ctx_resume`/`cpt32_jump` をまたいで生きる値はレジスタに置きません。手書きのアセンブリから C 関数を呼ぶ場合は R21〜R27 が保存されることを当てにでき（R13〜R20 は壊れうる）、C から手書きのアセンブリを呼ぶ場合はそのアセンブリが R21〜R27 を保存する必要があります。
 - スタックは下向き、呼出境界は8-byte整列。引数は呼出時 SP から順に4-byte単位で格納。i64・double と aggregate は big-endian の連続 word（`float` は1 word）。可変長関数では、名前付き引数に続く可変部の各引数を型のアラインメント（最大8）に揃える。`va_start` は FP+8+名前付き引数の大きさ（`va_arg` が必要に応じて再整列する）を指す。
 - callee は旧 FP、LR を8 byte保存し、その位置を FP とする。第1引数は FP+8。SSA 値・ローカルは FP より下の独立スロット。
 - 32-bit戻り値は R1。64-bit戻り値は low=R1、high=R2。8 byte超の aggregate 戻り値は LLVM の sret ポインタを使用。
 - 既定 origin=0、stack top=0x100000。コードに続けて整列済み静的データを配置。ゼロ初期化領域も WAX に含む。
 - 起動時 SP がイメージ内に入る配置は拒否。ただし再帰／VLAによる実行時スタック枯渇の自動検出はありません。十分な RAM とスタック余白を確保してください。
 - 分岐・呼出は絶対アドレスをロードして JR/JALR。大きなコードでも相対16-bit距離へ依存しません。
-- 全 SSA 値を spill する正しさ優先の実装。ネイティブ LLVM ターゲット並みのコード密度・実行速度は保証しません。
+- 正しさ優先の実装。32 bit 以下のスカラー SSA 値は、生存区間（ブロック順の凸包）が重ならない限り R13〜R27 へ線形スキャンで割り当て（呼出しをまたぐ値は R21〜R27）、入りきらない値と i64・double・集約型はフレームに置きます。ネイティブ LLVM ターゲット並みのコード密度・実行速度は保証しません。
 
 [`sdk/cpt32`](../../sdk/cpt32/README.md) のCライブラリを利用できます。`void irqc_dispatch(void)`がリンクされる場合は、起動時に全16 IRQベクタを登録します。共通入口は128-byteの8-byte整列フレームにSP以外の全レジスタを保存し、dispatcher呼出し後に復元して`IRET`します。SPはフレーム解放で復元します。通常のC関数をベクタへ直接置いたり、R30を任意のアセンブリで破壊したりしないでください。ライブラリ検証は`python sdk/cpt32/smoke/run.py --clang PATH`。
 

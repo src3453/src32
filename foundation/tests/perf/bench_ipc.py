@@ -16,7 +16,9 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-KERNEL = ('sched', 'proc', 'mm', 'trap', 'ipc', 'fb', 'sgu', 'sgc', 'pec', 'blk', 'wax')
+sys.path.insert(0, str(ROOT / 'foundation/boot'))
+from build import KERNEL  # noqa: E402  the production kernel sources, kept in one list
+
 CASES = [('time_get', 0, 0)] + [
     (mode, size, offset) for mode in ('reply+recv', 'reply_recv')
     for size, offset in ((0, 0), (32, 0), (256, 0), (4096, 0), (4096, 1))]
@@ -92,7 +94,7 @@ def main():
         (work / 'config.yaml').write_text('memory:\n  ram_mib: 16\n  vram_mib: 4\n', encoding='utf-8')
         image = work / 'ipc.wax'
         sources = [HERE / 'ipc_user.c', HERE / 'ipc_main.c']
-        sources += [ROOT / 'foundation/kernel' / (name + '.c') for name in KERNEL]
+        sources += KERNEL
         command = [sys.executable, ROOT / 'tools/llvm-src32/driver.py', '--clang', clang, *sources,
                    '-I', ROOT / 'sdk/cpt32/include', '-I', ROOT / 'foundation/include',
                    '-I', ROOT / 'foundation/kernel', '--origin', '0x10000', '--stack-top', '0x100000',

@@ -2,6 +2,7 @@
 
 pub mod bus;
 pub mod cartridge;
+pub mod cge;
 pub mod cow;
 pub mod cpu;
 pub mod cpu_cache;
@@ -10,6 +11,7 @@ pub mod cpu_privilege;
 pub mod cpu_select;
 pub mod memory_config;
 pub mod music;
+pub mod sdram;
 pub mod sys;
 pub mod wav;
 pub mod wax;
@@ -27,8 +29,8 @@ pub mod devices {
     }
     pub mod sgu {
         pub mod s3w2;
-        pub mod si22;
         pub mod sgu;
+        pub mod si22;
         pub mod sqv4;
     }
     pub mod vdp {

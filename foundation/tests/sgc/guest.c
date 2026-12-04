@@ -43,6 +43,40 @@ int main(void) {
     CHECK(fnd_sgc_get_status(h, FND_SGC_STATUS_FIFO_ERROR, &st) == FND_OK && (st.status & FND_SGC_STATUS_FIFO_ERROR));
     CHECK(fnd_sgc_get_status(h, 0, &st) == FND_OK && st.fifo_used == 0 && !(st.status & FND_SGC_STATUS_FIFO_ERROR));
     CHECK(fnd_sgc_get_status(h, 0x100, &st) == FND_E_BAD_ARG);
+    /* Sprites: operations need WRITE and SPRITE_INIT first; entries and patterns are range-checked. */
+    uint8_t entry[16] = {0, 50, 0, 60, 8, 8, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0};
+    uint8_t pat[32];
+    for (int i = 0; i < 32; ++i) pat[i] = 0x11;
+    uint32_t pool = 0;
+    CHECK(fnd_sgc_sat_write(h, 0, entry, 1) == FND_E_BAD_ARG); /* before SPRITE_INIT */
+    CHECK(fnd_sgc_pattern_write(h, 0, pat, 32) == FND_E_BAD_ARG);
+    CHECK(fnd_sgc_sprite_init(h, 0, &pool) == FND_E_BAD_ARG && fnd_sgc_sprite_init(h, 257, &pool) == FND_E_BAD_ARG);
+    CHECK(fnd_sgc_sprite_init(h, 4, &pool) == FND_OK && pool == 0xDD000u);
+    CHECK(fnd_sgc_pattern_write(h, 0, pat, 32) == FND_OK);
+    CHECK(fnd_sgc_pattern_write(h, pool - 31u, pat, 32) == FND_E_BAD_ARG); /* one byte past the pool */
+    CHECK(fnd_sgc_pattern_write(h, pool - 32u, pat, 32) == FND_OK);
+    CHECK(fnd_sgc_sat_write(h, 4, entry, 1) == FND_E_BAD_ARG && fnd_sgc_sat_write(h, 3, entry, 2) == FND_E_BAD_ARG);
+    {
+        uint8_t bad[16];
+        for (int i = 0; i < 16; ++i) bad[i] = entry[i];
+        bad[9] = 0x20; /* offset 32 with 32 bytes is fine; 33 bytes of pattern past the pool is not */
+        bad[6] = (uint8_t)((pool - 31u) >> 24); bad[7] = (uint8_t)((pool - 31u) >> 16);
+        bad[8] = (uint8_t)((pool - 31u) >> 8); bad[9] = (uint8_t)(pool - 31u);
+        CHECK(fnd_sgc_sat_write(h, 0, bad, 1) == FND_E_BAD_ARG);
+        bad[14] = 0; /* a disabled entry is not range-checked */
+        CHECK(fnd_sgc_sat_write(h, 0, bad, 1) == FND_OK);
+    }
+    CHECK(fnd_sgc_set_resolution(h, 2) == FND_E_BAD_ARG);
+    CHECK(fnd_sgc_get_status(h, 0, &st) == FND_OK && st.status == 0);
+    if (arg[0] == 's' || arg[0] == 'h') {
+        if (arg[0] == 'h') {
+            CHECK(fnd_sgc_set_resolution(h, 1) == FND_OK);
+            entry[12] = entry[13] = 2; /* scale 2 */
+            entry[1] = 100; entry[3] = 120;
+        }
+        CHECK(fnd_sgc_sat_write(h, 0, entry, 1) == FND_OK);
+        for (;;) fnd_sys_sleep(10);
+    }
     /* Black backdrop, then a white 10x6 rectangle at (20,30) (color 1 = white CLUT entry). */
     uint32_t cmds[] = {FND_SGC_OP_SET_COLOR, FND_SGC_OP_SCREEN_FILL, FND_SGC_OP_SET_COLOR | 1u,
                        FND_SGC_OP_RECT, 20, 30, 30, 36};

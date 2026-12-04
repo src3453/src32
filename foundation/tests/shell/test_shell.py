@@ -25,7 +25,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / 'tools/fs2'))
 import fs2  # noqa: E402
-STOP_TICKS = 800  # 8 seconds at 100 Hz, including long command batches
+STOP_TICKS = 1000  # 10 seconds at 100 Hz, including long command batches
 # FND_MM=nommu forces physical memory; otherwise CPUID decides the actual backend.
 FRAMES = 660
 # Keys typed before the shell is up (about frame 120: fs checks the boot
@@ -155,10 +155,10 @@ class ShellTests(unittest.TestCase):
     def test_free_reports_installed_memory(self):
         # The kernel takes the sizes from the BMC (spec_BMC_DMAC.md §1.5);
         # the free memory is whatever pages the processes have left.
-        self.assertEqual(self.screen('free\\n', config='memory:\n  ram_mib: 12\n  vram_mib: 8\n'),
+        self.assertEqual(self.screen('free\\n', config='memory:\n  ram_mib: 20\n  vram_mib: 8\n'),
                          BANNER + [
             '/> free',
-            '   12288 KiB total',
+            '   20480 KiB total',
             self.free_line(0),
             '    8192 KiB VRAM',
             '    1024 KiB PCMRAM',
@@ -249,6 +249,19 @@ class ShellTests(unittest.TestCase):
             '/>',
         ])
 
+    def test_keymap(self):
+        # The testbench types US keys; ja_JP reinterprets the same usages as
+        # JIS keys ([ -> @, = -> ^, Shift+- -> =). Keys are decoded when typed,
+        # so each batch waits for the previous command. Typing "_" (Shift+-)
+        # cannot restore en_US here: on JIS it is Shift+Ro, which the
+        # testbench cannot type.
+        rows = self.screen('keymap\\n', 'echo [=-\\n', 'keymap fr_FR\\n', 'keymap ja_JP\\n', 'keymap\\n',
+                           'echo [=-\\n', step=40)
+        self.assertEqual(rows[2:], [
+            '/> keymap', 'en_US', '/> echo [=-', '[=-',
+            '/> keymap fr_FR', 'usage: keymap [en_US|ja_JP]',
+            '/> keymap ja_JP', '/> keymap', 'ja_JP', '/> echo @^-', '@^-', '/>'])
+
     def test_ls(self):
         # §10.3, §10.4: names sorted ignoring case, -l with the totals, a
         # file path lists just that file, errors use the §11.1 format.
@@ -275,6 +288,22 @@ class ShellTests(unittest.TestCase):
         vol = fs2.Volume(bytearray((self.last_run / 'disk.img').read_bytes()), allow_dirty=True)
         self.assertEqual(vol.read(vol.resolve('/list.txt')), b'a.txt\nB.txt\n')
         self.assertEqual(vol.read(vol.resolve('/empty.txt')), b'')
+
+    def test_tree(self):
+        # §10.3: ASCII branches, siblings sorted like ls (case folded),
+        # nested prefixes, -d lists directories only, totals cover every path,
+        # errors use the §11.1 format and do not stop the other paths.
+        rows = self.screen('mkdir /t\\n', 'mkdir /t/Sub\\n', 'mkdir /t/empty\\n',
+                           'echo a > /t/b.txt\\n', 'echo a > /t/Sub/x.txt\\n',
+                           'tree /t\\n', 'tree -d /t\\n')
+        text = '\n'.join(rows)
+        self.assertIn('/> tree /t\n/t\n|-- b.txt\n|-- empty\n`-- Sub\n    `-- x.txt\n\n2 directories, 2 files', text)
+        self.assertIn('/> tree -d /t\n/t\n|-- empty\n`-- Sub\n\n2 directories', text)
+        rows = self.screen('echo a > /f.txt\\n', 'tree /nope /f.txt\\n', 'tree -x\\n')
+        self.assertIn('tree: /nope: not found (-10)', rows)
+        self.assertIn('/f.txt', rows)
+        self.assertIn('0 directories, 1 file', rows)
+        self.assertIn('usage: tree [-d] [path...]', rows)
 
     def test_ls_column_width(self):
         long_name = 'b' * 68
@@ -484,9 +513,14 @@ class ShellTests(unittest.TestCase):
 
     def test_line_editing_and_history(self):
         # §9.2: arrows, Home, End, Backspace, Delete, history and Ctrl+C.
+        # Lines typed ahead are edited in order, but the console takes Ctrl+C
+        # as soon as the key arrives (§8.4): it must come after the earlier
+        # commands have finished and "echo nope" is on the line, or it would
+        # kill a running command instead, depending on guest speed.
         self.assertEqual(self.screen(
             'echo wrld\\L\\L\\Lo\\n', 'xecho hi\\H\\X\\E!\\n', 'echo abcd\\b\\bef\\n', '\\n',
-            '\\U\\U\\n', '\\U\\U\\U\\D\\n', 'echo nope\\L\\L\\C', 'echo $?\\n'), BANNER + [
+            '\\U\\U\\n', '\\U\\U\\U\\D\\n', 'echo nope\\L\\L', '\\C', 'echo $?\\n',
+            at_frames=[30, 36, 42, 48, 54, 60, 66, 430, 436]), BANNER + [
             '/> echo world',
             'world',
             '/> echo hi!',
@@ -521,16 +555,18 @@ class ShellTests(unittest.TestCase):
         # MEM depends on the build. After spawn, fnd__exec frees its images
         # before the shell calls wait. A time-slice expiry in that cleanup
         # lets ps snapshot the ready shell (RUN) before it blocks in wait.
-        # The pipe service is pid 4, which shifts the later pids by one.
-        pipe = [r'    4      0 BLOCK    1 +[1-9][0-9]*K pipe']
+        # The pipe and netfs services are pids 4 and 5, which shift the
+        # later pids by two.
+        pipe = [r'    4      0 BLOCK    1 +[1-9][0-9]*K pipe', r'    5      0 BLOCK    1 +[1-9][0-9]*K netfs',
+                r'    6      0 BLOCK    1 +[1-9][0-9]*K guisrv']
         shift = len(pipe)
         patterns = [r'    1      0 BLOCK    1 +[1-9][0-9]*K console',
                     r'    2      0 BLOCK    1 +[1-9][0-9]*K disk',
                     r'    3      0 BLOCK    1 +[1-9][0-9]*K fs',
                     *pipe,
-                    r'    %d      0 BLOCK    1 +[1-9][0-9]*K init' % (4 + shift),
-                    r'    %d      %d (RUN  |BLOCK)    2 +[1-9][0-9]*K shell' % (6 + shift, 4 + shift),
-                    r'    %d      %d RUN      2 +[1-9][0-9]*K ps' % (7 + shift, 6 + shift)]
+                    r'%5d %6d BLOCK    1 +[1-9][0-9]*K init' % (4 + shift, 0),
+                    r'%5d %6d (RUN  |BLOCK)    2 +[1-9][0-9]*K shell' % (6 + shift, 4 + shift),
+                    r'%5d %6d RUN      2 +[1-9][0-9]*K ps' % (7 + shift, 6 + shift)]
         self.assertEqual(len(rows), 14 + shift, rows)
         for row, pattern in zip(rows[7:], patterns):
             self.assertRegex(row, '^' + pattern + '$')
@@ -543,9 +579,9 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(rows[5:7], [self.mem_line(4096),
                                     '  CPU%   PID PARENT STATE PRIO     MEM NAME'])
         # /bin/top runs beside the services, init and the shell, busiest first.
-        shift = 1 # the pipe service
+        shift = 3 # the pipe, netfs and guisrv services
         names = sorted(row.split()[-1] for row in rows[7:13 + shift])
-        self.assertEqual(names, sorted(['console', 'disk', 'fs', 'init', 'pipe', 'shell', 'top']))
+        self.assertEqual(names, sorted(['console', 'disk', 'fs', 'init', 'pipe', 'netfs', 'guisrv', 'shell', 'top']))
         for row in rows[7:13 + shift]:
             self.assertRegex(row, r'^ +\d+\.\d% +\d+ +\d+ (RUN  |BLOCK) +[12] +[1-9][0-9]*K \w+$')
         self.assertEqual(rows[13 + shift:], ['/> echo done', 'done', '/>'])

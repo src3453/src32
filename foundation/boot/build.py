@@ -29,7 +29,7 @@ is what a CPU without Extension V runs; otherwise it uses virtual memory when
 CPUID reports V (doc/foundation_vm_plan.md).
 
 Outputs:
-  root/           /bin/*.wax (the shell and the commands), /lib/fnd.1.wal, /lib/lzma.1.wal, /lib/rle.1.wal, /lib/code.1.wal and /lib/sgc.1.wal
+  root/           /bin/*.wax (the shell and the commands), /lib/fnd.1.wal, /lib/lzma.1.wal, /lib/rle.1.wal, /lib/code.1.wal, /lib/crypt.1.wal, /lib/sgc.1.wal, /lib/gui.1.wal, /lib/cnet.1.wal and /lib/l3p.1.wal
   foundation.wax  kernel + module-only FNDBOOT as a block at 0x200000; the host
                   loads it directly (§11 without stage1) and fs mounts IDC slot 0 as "/"
   kernel.bin      kernel raw image for 0x00010000, entered by stage1
@@ -59,6 +59,7 @@ sys.path.insert(0, str(ROOT / "tools/fs2"))
 sys.path.insert(0, str(ROOT / "tools/wax"))
 import fndboot  # noqa: E402
 import wide_font  # noqa: E402
+import gui_font  # noqa: E402
 import tang_font  # noqa: E402
 import fs2  # noqa: E402
 import wax  # noqa: E402
@@ -78,8 +79,8 @@ BOOT_BLOCKS = fndboot.MAX_SIZE // fs2.BLOCK
 DISK_INODES = 256
 MODE_EXEC = 0x003D  # owner RWX, other RX (doc/spec_FS2.md §8): /bin and /lib
 
-COMMANDS = ["cat", "clear", "cp", "echo", "free", "hex", "ls", "mkdir", "mode", "mv", "ps", "pwd", "rm", "rmdir", "top",
-            "uname", "tinybasic", "chip8", "bmpview", "sgubplay", "wavplay"]
+COMMANDS = ["cat", "clear", "cp", "echo", "free", "hex", "keymap", "ls", "mkdir", "mode", "mv", "ps", "pwd", "rm", "rmdir", "top",
+            "tree", "uname", "tinybasic", "pika", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "netfs", "desktop", "calc", "about", "terminal", "files"]
 
 INCLUDES = ["-I", str(ROOT / "sdk/cpt32/include"), "-I", str(FOUNDATION / "include"),
             "-I", str(FOUNDATION / "lib/fnd")]
@@ -89,14 +90,29 @@ LIBFND = [FOUNDATION / "lib/fnd" / name for name in ("start.c", "mem.c", "strerr
 LIBFND_PROC = FOUNDATION / "lib/fnd/proc.c"
 # Only the WAL exports it; static users (fs, whose slot is nearly full) leave it out.
 LIBFND_RENAME = FOUNDATION / "lib/fnd/rename.c"
-KERNEL = [FOUNDATION / "kernel" / name for name in ("sched.c", "proc.c", "mm.c", "trap.c", "ipc.c", "fb.c", "sgu.c", "sgc.c", "pec.c", "blk.c", "wax.c",
+KERNEL = [FOUNDATION / "kernel" / name for name in ("sched.c", "proc.c", "mm.c", "trap.c", "ipc.c", "fb.c", "sgu.c", "sgc.c", "vpu.c", "pec.c", "input.c", "cnet.c", "blk.c", "wax.c",
                                                      "fndboot.c")]
 LZMA_DIR = FOUNDATION / "lib/lzma"
 SGC_DIR = FOUNDATION / "lib/sgc"
 # Commands that import /lib/sgc.1.wal (libsgc) as well as fnd.
-SGC_COMMANDS = {"chip8"}
+SGC_COMMANDS = {"chip8", "uxn"}
+CNET_DIR = FOUNDATION / "lib/cnet"
+# Commands that import /lib/gui.1.wal (libgui) as well as fnd: the desktop and its applications.
+GUI_COMMANDS = {"desktop", "calc", "about", "terminal", "files"}
+# Commands that import /lib/cnet.1.wal (libcnet) as well as fnd.
+CNET_COMMANDS = {"cnet"}
+L3P_DIR = FOUNDATION / "lib/l3p"
+# Commands that import /lib/l3p.1.wal (libl3p) as well as fnd. They link lib/cnet/cnet.c in for the
+# address helpers instead of importing cnet: fnd + cnet + l3p would exceed the 8 regions of a process.
+L3P_COMMANDS = {"telnet", "ssh", "netfs"}
+# Commands that import /lib/pika.1.wal (libpika) as well as fnd.
+PIKA_COMMANDS = {"pika"}
+# Optional WALs under /lib (fnd is always built). Selected with --libs.
+LIBS = ["lzma", "rle", "code", "crypt", "sgc", "gui", "cnet", "l3p", "pika"]
 RLE_DIR = FOUNDATION / "lib/rle"
 CODE_DIR = FOUNDATION / "lib/code"
+CRYPT_DIR = FOUNDATION / "lib/crypt"
+GUI_DIR = FOUNDATION / "lib/gui"
 FS = [FOUNDATION / "fs" / name for name in ("main.c", "fs2.c", "vfs.c", "server.c", "dsfs.c")]
 # KAN-38 temporary boot mitigation. Set to 1 to restore the full §10 scan.
 FS2_FULL_MOUNT_CHECK = 0
@@ -109,7 +125,10 @@ def driver(sources, output, args, *extra):
                "-j", "1", *extra, "-o", str(output)]
     if args.clang:
         command[2:2] = ["--clang", args.clang]
-    subprocess.run(command, check=True)
+    if args.artifact_cache:
+        args.artifact_cache.run(command, output)
+    else:
+        subprocess.run(command, check=True)
     return output
 
 
@@ -122,11 +141,11 @@ def static(sources, output, args, *extra, stack=STACK, heap=0):
     return driver([*sources, *LIBFND], output, args, "--wax3", "--page-align", *layout(stack, heap), *extra)
 
 
-def program(sources, output, args, image_id, fnd, *libs, heap=0):
+def program(sources, output, args, image_id, fnd, *libs, heap=0, stack=STACK):
     """A WAX v3 that imports the WAL fnd, and any other WALs in libs."""
     imports = [arg for lib in (fnd, *libs) for arg in ("--import-wal", lib)]
     return driver(sources, output, args, "--wax3", "--page-align", "--image-id", image_id, *imports,
-                  *layout(heap=heap))
+                  *layout(stack, heap))
 
 
 def embed(name, data):
@@ -193,6 +212,17 @@ def external_bins(directories):
     return files
 
 
+def parse_selection(parser, option, text, available):
+    """A comma-separated subset of available, in the canonical order; None selects everything."""
+    if text is None:
+        return list(available)
+    names = [name.strip() for name in text.split(",") if name.strip()]
+    unknown = sorted(set(names) - set(available))
+    if unknown:
+        parser.error(f"{option}: unknown {', '.join(unknown)} (available: {', '.join(available)})")
+    return [name for name in available if name in names]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("out", type=Path)
@@ -205,12 +235,20 @@ def main(argv=None):
     parser.add_argument("--ramdisk", choices=("sdram0-split", "sdram1"), default="sdram0-split",
                         help="Tang Console RAM disk: split SDRAM0 16+16 MiB (default), or separate 32 MiB SDRAM1")
     parser.add_argument("--clang")
+    parser.add_argument("--cache-dir", type=Path, default=os.environ.get("FND_ARTIFACT_CACHE") or None,
+                        help="reuse compiler outputs from this directory (default: FND_ARTIFACT_CACHE or disabled)")
     parser.add_argument("-j", "--jobs", type=int, default=0, metavar="N",
                         help="parallel driver processes (default: CPU count; the images do not depend on N)")
     parser.add_argument("--stop-ticks", type=int)
     parser.add_argument("--root", type=Path, help="host directory copied into the disk root (e.g. root/bin/*.wax)")
     parser.add_argument("--bin-dir", type=Path, action="append", default=[], metavar="DIR",
                         help="add direct *.wax children to /bin after --root; repeatable, later directories win")
+    parser.add_argument("--commands", metavar="LIST",
+                        help="comma-separated /bin commands to build (default: all; empty for none). "
+                             "The shell is always built. Available: " + ", ".join(COMMANDS))
+    parser.add_argument("--libs", metavar="LIST",
+                        help="comma-separated optional /lib WALs to build (default: all; empty for none). "
+                             "fnd is always built. Available: " + ", ".join(LIBS))
     parser.add_argument("--disk-blocks", type=int, default=DISK_BLOCKS, help=f"disk size in blocks (default {DISK_BLOCKS})")
     level = parser.add_mutually_exclusive_group()
     for n in range(3):
@@ -222,6 +260,19 @@ def main(argv=None):
         parser.error('--root-drive microsd requires --platform tang-console')
     if args.console == "uart" and not fpga:
         parser.error("--console uart requires --platform tang-console")
+    commands = parse_selection(parser, "--commands", args.commands, COMMANDS)
+    libs = parse_selection(parser, "--libs", args.libs, LIBS)
+    for name in commands:
+        if name in SGC_COMMANDS and "sgc" not in libs:
+            parser.error(f"--commands {name} imports /lib/sgc.1.wal; add sgc to --libs")
+        if name in GUI_COMMANDS and "gui" not in libs:
+            parser.error(f"--commands {name} imports /lib/gui.1.wal; add gui to --libs")
+        if name in CNET_COMMANDS and "cnet" not in libs:
+            parser.error(f"--commands {name} imports /lib/cnet.1.wal; add cnet to --libs")
+        if name in L3P_COMMANDS and "l3p" not in libs:
+            parser.error(f"--commands {name} imports /lib/l3p.1.wal; add l3p to --libs")
+        if name in PIKA_COMMANDS and "pika" not in libs:
+            parser.error(f"--commands {name} imports /lib/pika.1.wal; add pika to --libs")
     uart_only = fpga and args.console == "uart"
     ramdisk_bytes = 0x01000000 if args.ramdisk == "sdram0-split" else 0x02000000
     if fpga and args.disk_blocks > ramdisk_bytes // 512:
@@ -230,10 +281,26 @@ def main(argv=None):
         bins = external_bins(args.bin_dir)
     except (OSError, ValueError) as error:
         parser.error(str(error))
+    args.artifact_cache = None
+    if args.cache_dir:
+        from artifact_cache import ArtifactCache
+        if any(args.cache_dir.resolve().is_relative_to(tree.resolve())
+               for tree in (args.out / "root", args.root) if tree is not None):
+            parser.error("--cache-dir must be outside the trees copied into the disk image")
+        try:
+            args.artifact_cache = ArtifactCache(args.cache_dir, args.clang)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+    cached_run = args.artifact_cache.run if args.artifact_cache else None
     out = args.out
     root = out / "root"
     (root / "bin").mkdir(parents=True, exist_ok=True)
     (root / "lib").mkdir(parents=True, exist_ok=True)
+    # OUT is reused between builds: drop what an earlier build left for modules that are not selected now.
+    for name in set(COMMANDS) - set(commands):
+        (root / "bin" / f"{name}.wax").unlink(missing_ok=True)
+    for name in set(LIBS) - set(libs):
+        (root / "lib" / f"{name}.1.wal").unlink(missing_ok=True)
     services = FOUNDATION / "services"
 
     jobs = args.jobs if args.jobs > 0 else (os.cpu_count() or 1)
@@ -247,17 +314,22 @@ def main(argv=None):
     lzma_spec = importlib.util.spec_from_file_location("lzma_build", LZMA_DIR / "build.py")
     lzma_build = importlib.util.module_from_spec(lzma_spec)
     lzma_spec.loader.exec_module(lzma_build)
-    lzma_job = pool.submit(lzma_build.build, out / "lzma", args.clang, args.optimization)
+    lzma_job = None if "lzma" not in libs else pool.submit(lzma_build.build, out / "lzma", args.clang, args.optimization, run=cached_run)
     # /lib/rle.1.wal: PackBits RLE (lib/rle, WAL "rle" 1.0), also self-contained. Both follow conde.
     rle_spec = importlib.util.spec_from_file_location("rle_build", RLE_DIR / "build.py")
     rle_build = importlib.util.module_from_spec(rle_spec)
     rle_spec.loader.exec_module(rle_build)
-    rle_job = pool.submit(rle_build.build, out / "rle", args.clang, args.optimization)
+    rle_job = None if "rle" not in libs else pool.submit(rle_build.build, out / "rle", args.clang, args.optimization, run=cached_run)
     # /lib/code.1.wal: character code conversion (lib/code, WAL "code" 1.0), also self-contained.
     code_spec = importlib.util.spec_from_file_location("code_build", CODE_DIR / "build.py")
     code_build = importlib.util.module_from_spec(code_spec)
     code_spec.loader.exec_module(code_build)
-    code_job = pool.submit(code_build.build, out / "code", args.clang, args.optimization)
+    code_job = None if "code" not in libs else pool.submit(code_build.build, out / "code", args.clang, args.optimization, run=cached_run)
+    # /lib/crypt.1.wal: ChaCha20, Poly1305, AEAD, SHA-256, HMAC/HKDF and X25519 (ABI 1.1), self-contained.
+    crypt_spec = importlib.util.spec_from_file_location("crypt_build", CRYPT_DIR / "build.py")
+    crypt_build = importlib.util.module_from_spec(crypt_spec)
+    crypt_spec.loader.exec_module(crypt_build)
+    crypt_job = None if "crypt" not in libs else pool.submit(crypt_build.build, out / "crypt", args.clang, args.optimization, run=cached_run)
 
     kernel_args = ["--origin", hex(KERNEL_LOAD), "--stack-top", hex(KERNEL_STACK_TOP)]
     if fpga:
@@ -302,30 +374,71 @@ def main(argv=None):
                                "-I", str(FOUNDATION / "fs"), stack=FS_STACK)),
         dict(name="pipe", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
              image=pool.submit(static, [services / "pipe/main.c"], out / "pipe.wax", args)),
+        # netfs (doc/spec_NET_FP.md §11): /net over CFP. It links libl3p and libcnet in.
+        dict(name="netfs", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
+             image=pool.submit(static, [services / "netfs/main.c", L3P_DIR / "l3p.c", CNET_DIR / "cnet.c"],
+                               out / "netfs.wax", args)),
+        # guisrv (doc/spec_Foundation_gui.md §5): the display server. It holds /dev/fb0 only while a window
+        # exists. The window buffers and the 300 KB shadow screen come from its heap.
+        dict(name="guisrv", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
+             image=pool.submit(static, [services / "gui/main.c", GUI_DIR / "gui.c"], out / "guisrv.wax", args,
+                               "-I", str(services / "gui"),
+                               "-I", str(gui_font.write_header(out / "guisrv/gui_font.h").parent),
+                               heap=0x200000)) if not fpga else None,
         dict(name="init", priority=FND_PRIO_SERVICE, caps=0,
              image=pool.submit(static, [services / "init/main.c", LIBFND_PROC], out / "init.wax", args)),
     ]
+
+    specs = [spec for spec in specs if spec]  # the optional ones are None when not built
 
     fnd = fnd_job.result()
     # /lib/sgc.1.wal: libsgc (lib/sgc, WAL "sgc" 1.0), which imports the fnd WAL built above.
     sgc_spec = importlib.util.spec_from_file_location("sgc_build", SGC_DIR / "build.py")
     sgc_build = importlib.util.module_from_spec(sgc_spec)
     sgc_spec.loader.exec_module(sgc_build)
-    sgc_job = pool.submit(sgc_build.build, out / "sgc", fnd, args.clang, args.optimization)
+    sgc_job = pool.submit(sgc_build.build, out / "sgc", fnd, args.clang, args.optimization, run=cached_run) if "sgc" in libs else None
+    # /lib/gui.1.wal: libgui (lib/gui, WAL "gui" 1.0), the immediate-mode GUI core; it imports nothing.
+    gui_spec = importlib.util.spec_from_file_location("gui_build", GUI_DIR / "build.py")
+    gui_build = importlib.util.module_from_spec(gui_spec)
+    gui_spec.loader.exec_module(gui_build)
+    gui_job = pool.submit(gui_build.build, out / "gui", args.clang, args.optimization, run=cached_run) if "gui" in libs else None
+    # /lib/cnet.1.wal: libcnet (lib/cnet, WAL "cnet" 1.1), datagram sockets over /dev/cnet.
+    cnet_spec = importlib.util.spec_from_file_location("cnet_build", CNET_DIR / "build.py")
+    cnet_build = importlib.util.module_from_spec(cnet_spec)
+    cnet_spec.loader.exec_module(cnet_build)
+    cnet_job = pool.submit(cnet_build.build, out / "cnet", fnd, args.clang, args.optimization, run=cached_run) if "cnet" in libs else None
+    # /lib/l3p.1.wal: libl3p (lib/l3p, WAL "l3p" 1.0), the L3P transport; it imports fnd only.
+    l3p_spec = importlib.util.spec_from_file_location("l3p_build", L3P_DIR / "build.py")
+    l3p_build = importlib.util.module_from_spec(l3p_spec)
+    l3p_spec.loader.exec_module(l3p_build)
+    l3p_job = pool.submit(l3p_build.build, out / "l3p", fnd, args.clang, args.optimization,
+                          run=cached_run) if "l3p" in libs else None
+    # /lib/pika.1.wal: PikaPython (lib/pika, WAL "pika" 1.0), which imports fnd.
+    pika_spec = importlib.util.spec_from_file_location("pika_build", FOUNDATION / "lib/pika/build.py")
+    pika_build = importlib.util.module_from_spec(pika_spec)
+    pika_spec.loader.exec_module(pika_build)
+    pika_job = pool.submit(pika_build.build, out / "pika", fnd, args.clang, args.optimization,
+                           run=cached_run) if "pika" in libs else None
     program_jobs = [pool.submit(program, [FOUNDATION / "shell/shell.c"], root / "bin/shell.wax", args,
                                 "foundation.shell", fnd)]
     # The commands that import libsgc go last, so the others start while it builds.
-    for name in sorted(COMMANDS, key=lambda name: name in SGC_COMMANDS):
-        libs = [sgc_job.result()] if name in SGC_COMMANDS else []
+    for name in sorted(commands, key=lambda name: name in SGC_COMMANDS or name in GUI_COMMANDS or name in CNET_COMMANDS or name in L3P_COMMANDS or name in PIKA_COMMANDS):
+        libs = ([sgc_job.result()] if name in SGC_COMMANDS else []) + ([gui_job.result()] if name in GUI_COMMANDS else []) + \
+               ([cnet_job.result()] if name in CNET_COMMANDS else []) + ([l3p_job.result()] if name in L3P_COMMANDS else []) + \
+               ([pika_job.result()] if name in PIKA_COMMANDS else [])
         sources = [FOUNDATION / "bin" / f"{name}.c", FOUNDATION / "bin/cmd.c"]
         if name == "sgubplay":
             sources.append(ROOT / "sdk/cpt32/src/sgub.c")
+        if name in L3P_COMMANDS:
+            sources.append(CNET_DIR / "cnet.c")
         program_jobs.append(pool.submit(program, sources,
-                                        root / "bin" / f"{name}.wax", args, f"foundation.{name}", fnd, *libs))
-    shutil.copyfile(lzma_job.result(), root / "lib/lzma.1.wal")
-    shutil.copyfile(sgc_job.result(), root / "lib/sgc.1.wal")
-    shutil.copyfile(rle_job.result(), root / "lib/rle.1.wal")
-    shutil.copyfile(code_job.result(), root / "lib/code.1.wal")
+                                        root / "bin" / f"{name}.wax", args, f"foundation.{name}", fnd, *libs,
+                                        stack=0x20000 if name in PIKA_COMMANDS else STACK))
+    for name, job in (("lzma", lzma_job), ("sgc", sgc_job), ("rle", rle_job), ("code", code_job),
+                      ("crypt", crypt_job), ("gui", gui_job), ("cnet", cnet_job), ("l3p", l3p_job),
+                      ("pika", pika_job)):
+        if job is not None:
+            shutil.copyfile(job.result(), root / f"lib/{name}.1.wal")
     for job in program_jobs:
         job.result()
     modules = [dict(spec, image=spec["image"].result().read_bytes()) for spec in specs]
@@ -348,7 +461,7 @@ def main(argv=None):
     for tree in (root, args.root):
         for host in sorted(p for p in tree.rglob("*") if p.is_file()) if tree else ():
             path = "/" + host.relative_to(tree).as_posix()
-            files[path] = (host.read_bytes(), MODE_EXEC if path.startswith(("/bin/", "/lib/")) else None)
+            files[path] = (host.read_bytes(), MODE_EXEC if path.startswith(("/bin/", "/lib/")) or path.endswith(".wax") else None)
     overlay_files(files, bins)
     disk = out / "foundation.img"
     temporary = disk.with_name(disk.name + ".tmp")

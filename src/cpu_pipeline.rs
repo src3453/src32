@@ -133,6 +133,7 @@ struct IdEx {
     pc: u32,
     mode: InstructionMode,
     decoded: Decoded,
+    predicted_taken: bool,
     // GPR numbers (already short-mapped). [src, valid-count]
     srcs: [usize; 3],
     n_srcs: u8,
@@ -215,6 +216,7 @@ struct SpinState {
     mem_wb: MemWb,
     ex_cycles_left: u32,
     ex_armed: bool,
+    cache_stall: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -224,7 +226,15 @@ struct SpinProbe {
     instructions: u128,
     stalls: u128,
     flushes: u128,
+    /// Correctly predicted taken backward branches (loop heads that cause no flush).
+    predicted_loops: u128,
+    /// L1 (I hits, I misses, D hits, D misses) at the probe.
+    cache_stats: (u32, u32, u32, u32),
     effectful_accesses: u64,
+    dma: crate::bus::DmaMark,
+    /// Loop iterations this probe was kept across because only the DMA state
+    /// differed: a 2-phase beat and an odd-cycle loop repeat every 2 iterations.
+    dma_retries: u8,
     quiet_until: Option<u128>,
 }
 
@@ -240,6 +250,8 @@ struct SpinDetector {
     last_flushes: u128,
     /// Whether the latest taken redirect jumped to or before its branch.
     backward_redirect: bool,
+    /// Taken backward branches that the fetch stage had predicted: no flush, but a loop head too.
+    predicted_loops: u128,
     probes: [Option<SpinProbe>; SPIN_PROBES],
     next_probe: usize,
     skipped_cycles: u128,
@@ -306,6 +318,7 @@ fn invalid_id_ex() -> IdEx {
         pc: 0,
         mode: InstructionMode::Normal,
         decoded: Decoded::Normal(Instruction::Nop),
+        predicted_taken: false,
         srcs: [0; 3],
         n_srcs: 0,
         dest: None,
@@ -584,10 +597,41 @@ impl PipelineCpu {
         self.cache.borrow_mut().miss_penalty = cycles;
     }
 
+    /// Time Main RAM accesses like the FPGA SDRAM (`doc/spec_SDRAM_timing.md`);
+    /// `None` restores the untimed memory. Spin fast-forward is turned off
+    /// while a model is attached: skipped loops would not reach the memory.
+    pub fn set_sdram(&mut self, sdram: Option<crate::sdram::SdramTiming>) {
+        self.set_spin_fast_forward(sdram.is_none());
+        self.cache.borrow_mut().set_sdram(sdram);
+    }
+
+    /// The attached SDRAM model's (model, parameters, statistics).
+    pub fn sdram_report(
+        &self,
+    ) -> Option<(
+        crate::sdram::TimingModel,
+        crate::sdram::SdramParams,
+        crate::sdram::SdramStats,
+    )> {
+        let cache = self.cache.borrow();
+        let sdram = cache.sdram()?;
+        Some((sdram.model(), sdram.params(), sdram.stats()))
+    }
+
+    /// Clock of the next memory access: earlier stalls of this tick come first.
+    fn memory_clock(&self) -> u64 {
+        (self.cycles + u128::from(self.cache_stall)) as u64
+    }
+
     /// L1 counters: (I hits, I misses, D hits, D misses).
     pub fn cache_stats(&self) -> (u32, u32, u32, u32) {
         let c = self.cache.borrow();
-        (c.read_reg(0x10), c.read_reg(0x14), c.read_reg(0x18), c.read_reg(0x1C))
+        (
+            c.read_reg(0x10),
+            c.read_reg(0x14),
+            c.read_reg(0x18),
+            c.read_reg(0x1C),
+        )
     }
 
     pub fn stall_cycles(&self) -> u128 {
@@ -707,6 +751,22 @@ impl PipelineCpu {
 
     pub fn reset_expansion_card_debug_stats(&mut self) {
         self.bus.reset_expansion_card_debug_stats();
+    }
+
+    pub fn expansion_card_ui(
+        &mut self,
+        slot: u8,
+    ) -> Option<Vec<crate::devices::expansion::ExpansionUiItem>> {
+        self.bus.expansion_card_ui(slot)
+    }
+
+    pub fn expansion_card_ui_event(
+        &mut self,
+        slot: u8,
+        id: i32,
+        event: crate::devices::expansion::ExpansionUiEvent,
+    ) {
+        self.bus.expansion_card_ui_event(slot, id, event);
     }
 
     pub fn read_debug_mem_u8(&mut self, addr: u32) -> Option<u8> {
@@ -2007,7 +2067,11 @@ impl PipelineCpu {
                 let v = match em.mem_size {
                     1 | 2 | 4 => {
                         let pa = self.sys.physical(em.mem_addr);
-                        self.cache_stall += self.cache.borrow_mut().load(pa);
+                        let now = self.memory_clock();
+                        let mut cache = self.cache.borrow_mut();
+                        cache.set_now(now);
+                        self.cache_stall += cache.load(pa);
+                        drop(cache);
                         self.sys
                             .read_data(&mut self.bus, em.mem_addr, u32::from(em.mem_size))
                     }
@@ -2017,7 +2081,11 @@ impl PipelineCpu {
                 next_mem_wb.writeback = true;
             } else if em.is_store && em.mem_size != 0 {
                 let pa = self.sys.physical(em.mem_addr);
-                self.cache.borrow_mut().store(pa);
+                let now = self.memory_clock();
+                let mut cache = self.cache.borrow_mut();
+                cache.set_now(now);
+                self.cache_stall += cache.store(pa);
+                drop(cache);
                 match em.mem_size {
                     4 => self
                         .sys
@@ -2143,9 +2211,25 @@ impl PipelineCpu {
             if let Some((target, _)) = redir {
                 // Loop heads for the spin detector are backward redirects.
                 self.spin.backward_redirect = target <= self.id_ex.pc;
+                if self.id_ex.predicted_taken && self.spin.backward_redirect {
+                    // Predicted correctly: no flush, but the same loop head.
+                    self.spin.predicted_loops += 1;
+                }
             }
             next_ex_mem = em;
-            redirect = redir;
+            redirect = if self.id_ex.predicted_taken {
+                if redir.is_some() {
+                    None
+                } else {
+                    let size = match self.id_ex.mode {
+                        InstructionMode::Normal => INSN_SIZE,
+                        InstructionMode::Short => SHORT_INSN_SIZE,
+                    };
+                    Some((self.id_ex.pc.wrapping_add(size), self.id_ex.mode))
+                }
+            } else {
+                redir
+            };
         }
         if let Some(start) = execute_start {
             self.record_profile_time::<PROFILE>(CpuProfileStage::Execute, start.elapsed());
@@ -2164,6 +2248,27 @@ impl PipelineCpu {
         }
         if let Some(start) = decode_start {
             self.record_profile_time::<PROFILE>(CpuProfileStage::Decode, start.elapsed());
+        }
+
+        // Predict only conditional backward branches. An older EX redirect
+        // always wins over a prediction from a younger instruction.
+        if redirect.is_none() && next_id_ex.valid && next_id_ex.exception.is_none() {
+            let offset = match next_id_ex.decoded {
+                Decoded::Normal(Instruction::Beq { offset, .. } | Instruction::Bne { offset, .. })
+                    if offset < 0 => Some(offset),
+                Decoded::Short(ShortInstruction::Bz { offset, .. } | ShortInstruction::Bnz { offset, .. })
+                    if offset < 0 => Some(offset as i16),
+                _ => None,
+            };
+            if let Some(offset) = offset {
+                let size = match next_id_ex.mode {
+                    InstructionMode::Normal => INSN_SIZE,
+                    InstructionMode::Short => SHORT_INSN_SIZE,
+                };
+                self.fetch_pc = Self::branch_target(next_id_ex.pc.wrapping_add(size), offset);
+                self.fetch_mode = next_id_ex.mode;
+                next_id_ex.predicted_taken = true;
+            }
         }
 
         // ---- IF ----
@@ -2194,7 +2299,11 @@ impl PipelineCpu {
                 match self.fetch_mode {
                     InstructionMode::Normal => {
                         let pa = self.sys.physical(self.fetch_pc);
-                        self.cache_stall += self.cache.borrow_mut().fetch(pa);
+                        let now = self.memory_clock();
+                        let mut cache = self.cache.borrow_mut();
+                        cache.set_now(now);
+                        self.cache_stall += cache.fetch(pa);
+                        drop(cache);
                         let raw = self.sys.read_data(&mut self.bus, self.fetch_pc, 4);
                         next_if_id = IfId {
                             valid: true,
@@ -2207,7 +2316,11 @@ impl PipelineCpu {
                     }
                     InstructionMode::Short => {
                         let pa = self.sys.physical(self.fetch_pc);
-                        self.cache_stall += self.cache.borrow_mut().fetch(pa);
+                        let now = self.memory_clock();
+                        let mut cache = self.cache.borrow_mut();
+                        cache.set_now(now);
+                        self.cache_stall += cache.fetch(pa);
+                        drop(cache);
                         let half = self.sys.read_data(&mut self.bus, self.fetch_pc, 2) as u16;
                         next_if_id = IfId {
                             valid: true,
@@ -2338,6 +2451,7 @@ impl PipelineCpu {
             mem_wb: self.mem_wb,
             ex_cycles_left: self.ex_cycles_left,
             ex_armed: self.ex_armed,
+            cache_stall: self.cache_stall,
         }
     }
 
@@ -2348,17 +2462,22 @@ impl PipelineCpu {
             instructions: self.instructions_executed,
             stalls: self.stall_cycles,
             flushes: self.flush_events,
+            predicted_loops: self.spin.predicted_loops,
+            cache_stats: self.cache_stats(),
             effectful_accesses: self.bus.effectful_accesses(),
+            dma: self.bus.dma_mark(),
+            dma_retries: 0,
             quiet_until,
         }
     }
 
     /// Skip whole iterations of a proven spin loop. Called between ticks.
     fn skip_spin(&mut self, end_cycles: u128) -> bool {
-        if self.flush_events == self.spin.last_flushes {
+        let loop_events = self.flush_events + self.spin.predicted_loops;
+        if loop_events == self.spin.last_flushes {
             return false;
         }
-        self.spin.last_flushes = self.flush_events;
+        self.spin.last_flushes = loop_events;
         if !self.spin.backward_redirect {
             return false;
         }
@@ -2367,10 +2486,30 @@ impl PipelineCpu {
             self.spin.probes[slot] = Some(self.spin_probe(None));
             return false;
         };
-        let repeated = self.cycles > probe.cycles
+        let cpu_repeated = self.cycles > probe.cycles
             && probe.effectful_accesses == self.bus.effectful_accesses()
             && probe.state == self.spin_state()
+            // A steady iteration only hits in the L1 caches, so the tags are unchanged.
+            && probe.cache_stats.1 == self.cache_stats().1
+            && probe.cache_stats.3 == self.cache_stats().3
             && !(self.sys.ie && self.irq_pending);
+        // The DMA state is only needed once the CPU state repeated.
+        let dma = if cpu_repeated {
+            self.bus.dma_mark()
+        } else {
+            crate::bus::DmaMark::Idle
+        };
+        let repeated = cpu_repeated && self.bus.dma_repeats(&probe.dma, &dma);
+        if cpu_repeated
+            && !repeated
+            && probe.dma_retries < crate::cpu::SPIN_DMA_RETRIES
+            && self.bus.dma_may_realign(&probe.dma, &dma)
+        {
+            if let Some(probe) = self.spin.probes[slot].as_mut() {
+                probe.dma_retries += 1;
+            }
+            return false;
+        }
         if !repeated {
             self.spin.probes[slot] = Some(self.spin_probe(None));
             return false;
@@ -2386,22 +2525,36 @@ impl PipelineCpu {
         }
         let period = self.cycles - probe.cycles;
         let room = u128::from(self.bus.quiet_cycles()).min(end_cycles - self.cycles);
-        let iterations = room / period;
+        let iterations = self
+            .bus
+            .dma_spin_iterations(&probe.dma, &dma, room / period);
         if iterations == 0 {
             self.spin.probes[slot] = Some(self.spin_probe(None));
             return false;
         }
         let skipped = iterations * period;
         self.spin.skipped_cycles += skipped;
-        self.bus
-            .advance_quiet_cycles(skipped.min(u128::from(u64::MAX)) as u64);
+        self.bus.advance_spin(
+            skipped.min(u128::from(u64::MAX)) as u64,
+            &probe.dma,
+            &dma,
+            iterations,
+        );
         self.cycles += skipped;
         self.running_cycles += skipped;
         self.instructions_executed +=
             iterations * (self.instructions_executed - probe.instructions);
         self.stall_cycles += iterations * (self.stall_cycles - probe.stalls);
         self.flush_events += iterations * (self.flush_events - probe.flushes);
-        self.spin.last_flushes = self.flush_events;
+        self.spin.predicted_loops +=
+            iterations * (self.spin.predicted_loops - probe.predicted_loops);
+        let now = self.cache_stats();
+        let iterations32 = iterations as u32;
+        self.cache.borrow_mut().add_hits(
+            iterations32.wrapping_mul(now.0.wrapping_sub(probe.cache_stats.0)),
+            iterations32.wrapping_mul(now.2.wrapping_sub(probe.cache_stats.2)),
+        );
+        self.spin.last_flushes = self.flush_events + self.spin.predicted_loops;
         self.sync_register_block();
         self.spin.probes[slot] = Some(self.spin_probe(None));
         true
@@ -2416,7 +2569,12 @@ impl PipelineCpu {
             }
             let empty = self.pipeline_empty();
             self.tick_with_profile::<PROFILE>();
-            if !self.running && empty && self.pipeline_empty() && !self.bus.has_pending_dma() {
+            if !self.running
+                && empty
+                && self.pipeline_empty()
+                && self.cache_stall == 0
+                && !self.bus.has_pending_dma()
+            {
                 let remaining = end_cycles - self.cycles;
                 if remaining != 0 {
                     let remaining = remaining.min(u128::from(u64::MAX)) as u64;

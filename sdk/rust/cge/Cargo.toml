@@ -1,0 +1,9 @@
+[package]
+name = "cge"
+version = "0.1.0"
+edition = "2024"
+description = "CGE (CPT32 Game Engine) core: fixed-point math, entities, collision, asset pack reader. Hardware independent."
+publish = false
+
+[lib]
+path = "src/lib.rs"

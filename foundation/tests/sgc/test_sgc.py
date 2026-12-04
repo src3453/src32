@@ -69,3 +69,12 @@ class SgcTests(unittest.TestCase):
     def test_rect_reaches_the_display(self):
         self.run_guest('sgccheck l\\n', frames=200, running=True,
                        pixels=[(25, 32, 0xFFFFFF), (19, 32, 0), (30, 32, 0), (25, 36, 0), (0, 0, 0)])
+
+    def test_sprite_reaches_the_display(self):
+        # 8x8 sprite of texel 1 (CLUT entry 1 = white) at (50,60), then the same at 640x480, scale 2, at (100,120).
+        self.run_guest('sgccheck s\\n', frames=200, running=True,
+                       pixels=[(50, 60, 0xFFFFFF), (57, 67, 0xFFFFFF), (58, 60, 0), (49, 60, 0), (50, 68, 0)])
+
+    def test_sprite_at_high_resolution(self):
+        self.run_guest('sgccheck h\\n', frames=200, running=True,
+                       pixels=[(100, 120, 0xFFFFFF), (115, 135, 0xFFFFFF), (116, 120, 0), (99, 120, 0), (100, 136, 0)])

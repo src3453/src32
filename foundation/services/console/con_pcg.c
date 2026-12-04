@@ -7,6 +7,7 @@
  * ring row that comes back at the bottom; the cursor keeps its screen row
  * apart from the physical ring row. */
 #include "con_pcg.h"
+#include <foundation/sys.h>
 #ifdef FND_CON_UART_ONLY
 /* Keep the existing cursor/ANSI parser, without accessing VDP, VRAM or input.
  * The terminal itself renders the original bytes sent by con_uart_write. */
@@ -450,9 +451,26 @@ static uint32_t mods(void) {
     return m;
 }
 
-/* US layout: usages 30..56 without and with Shift (0 = no character). */
-static const char plain[] = "1234567890\0\0\0\0 -=[]\\\0;'`,./";
-static const char shifted[] = "!@#$%^&*()\0\0\0\0 _+{}|\0:\"~<>?";
+/* Layouts: usages 30..56 without and with Shift (0 = no character).
+ * ja_JP is the JIS keyboard. Its "]" key is usage 50 on USB but usage 49 from
+ * the GUI's scancode mapping, so both give "]". The Ro (135) and Yen (137)
+ * keys exist only there; Yen gives ASCII 0x5C like the JIS fonts show it. */
+static const char plain_us[] = "1234567890\0\0\0\0 -=[]\\\0;'`,./";
+static const char shifted_us[] = "!@#$%^&*()\0\0\0\0 _+{}|\0:\"~<>?";
+static const char plain_jp[] = "1234567890\0\0\0\0 -^@[]];:\0,./";
+static const char shifted_jp[] = "!\"#$%&'()\0\0\0\0\0 =~`{}}+*\0<>?";
+static uint32_t layout_id;
+
+uint32_t con_pcg_layout(void) {
+    return layout_id;
+}
+
+int32_t con_pcg_set_layout(uint32_t id) {
+    if (id >= FND_KBD_LAYOUTS)
+        return FND_E_BAD_ARG;
+    layout_id = id;
+    return FND_OK;
+}
 
 static uint32_t key_code(uint32_t usage) {
     switch (usage) {
@@ -491,8 +509,15 @@ static uint32_t key_char(uint32_t usage, uint32_t m) {
         /* §8.3: Ctrl with a letter reports the letter itself (Ctrl+C = 'c'). */
         return !(m & FND_MOD_CTRL) && (shift ^ caps_lock) ? ch - 32u : ch;
     }
+    int jp = layout_id == FND_KBD_JA_JP;
     if (usage >= 30u && usage <= 56u)
-        return (uint8_t)(shift ? shifted : plain)[usage - 30u];
+        return (uint8_t)(shift ? (jp ? shifted_jp : shifted_us) : (jp ? plain_jp : plain_us))[usage - 30u];
+    if (jp) {
+        if (usage == 135u) /* Ro */
+            return shift ? '_' : '\\';
+        if (usage == 137u) /* Yen */
+            return shift ? '|' : '\\';
+    }
     return 0;
 }
 
@@ -533,23 +558,38 @@ static int decode(uint32_t event, fnd_key_t *key) {
     return 1;
 }
 
-/* Takes one key press from the PeC event FIFO; 0 when it is empty.
+/* Takes one key press from the kernel's raw event feed (dev.coninput; the kernel is the only
+ * reader of the PeC event FIFO and applies the /dev/input GRAB filter); 0 when it is empty.
  * The console service polls this between messages. */
 int con_pcg_poll_key(fnd_key_t *key) {
 #if defined(FND_CON_UART_ONLY) || defined(FND_CON_TANG)
     (void)key;
     return 0;
 #else
+    static fnd_handle feed;
+    static uint32_t events[16], count, next;
     for (;;) {
-        uint32_t status = MMIO32(PEC_EVENT_STATUS);
-        if (status & 2u)
-            MMIO32(PEC_EVENT_STATUS) = 2u; /* overflow: W1C, keep reading */
-        if (!(status & 1u))
-            return 0;
-        uint32_t event = MMIO32(PEC_EVENT_DATA);
-        MMIO32(PEC_EVENT_POP) = 1u;
-        if (decode(event, key))
-            return 1;
+        while (next < count)
+            if (decode(events[next++], key))
+                return 1;
+        if (!feed) {
+            int32_t ch = fnd_sys_svc_lookup("dev.coninput");
+            if (ch < 0)
+                return 0;
+            uint32_t open_args[4] = {FND_OPEN_READ, 0, 0, 0};
+            fnd_msg open_rep;
+            fnd_status st = fnd_call((fnd_handle)ch, FND_DEV_OPEN, open_args, 0, 0, 0, 0, &open_rep);
+            fnd_sys_handle_close((uint32_t)ch);
+            if (st != FND_OK || !(open_rep.flags & FND_MSG_XFER_HANDLE) || !open_rep.a3)
+                return 0;
+            feed = (fnd_handle)open_rep.a3;
+        }
+        uint32_t args[4] = {sizeof events, 0, 0, 0};
+        fnd_msg rep;
+        count = next = 0;
+        if (fnd_call(feed, FND_ST_READ, args, 0, 0, events, sizeof events, &rep) != FND_OK)
+            return 0; /* WOULD_BLOCK: no events */
+        count = rep.len / 4u;
     }
 #endif
 }

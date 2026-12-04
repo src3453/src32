@@ -1,7 +1,8 @@
 # SRC32 Specification
-Revision 3.2 (2026-10-26)
+Revision 3.3 (2026-10-31)
 
 # Changelog
+- 3.3 (2026-10-31): Tidied up the specification, added a few missing details, and clarified some points. No ISA change.
 - 3.2 (2026-10-26): Added Extension C (split L1 instruction/data cache, micro-architectural,
   no ISA change). See `doc/spec_CPU_cache.md`. CPUID bit 10; the pipeline CPU reports `0x7BF`.
   CPU-reserved MMIO `0xFFFF0300..0xFFFF033F` holds the cache registers.
@@ -175,16 +176,36 @@ the following:
 
 - returned to an identical CPU state (registers, PC/mode, IRQ latches; on the
   Pipeline also every pipeline latch);
-- made no effectful bus access: no write, no bus error, and only reads of plain
-  memory (RAM/BIOS ROM) or of registers whose read has no side effect (DMAC
-  registers, IDC registers except DATA);
+- made no effectful bus access: no write except a store of the bytes plain
+  memory (RAM/BIOS ROM) already holds (such as a compiler's stack spill of an
+  unchanged value), no bus error, and only reads of plain memory or of
+  registers whose read has no side effect (DMAC registers except REMAIN and
+  ROWS_REMAIN of a busy channel, IDC registers except DATA);
 - caused no decode-cache fill;
-- ran entirely inside a *quiet window*: no DMA channel can request the bus, the
-  IDC cannot reach a sector deadline or abort, no timer/RTC IRQ or expansion
-  event is due, and no expansion card is installed.
+- ran entirely inside a *quiet window*: no DMA channel can request the bus
+  (except one transfer handled as below), the IDC cannot reach a sector
+  deadline or abort, no timer/RTC IRQ or expansion event is due, and no
+  expansion card is installed.
 
 Iterations are then skipped up to the end of the quiet window or of the `run`
-budget, advancing devices by the same number of cycles. Loop heads are backward
+budget, advancing devices by the same number of cycles.
+
+A loop may also be skipped while exactly one DMA channel is busy with a
+transfer that has no IDC endpoint (memory copies and BitBlt, including colour
+key and ROP), such as `dmac_wait` polling STATUS. A busy memory channel requests
+the bus on every cycle, so the number of bus operations it is granted per
+iteration depends only on the BMC state, not on the data. The iteration must
+additionally leave the BMC state (grant, wait history, round-robin position) and
+the DMAC enable, BUSY and IRQ status as they were; when only the DMA state
+differs, the comparison may span up to 4 iterations (an odd-cycle loop against
+2-operation beats). The skipped iterations' DMA operations then run back to back
+in the same order. They are limited to beats whose source and destination stay
+in mapped Main RAM/VRAM/PCMRAM, and they stop before the transfer's final
+operation (STATUS change and IRQ) and before any beat that would fail. Nothing
+is skipped when the loop accessed (read, write or instruction fetch) a 4 KiB
+page that those DMA writes may reach since the transfer started, or, on the
+Pipeline, when they may reach Main RAM (its L1 snoops DMA writes by index).
+Loop heads are backward
 control transfers (on the Pipeline, backward taken-branch redirects); the
 pending IRQ, host register/PC writes, host IRQ input changes and reset discard
 the observation. Host input is asynchronous and is not part of the window.
@@ -257,13 +278,14 @@ Bit positions:
   - Floating-point instructions (Extension F)
   - Other future extensions
 - EXTR/EXTI/EXTM use the sub-opcode (`op2`), with `op` values in the range `0x39`-`0x3B`.
+- EXTI and EXTM use a 10-bit signed immediate (`imm10`, -512 to 511) instead of the 16-bit immediate in standard formats.
 
 - EXTR:
   - `[0x39][op2:6][rd:5][rs1:5][rs2:5][rs3:5]`
 - EXTI:
-  - `[0x3A][op2:6][rd:5][rs1:5][imm16:16]`
+  - `[0x3A][op2:6][rd:5][rs1:5][imm10:10]`
 - EXTM:
-  - `[0x3B][op2:6][rd:5][base:5][off16:16]`
+  - `[0x3B][op2:6][rd:5][base:5][off10:10]`
 
 ## 4. ISA
 
@@ -466,7 +488,7 @@ Rules:
 ## 6. Memory Model (Current Emulator)
 
 - Address space: 32-bit
-- Implemented RAM: configured from 1 to 256 MiB; default 16 MiB.
+- Implemented RAM: configured from 16 to 256 MiB; default 16 MiB.
 - CPU reads and writes to unmapped addresses raise the Bus Error exception.
 - Bus Error entry records the faulting instruction address in EPC, sets CAUSE
   to `0x8002_0000`, masks interrupts, and transfers to the handler address
@@ -577,14 +599,11 @@ Implemented in this repository:
 - 16 MiB RAM-backed bus
 - CPU-reserved vector and state MMIO
 - Two-pass assembler with labels/directives
-
-Planned (future):
-
 - ROM loader/boot flow
 - Integration tests with assembled programs
 
 Planning extensions:
-V: Virtual Memory, MMU, TLB
+V: Virtual Memory, MMU, TLB (implemented, see doc/spec_CPU_vm.md)
 C: L1 Cache (implemented in the pipeline CPU, see doc/spec_CPU_cache.md)
 P: Protection/Privilege Levels (implemented, see doc/spec_CPU_priv.md)
 p: Pipelining (implemented as Extension p, see doc/spec_CPU_p.md)

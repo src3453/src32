@@ -53,9 +53,14 @@ Revision 0.1、2026-10-24。Status: **ドラフト（主要な設計判断は確
 | `0x0200–0x02FF` | ディレクトリ操作（§7） |
 | `0x0300–0x03FF` | デバイスサービスの操作（§9） |
 | `0x0400–0x04FF` | pipe サービスの操作（§9.5） |
+| `0x0500–0x05FF` | fs と netfs の間、netfs の操作（§9.7） |
 | `0x1000–0x10FF` | コンソール操作（§8） |
 | `0x1100–0x11FF` | VDPビットマップ／CLUT操作（§9.1） |
-| `0x1200–0x12FF` | SGC 状態・出力GP・リセット操作（§9.3） |
+| `0x1200–0x12FF` | SGC 状態・出力GP・リセット・スプライト・解像度（§9.3） |
+| `0x1300–0x13FF` | SGU FIFO DAC 操作（§9.2） |
+| `0x1400–0x14FF` | CNET ソケット操作（§9.6） |
+| `0x1500–0x15FF` | PeC 入力 `/dev/input`（§9.8） |
+| `0x1600–0x16FF` | VPU 3D コマンド FIFO `/dev/vpu`（§9.9） |
 | `0x8000–0xFFFEFFFF` | 各サービスの独自操作 |
 | `0xFFFF0000–` | カーネルの通知（[Foundation §8.5](spec_Foundation.md)） |
 
@@ -74,8 +79,9 @@ Revision 0.1、2026-10-24。Status: **ドラフト（主要な設計判断は確
 | -70 | `FND_E_CROSS_DEVICE` | CROSS_DEVICE。別 mount への rename |
 | -71 | `FND_E_INTERRUPTED` | Ctrl+C による入力待ちの中断（§8.4） |
 | -72 | `FND_E_NEEDS_FSCK` | DIRTY の媒体の通常 mount を拒否した（FS2 §9.1） |
+| -73 | `FND_E_STALE` | ネットワークの相手がセッションやファイルを失った（[L3P](spec_NET_L3P.md) の結合が壊れた後の操作、[CFP](spec_NET_FP.md) の無効になった fid） |
 
-- -73〜-255 は予約です。
+- -74〜-255 は予約です。
 - FS2 の EXISTS、BUSY、LIMIT、ACCESS、READ_ONLY、FORMAT、UNSUPPORTED、NO_MEDIA、IO、NOT_FOUND は、カーネルの同名のコードを使います。
 - 文字列への変換は `fnd_strerror`（§11.9）が行います。
 
@@ -292,6 +298,8 @@ SGR は `0`（属性初期化）、`1`／`22`（前景の高輝度化／解除�
 | `0x1008` | `CON_KEY_STATE` | — | `fnd_keyboard`（96 bytes）。READ 権限が必要 |
 | `0x1009` | `CON_SET_DISPLAY` | `a0` = 表示モード（§8.1.2） | — |
 | `0x100A` | `CON_GET_DISPLAY` | — | `a0` = 現在の表示モード（0／1／3） |
+| `0x100B` | `CON_SET_LAYOUT` | `a0` = キーボードレイアウト（0 = `en_US`、1 = `ja_JP`） | —。範囲外は `FND_E_BAD_ARG` |
+| `0x100C` | `CON_GET_LAYOUT` | — | `a0` = 現在のレイアウト |
 
 キーコード：
 
@@ -308,6 +316,12 @@ SGR は `0`（属性初期化）、`1`／`22`（前景の高輝度化／解除�
 
 - 範囲外の座標と色は `FND_E_BAD_ARG` です。
 - 入力の順序は、`ST_READ` と `CON_READ_KEY` で共通の 1 本の待ち行列です。両方を同時に待つクライアントがいる場合、先に届いた要求から順に満たします。
+
+キーボードレイアウトは PeC キーボードの HID usage を文字へ変換する表で、起動時は `en_US`（US 配列）です。`ja_JP` は JIS 配列で、`CON_SET_LAYOUT` 以降に押されたキーから適用されます（押下時に変換するため、すでに待ち行列にあるキーは変わりません）。設定は console サービスが保持し、全クライアントで共有します。永続化はしません。UART 入力と、物理キーの状態を返す `CON_KEY_STATE`（HID usage）には影響しません。
+
+- `ja_JP` が US と変わるキー：Shift+2 は `"`、Shift+6 は `&`、Shift+7 は `'`、Shift+8 は `(`、Shift+9 は `)`、Shift+0 は文字なし、`-` の右隣（usage 46）は `^`／Shift で `~`、usage 47 は `@`／`` ` ``、usage 48 は `[`／`{`、`]`（usage 50。GUI は scancode の都合で usage 49 として渡すため、両方）は `]`／`}`、usage 51 は `;`／`+`、usage 52 は `:`／`*`、Shift+usage 46 は `~`、Shift+`-`（usage 45）は `=`、usage 53（半角／全角）は文字なし。
+- JIS 専用キー：ろ（usage 135）は `\`／Shift で `_`、￥（usage 137）は `\`／Shift で `|`（どちらも ASCII 0x5C。字形が ￥ になるフォントでも ASCII として扱います）。
+- 英字・数字・Enter などのキーコード、Shift／CapsLock／Ctrl の扱いは両レイアウトで共通です。
 
 `<foundation/keyboard.h>` の `fnd_con_key_state` は物理 HID page 7 の usage 0〜255 を返します。
 構造体は `uint32_t down[8], pressed[8], released[8]` の順で、usage `u` は word `u/32` の bit `u%32` です。
@@ -354,15 +368,25 @@ SGR は `0`（属性初期化）、`1`／`22`（前景の高輝度化／解除�
 | op | 名前 | 要求 | 応答 |
 |---|---|---|---|
 | `0x1100` | `FB_GET_INFO` | — | データ = `fnd_fb_info`（24 bytes） |
-| `0x1101` | `FB_SET_FORMAT` | `a0` = 0 INDEX8／1 RGB555／2 RGB888 | 位置を0へ戻す。画素は消去しない |
+| `0x1101` | `FB_SET_FORMAT` | `a0` = 0 INDEX8／1 RGB555／2 RGB888／3 INDEX8 640×480 | 位置を0へ戻す。画素は消去しない |
 | `0x1102` | `FB_CLUT_READ` | `a0` = 先頭エントリ、`a1` = 件数 | RGB888列（件数×3 bytes） |
 | `0x1103` | `FB_CLUT_WRITE` | `a0` = 先頭エントリ、`a1` = 件数、データ = RGB888列 | `a0` = 書いたbyte数 |
+| `0x1104` | `FB_WAIT_VSYNC` | `a0` = 前回受け取った通し番号、`a1` = タイムアウト（tick、`FND_FOREVER` 可） | `a0` = 現在の通し番号 |
+| `0x1105` | `FB_BLIT` | データ = 記述子 `fnd_fb_blit`（44 bytes）＋ `DATA` のときは w×h の画素 | `a0` = 1（DMAC が実行）／0（CPU が実行） |
+
+`FB_WAIT_VSYNC` は READ か WRITE のどちらかで使えます。カーネルは IRQ0（VSync）の回数を u32 で数え（wrap する）、現在の番号が `a0` と異なれば待たずに返し、同じなら次の VSync の割り込みの中で起こして返します。`a1` = 0 は待たず WOULD_BLOCK、時間切れは `FND_E_TIMEOUT` です。数えるのは `/dev/fb0` か `/dev/input` が開いている間だけで（それ以外は IRQ0 を無効のまま保ち、サービスが `IRQ_BIND` できる）、値はフレームの通し番号であり時刻ではありません。C API は `fnd_fb_wait_vsync`。
 
 `fnd_fb_info` は big-endian u32 の `{width, height, stride, size, format, clut_entries}`。幅320、高さ240、CLUT256色です。strideは320／640／960、sizeは76800／153600／230400。画素byte順とVRAM配置は [VDP §2.2](spec_VDP.md#22-ビットマップgp) に従い、RGB555はbig-endian、RGB888はR,G,B順です。
 
 CLUT操作はどの形式でも可能で、範囲は `first <= 256 && count <= 256-first`、件数0も許します。WRITEのデータ長は厳密一致（不一致・範囲外は BAD_ARG）。READの受信容量不足は LIMIT で、部分転送しません。先頭64色も操作でき、closeで復元します。
 
 `FB_SET_FORMAT`／`FB_CLUT_WRITE`／`ST_WRITE` は WRITE、`FB_CLUT_READ`／`ST_READ` は READ が必要で、権限不足は ACCESS。未知の操作は UNSUPPORTED、未知の形式は BAD_ARG、応答容量不足は LIMIT。BMCの実VRAM容量に必要領域が収まらない形式は NO_MEDIA で形式・位置を変えません。容量未報告（0）も NO_MEDIA です。
+
+**形式 3（INDEX8 640×480）。** VDP の `BITMAP_COLOR_MODE` 3（[VDP §2.2](spec_VDP.md)）。`fnd_fb_info` は幅 640、高さ 480、stride 640、size 307200。選ぶと画面全体が 640×480 になる。BMC の VRAM 容量が `0x17B000` 未満なら NO_MEDIA。FPGA（`FND_PLATFORM_TANG`）では NO_MEDIA。
+
+**`FB_BLIT`。** 8 ビット形式（INDEX8、INDEX8 640×480）の矩形操作で、WRITE が必要（権限不足は ACCESS、他の形式は UNSUPPORTED）。記述子は native の u32/i32 で `{kind, flags, rop, color, key, dx, dy, w, h, sx, sy}`（`<foundation/fb.h>` の `fnd_fb_blit`）。`kind` は 0 `FILL`（`color` で塗る）、1 `COPY`（同じビットマップ内の `(sx, sy)` から `(dx, dy)` へ。重なっても結果は元の画素から作ったものと同じ）、2 `DATA`（記述子の後ろに w×h 画素を行ごとに詰めて続ける）。`rop` は 0 COPY／1 AND／2 OR／3 XOR（`s op d`）。`flags` の bit 0 `KEY` は、元の値が `key` の下位 8 bit に等しい画素を飛ばす（FILL では `color` が元の値）。bit 1 `NO_DMA` は CPU 経路を強制する（テスト用）。範囲外（`dx`、`dy`、`sx`、`sy` が負、矩形が画面を出る）、`w`／`h` が 0 以下、未知の `kind`／`rop`／flag、データ長の不一致は BAD_ARG で、何も書かない。位置（`ST_SEEK`）は変わらない。画素の寸法を超える `DATA` は 1 回 4096 bytes（記述子込み）まで。
+
+カーネルは DMAC の BitBlt（ch1、[BMC/DMAC §2.4](spec_BMC_DMAC.md)）で実行し、DMAC が無い・BitBlt 非対応・ch1 が使用中なら、同じ結果を CPU で出します（応答の `a0` で分かる）。同じ行が自分と重なる `COPY`（`dy == sy` で x が重なる）は DMAC の順序では壊れるので CPU で処理します。DMAC がエラーで止まったときは、ROP やキーの再実行で結果が変わるので再試行せず IO を返します。C API は `fnd_fb_blit_op`（`__attribute__((noinline))`、4 KiB のバッファを呼び出しごとのスタックに複製しないため）。
 
 C API は `<foundation/fb.h>` の `fnd_fb_get_info`、`fnd_fb_set_format`、`fnd_fb_seek`、`fnd_fb_clut_read`、`fnd_fb_clut_write`。既存 `fnd_call` を使うheader helperで、WAL ABIは追加しません。open/read/write/closeは既存libfnd APIです。実行例は [examples/foundation-fb](../examples/foundation-fb/README.md)。
 
@@ -420,7 +444,7 @@ close（強制終了を含む）は従来通り全chを消音・停止します�
 
 `foundation/kernel/sgc.c` が提供するカーネルドライバです。UID 0、mode `0x0036`。fs が予約サービス `dev.sgc`（`svc_register` は EXISTS）へ `DEV_OPEN` を送り、ストリーム CHANNEL を転送します。ハードウェアは [SGC 仕様](spec_SGC.md)。`READ`／`WRITE` のどちらか一方以上で開け、同時に開けるストリームは1個（2個目は BUSY）。dup・転送は権限と寿命を共有します。SGC の ID が `SGC1` でなければ NO_MEDIA です。
 
-初版は **コマンド FIFO だけ**を公開します（線分・矩形・三角形・Unifont glyph・全面塗り・色指定）。スプライト（SAT／パターン）は扱わず、sprite count は 0 のままです。表示の有効化とCLUTは `/dev/fb0`（§9.1）か既存の仕組みで行い、SGC の色は 6-bit の CLUT index（先頭64色）です。SGC の描画面は GP に供給されるので、`/dev/fb0` のビットマップ（GP0）の上に重なります。
+コマンド FIFO（線分・矩形・三角形・Unifont glyph・全面塗り・色指定）と、スプライト（SAT／パターン、下の `0x1204`〜）、描画面の解像度を公開します。`SGC_SPRITE_INIT` を呼ぶまで sprite count は 0 のままです。表示の有効化とCLUTは `/dev/fb0`（§9.1）か既存の仕組みで行い、SGC の色は 6-bit の CLUT index（先頭64色）です。SGC の描画面は GP に供給されるので、`/dev/fb0` のビットマップ（GP0）の上に重なります。
 
 - WRITE 付き open でレジスタ（CONTROL、SAT_BASE、SPRITE_COUNT、OUTPUT_GP）を保存し、SGC を soft reset して有効化します（FIFO 空、描画面は透明、出力 GP 1、現在色0）。最後の参照が閉じる（正常終了・fault・kill・ハンドル確保失敗を含む）と、soft reset で FIFO と描画済み画素を捨て、保存したレジスタを戻します。READ だけの open は SGC を変更しません。
 - `ST_WRITE` は SGC の FIFO word 列（big-endian、[SGC §7](spec_SGC.md)）を投入します。長さは4の倍数で、そうでなければ BAD_ARG。FIFO の空きに入る分だけ（word 単位）を投入し、`a0` に投入した byte 数を返します。要求より少ない場合があります（短い書き込み）。空きがなければ WOULD_BLOCK で、待ちません。コマンドの途中でも分割して投入できます。コマンドの内容はカーネルが検査せず、不正なコマンドは SGC の FIFO_ERROR になります。
@@ -433,10 +457,16 @@ close（強制終了を含む）は従来通り全chを消音・停止します�
 | `0x1201` | `SGC_SET_OUTPUT` | `a0` = 出力 GP 0〜7（範囲外は BAD_ARG） | — |
 | `0x1202` | `SGC_RESET` | — | soft reset して有効化。open 直後と同じ状態に戻す |
 | `0x1203` | `SGC_FIFO_CLEAR` | — | FIFO と未完コマンドを捨てる。描画済み画素は残す |
+| `0x1204` | `SGC_SPRITE_INIT` | `a0` = 枚数（1〜256。範囲外は BAD_ARG） | `a0` = パターン領域の大きさ（byte、905,216）。SAT を置き、全エントリを無効にして SAT_BASE と SPRITE_COUNT を設定する。VRAM が 1 MiB 未満なら NO_MEDIA |
+| `0x1205` | `SGC_SAT_WRITE` | `a0` = 先頭エントリ、データ = 16 byte × 件数（`ST_WRITE` と違い全件を書く。長さが 16 の倍数でない、`先頭 + 件数 > 枚数`、`SPRITE_INIT` 前は BAD_ARG） | — |
+| `0x1206` | `SGC_PATTERN_WRITE` | `a0` = パターン領域内のオフセット（byte）、データ = パターン（領域の外にはみ出す、長さ 0、`SPRITE_INIT` 前は BAD_ARG） | — |
+| `0x1207` | `SGC_SET_RESOLUTION` | `a0` = 0（320×240）か 1（640×480）。他は BAD_ARG | SGC の `RESOLUTION` を設定する。描画面は透明に戻る（SAT とパターンは残る） |
+
+スプライトのプール（VRAM `0x22000〜0xFFFFF`）は、先頭の 4096 byte が SAT（256 エントリ分、枚数によらず固定）、その後ろ（`0x23000〜`）がパターン領域です。**SAT のエントリの pattern offset（`+0x06`）と `SGC_PATTERN_WRITE` の `a0` は、パターン領域の先頭からのオフセット**です。`SGC_SAT_WRITE` は、有効なエントリ（flags の bit0）について幅・高さが 1〜64 で、パターン（`ceil(幅×高さ/2)` byte）が領域に収まるかを確かめ、満たさなければ全体を書かずに BAD_ARG を返します（無効なエントリは検査せず、オフセットだけを直す）。ドライバが VRAM の絶対オフセットへ直し、予約 byte（`+0x0F`）は 0 にします。一度に送れるデータは 4096 byte（SAT は 256 エントリまで）です。4 つとも WRITE が必要です（READ だけなら ACCESS）。soft reset（open、`SGC_RESET`、最後の close）で枚数は 0 に戻ります。
 
 `fnd_sgc_status` は big-endian u32 の `{id, control, status, fifo_used, fifo_free, output_gp}`。権限不足は ACCESS、応答容量不足は LIMIT、未知の操作は UNSUPPORTED。
 
-C API は `<foundation/sgc.h>` の `fnd_sgc_get_status`、`fnd_sgc_set_output`、`fnd_sgc_reset`、`fnd_sgc_fifo_clear`、`fnd_sgc_submit`（空きの分だけ投入し、word 数を返す。空きが全くなければ WOULD_BLOCK）とコマンド定数。既存 `fnd_call` を使う header helper で、WAL ABI は追加しません。`fnd_write` は短い書き込みを IO にするので、`/dev/sgc` には `fnd_sgc_submit` を使ってください。
+C API は `<foundation/sgc.h>` の `fnd_sgc_get_status`、`fnd_sgc_set_output`、`fnd_sgc_reset`、`fnd_sgc_fifo_clear`、`fnd_sgc_sprite_init`、`fnd_sgc_sat_write`、`fnd_sgc_pattern_write`、`fnd_sgc_set_resolution`、`fnd_sgc_submit`（空きの分だけ投入し、word 数を返す。空きが全くなければ WOULD_BLOCK）とコマンド定数。既存 `fnd_call` を使う header helper で、WAL ABI は追加しません。`fnd_write` は短い書き込みを IO にするので、`/dev/sgc` には `fnd_sgc_submit` を使ってください。
 
 #### libsgc（WAL `sgc` 1.0、`/lib/sgc.1.wal`）
 
@@ -484,6 +514,116 @@ C API は `<foundation/sgc.h>` の `fnd_sgc_get_status`、`fnd_sgc_set_output`�
 - 容量は 1 つの pipe につき 4096 bytes、同時に待てる要求は 32 件、pipe は 32 本です。超えると `FND_E_LIMIT` です。
 - サービスはどのバックエンドでも起動します。ただし `fork` で端を共有できるのは VM だけです（`proc_fork` が VM 専用のため）。
 
+### 9.6 CNET ネットワーク `/dev/cnet`
+
+`foundation/kernel/cnet.c` のカーネルドライバです。UID 0、mode `0x0036`。fs は予約サービス `dev.cnet` に `DEV_OPEN` を送り、ストリーム CHANNEL を転送します。`svc_register("dev.cnet")` は EXISTS です。新しい syscall は追加しません。ネットワークのプロトコル（ノード番号の取得、データグラム、CRC、エコー応答）は CNET 拡張カードの中で動き（[CNET 仕様](spec_NET.md)）、ドライバはデータグラムを運ぶだけです。Tang Console 向けのビルドでは `dev.cnet` は UNSUPPORTED です。
+
+- カードは最初の `DEV_OPEN` で拡張スロット 0〜7 を順に調べて見つけます（ID `"CNET"`、VERSION 1）。見つからなければ NO_MEDIA です。拡張カードの MMIO はユーザープロセスに付与できない（[Foundation §10.3](spec_Foundation.md#103-mmio-の付与)）ので、ドライバをカーネルに置いています。
+- 最初の `DEV_OPEN` でリンクを有効にし（CONTROL.ENABLE）、カードがノード番号の取得を始めます（約 100 ms）。以後リンクは有効のままです。
+- 1 本のストリームが 1 個のソケットです。開いた直後は未 bind で、`CNET_BIND` でカードの 16 個のソケットハンドルの 1 つを確保します。ストリームの最後のハンドルが閉じる（終了・kill を含む）と、ソケットを閉じます。dup・転送したハンドルは同じソケットを共有します。
+- `DEV_OPEN` の flags は READ／WRITE の少なくとも一方です（他の bit は BAD_ARG）。`CNET_SENDTO` は WRITE、`CNET_RECVFROM` は READ が必要で、ないと ACCESS です。
+- アドレスは `NET << 16 | NODE` の u32 です。
+
+| op | 名前 | 要求 | 応答 |
+|---|---|---|---|
+| `0x1400` | `CNET_BIND` | `a0` = ソケット（0 なら 128〜254 から動的割当） | `a0` = 確保したソケット |
+| `0x1401` | `CNET_SENDTO` | `a0` = 宛先アドレス、`a1` = 宛先ソケット \| PROTO << 8、データ = ペイロード（1024 bytes まで） | — |
+| `0x1402` | `CNET_RECVFROM` | `a0` = 0 か `NONBLOCK`（1） | `a0` = 送信元アドレス、`a1` = 送信元ソケット \| PROTO << 8 \| flags << 16（bit16 = ブロードキャストで受信）、データ = ペイロード |
+| `0x1403` | `CNET_INFO` | — | `a0` = 状態（bit0 LINK、bit1 PROBING、bit2 READY、bit3 CONFLICT）、`a1` = 自アドレス（READY でなければ 0）、`a2` = bind したソケット（未 bind は 0） |
+
+- `CNET_BIND`: bind 済みは BUSY、255 超は BAD_ARG、使用中・予約のソケット（4 と 255）は EXISTS、空きがなければ LIMIT。
+- `CNET_SENDTO`: 未 bind は BAD_ARG、1024 bytes 超は LIMIT、ノード 0 などの不正な宛先は BAD_ARG、ノード番号の取得中は BUSY、衝突で取得に失敗していれば ADDRESS_CONFLICT、セグメント未接続は NO_MEDIA、別のネットワーク宛て（ルータは未対応）は NOT_FOUND。届いたかどうかは分かりません（データグラムは失われることがあります）。
+- `CNET_RECVFROM`: キューの先頭 1 個を返して取り除きます。空なら、呼び出しスレッドだけを `PEC_READ` と同じく待たせ、カーネルが 100 Hz のタイマーで再確認します（NONBLOCK なら WOULD_BLOCK）。応答バッファがペイロードより小さければ LIMIT で、データグラムはキューに残ります。カードの受信キューはソケットごとに 8 個で、あふれた分は捨てられます。
+- `ST_STAT` は DEVICE、mode `0x0036`。`ST_SYNC` は成功する no-op。`ST_READ`／`ST_WRITE`／seek などは UNSUPPORTED です。ユーザーバッファは IPC の検証後に `mm_copy_*` でコピーします。
+- 定数は `<foundation/cnet.h>` にあります。
+
+#### libcnet（WAL `cnet` 1.1、`/lib/cnet.1.wal`）
+
+`/dev/cnet` の上のライブラリです。ヘッダーは `<foundation/libcnet.h>`、実装は `foundation/lib/cnet`。`fnd` WAL を import する WAL で、既定のディスクに入ります（利用側は `--import-wal` で `fnd` と `cnet` の両方を指定します）。
+
+- `cnet_open(socket, &h)` は `/dev/cnet` を READ|WRITE で開いて bind します。`cnet_close(h)` は `fnd_close` と同じです。
+- `cnet_wait_ready(h, ticks)` は 1 tick ずつ眠ってノード番号の取得を待ちます（OK、NO_MEDIA、ADDRESS_CONFLICT、TIMEOUT）。`cnet_info_get(h, &info)` は `CNET_INFO` の結果を返します。
+- `cnet_sendto(h, addr, socket, proto, data, len)` と `cnet_recvfrom(h, buf, cap, flags, &from)`。`cnet_recvfrom` は受信した長さ（0 以上）を返し、`from`（0 でもよい）に送信元アドレス・ソケット・PROTO・flags を入れます。
+- `cnet_parse_addr("0001.0020", &addr)` は `NET.NODE` を読みます。既定は 16 進で、文字列の先頭に `!` を付けると NET・NODE が 10 進になります（`"!1.32"`。[spec_NET §2](spec_NET.md)）。ローカルネットワークのノードは短縮表記 `.NODE` または `NODE`（例: `.20`、`20`、10 進なら `!32`）でも指定でき、どちらも NET 0（自ネットワーク）になります。`cnet_format_addr(addr, out)` はフル表記の `"0001.0020"`（16 進 4 桁）を書きます（`out` は 12 byte）。
+- `cnet_parse_endpoint("0001.0020:64", &addr, &socket)` はソケット付きのエンドポイント `ADDR:SOCK` を読みます（1.1 で追加）。ADDR は `cnet_parse_addr` と同じで、SOCK は常に 10 進の `0`〜`255` です（先頭の `!` は ADDR だけに効きます）。`:SOCK` がなければ `*socket` は呼び出し側の値（既定値）のまま変わりません。ソケットを必須にするときは 0 を入れて呼び、0 のままなら誤りとします。`cnet_format_endpoint(addr, socket, out)` は `"0001.0020:64"`（ADDR は 16 進 4 桁、SOCK は 10 進）を書きます（`out` は 16 byte）。
+- シェルコマンド `cnet`（`foundation/bin/cnet.c`）が利用例です。`cnet` で状態とアドレスを表示し、`cnet ping ADDR [count]` はエコーで応答を確かめ、`cnet send ADDR:SOCK TEXT...` は PROTO 0x80 のテキストを送り、`cnet recv SOCK [count]` は受信して表示します。
+- テストは `foundation/tests/cnet`。testbench の拡張スロット 0 に CNET カードを置き、UDP セグメントの向こう側を Python で書いた独立した CNET ノードにして、ping・送信・受信・タイムアウト・カードなしを確かめます。
+
+#### libl3p（WAL `l3p` 1.0、`/lib/l3p.1.wal`）
+
+CNET の上のトランスポート層 [L3P](spec_NET_L3P.md) のうち、開始側（トランザクション、ストリーム、結合なしの問い合わせ）を実装したライブラリです。ヘッダーは `<foundation/l3p.h>`、実装は `foundation/lib/l3p`。`fnd` だけを import し、libcnet のコード（`foundation/lib/cnet/cnet.c`）を静的に含みます。プロセスの領域は 8 個（Extension P）で、`fnd`・`cnet`・`l3p` の 3 つを import するプログラムは収まらないためです。アドレスの補助関数（`cnet_parse_endpoint` など）が要るプログラムも、`cnet` を import せずに `cnet.c` を一緒にリンクします（`telnet`／`ssh`）。既定のディスクに入ります。
+
+- 結合の状態は呼び出し側の `l3p_assoc`（約 9 KiB）に置きます。結合ごとに動的割当の CNET ソケットを 1 個使います。1 つのスレッドから使います。
+- `l3p_open(addr, socket, kind, opts, &a)` は結合を開き、確立まで（最大 15 秒）待ちます。暗号化（`L3P_OPT_ENC`）はまだ UNSUPPORTED です。
+- トランザクション: `l3p_txn_send`（窓が満ちていれば WOULD_BLOCK）、`l3p_txn_wait`、`l3p_txn_call`。
+- ストリーム: `l3p_write`（入るだけ受け取る）、`l3p_read`（OK、WOULD_BLOCK、相手の FIN の後は END）、`l3p_shutdown`。イベントループは 1 tick ごとに `l3p_poll` を呼び、再送とタイムアウトを進めます。
+- `l3p_close`（未応答の要求や両方向の FIN を待って CLOSE）、`l3p_abort`（RESET ABORT）、`l3p_info`（状態、RESET の理由と文）、`l3p_ucall`（結合なしの問い合わせ。ブロードキャスト可）。
+- エラー: 相手が応答しなくなると TIMEOUT（以後の操作は STALE）、相手の RESET は IO（理由と文は `l3p_info`）、相手が閉じた後は PEER_GONE。
+- OPEN の NONCE と UREQ の SEQ には、プロセスごとに一度 `/dev/trng` から取った種（TRNG がなければ RTC の秒）を混ぜます。起動からの tick だけでは再起動したノードが同じ NONCE を送り、サーバーが古い結合を返すためです（spec_NET_L3P §4.1）。
+
+### 9.7 netfs サービス `netfs` と `/net`
+
+[CFP](spec_NET_FP.md) のクライアントです（spec_NET_FP §11）。`foundation/services/netfs` の同梱モジュールで、fs や pipe と同じく `FND_CAP_SVC` を持って `svc_register("netfs")` します（シェルから起動したプログラムは CAP_SVC を持てないので、サービスを登録できません）。libl3p と libcnet のコードを静的に含みます。何も mount していない間はメッセージを待つだけで、L3P の状態（mount ごとに約 9 KiB）は mount している間だけ確保します。
+
+- `/net` はルートの予約名で、仮想ディレクトリです（FS2 §11.1）。その下の名前は netfs が mount したもので、fs は `NET_SET` で受け取った一覧を `/net` の列挙と検索に使います。
+- `/net` を通るパスでは、fs は `.` と `..` を絶対パスの文字列の上で先に処理します（`/net/<名前>` の下の実体は fs が知らず、サーバー側で変わりうるため。spec_NET_FP §11.3）。結果が `/net/<名前>` の下なら netfs へ転送し、それ以外なら結果のパスで通常どおり探索します。`/net` を通らないパスは変わりません。cwd が `/net/<名前>` の下にあるセッションでは、cwd はパスとしてだけ持ちます。
+- fs は転送する要求を 2 本のワーカースレッドに渡し、ワーカーが netfs を呼んでクライアントのトークンに応答します。そのため、ネットワークの応答待ち（最大 15 秒）の間もローカルのパスの操作は止まりません。3 つ目の転送要求は、ワーカーが空くまで fs のメインスレッドを待たせます。
+- mount されていない名前の下は NOT_FOUND（`/net` 自体への作成は READ_ONLY）、mount をまたぐ改名と `/net` の外との改名は CROSS_DEVICE です。mount 点自体の削除・改名は netfs が BUSY、作成は EXISTS にします。
+
+| op | 名前 | 送り先 | 要求 | 応答 |
+|---|---|---|---|---|
+| `0x0500` | `NET_SET` | fs のセッション | データ = mount 名（各 1〜31 byte の英小文字・数字・`_`・`-`、NUL 終端）を並べたもの。最大 8 個 | — |
+| `0x0510` + n | `NET_FS` | netfs | fs の操作 `0x0100` + n（OPEN〜VOLUME_INFO）を、`a0`〜`a3` はそのまま、データ = `/net` より下のパス（`名前/a/b`。ディレクトリを指す末尾の `/` は残す）で。RENAME は 2 つのパスを続け、`a0` = 1 つ目の長さ | fs の操作と同じ。OPEN・DIR_OPEN は netfs のストリーム／ディレクトリ CHANNEL を `XFER_HANDLE` で返し、fs はそれをクライアントへ転送する |
+| `0x0580` | `NET_MOUNT` | netfs | `a0` = サーバーのアドレス、`a1` = bit0 `RO`、bit1 `ENC`、`a2` = 輸出名の長さ、データ = 輸出名と mount 名 | — |
+| `0x0581` | `NET_UMOUNT` | netfs | データ = mount 名 | — |
+| `0x0582` | `NET_LIST` | netfs | — | `a0` = 数、データ = mount ごとに 76 byte（アドレス、flags、up の u32 をホストの byte 順、名前 32 byte、輸出名 32 byte） |
+
+- NET_FS の FS_CWD_SET はワーカーが FS_STAT として送り、ディレクトリなら fs の内部の CHANNEL で cwd を設定します（fs の内部操作で、他からは使えません）。
+- netfs が開いたファイル・ディレクトリへの `ST_*`・`DIR_*` は、fs を通らず netfs に届きます。`ST_READ`／`ST_WRITE` は IOUNIT ごとの READ／WRITE に分けて L3P の窓の範囲で続けて送り、位置は netfs が持ちます。L3P の結合が壊れると、そのセッションの CHANNEL は STALE を返し、次のパスの操作で新しい結合を作ります。
+- mount の同時数は 4、netfs の開いたオブジェクトは 32 個です。1 本のスレッドで順に処理するので、応答の遅いサーバーは他の mount の操作も待たせます。
+- `NET_MOUNT` の `ENC` は libl3p が暗号化に対応するまで UNSUPPORTED です。
+- テスト: fs の転送の規則は `foundation/tests/fs`（NetTests）、シェルからの操作は `foundation/tests/cfp`（testbench と同じプロセスの `cfp_server.py`）。
+
+### 9.8 PeC 入力 `/dev/input`
+
+`<foundation/input.h>`。カーネルのドライバ（`kernel/input.c`）が PeC のイベント FIFO の唯一の読み手で、tick（100 Hz）とデバイス呼び出しのたびに FIFO を空にします。console には生のイベントを予約サービス `dev.coninput`（`FND_CAP_SVC` を持つプロセスだけ、1 ストリーム）で渡します。FPGA（`FND_PLATFORM_TANG`）では `/dev/input` と `dev.coninput` は NO_MEDIA です。
+
+UID 0、mode `0x0024`。READ のみで開け（WRITE は BAD_ARG）、同時に 1 ストリーム（2 個目は BUSY）。最後の参照が閉じると GRAB を解除します。
+
+| op | 名前 | 要求 | 応答 |
+|---|---|---|---|
+| `0x1500` | `INPUT_GET_STATE` | — | データ = 状態（352 bytes、big-endian u32。容量不足は LIMIT で何も消費しない） |
+| `0x1501` | `INPUT_GRAB` | `a0` = 1 で占有、0 で解除（他は BAD_ARG） | — |
+| `0x1502` | `INPUT_GET_INFO` | — | `a0` = 接続中のパッドの bit（0〜3）、`a1` = マウスの有無（常に 1） |
+
+状態のオフセット（`FND_INPUT_OFF_*`）: `0x04` フラグ（bit 0 overflow、bit 1 GRAB 中）、`0x08` VSync の通し番号、`0x10`／`0x30`／`0x50` キーボードの `down`／`pressed`／`released`（HID usage `u` は word `u/32` の bit `u%32`）、`0x70`〜`0x90` マウス（X、Y、DX と DY と縦横ホイールの累積、ボタンの down／pressed／released）、`0xA0 + slot × 0x30` パッド（STATUS、down、pressed、released、LEFT_X、LEFT_Y、RIGHT_X、RIGHT_Y、TRIGGERS、CAPS）。`pressed`／`released`／累積値は、このストリームで前回 `INPUT_GET_STATE` を呼んでからの変化で、取得すると 0 に戻ります（console の `CON_KEY_STATE` とは独立）。同じ間隔で押して離したキーは両方が立ち、`down` は 0 です。
+
+`ST_READ` は 8 byte のレコード `{u32 tick, u32 event}`（event は PeC の EVENT_DATA そのまま）を返します。長さは 8 の倍数（他は BAD_ARG）、空なら WOULD_BLOCK、待ち行列は 256 件で、溢れたら新しいイベントを捨ててフラグ bit 0 を立てます。
+
+`INPUT_GRAB(1)` の間、キーボードのイベントは console へ渡りません。例外は、console が押下を見たキーの解放と、Ctrl+C（押されている Ctrl を先に渡す）です。C API は `fnd_input_get_state`、`fnd_input_grab`、`fnd_input_get_info`。
+
+### 9.9 VPU 3D コマンド FIFO `/dev/vpu`
+
+`foundation/kernel/vpu.c` が提供するカーネルドライバです。UID 0、mode `0x0036`。fs が予約サービス `dev.vpu`（`svc_register` は EXISTS）へ `DEV_OPEN` を送り、ストリーム CHANNEL を転送します。ハードウェアは [VPU 仕様](spec_VPU.md)。READ／WRITE のどちらか以上で開け、同時に開けるストリームは1個（2個目は BUSY）。dup・転送は権限と寿命を共有します。VPU の ID が `VPU1` でなければ NO_MEDIA です。
+
+- WRITE 付き open は OUTPUT_GP を保存して VPU を soft reset し、`RESOLUTION`=0 と色・Z ターゲット（§10.1 の `Low`）を設定します。最後の参照が閉じると soft reset して保存した OUTPUT_GP を戻します。READ だけの open は VPU を変更しません。
+- 色・Z ターゲットの設定はドライバの仕事です。クライアントは `SET_TARGET` を送れません（送ると BAD_ARG）。VRAM が `Low` の Z ターゲット末尾（`0x396000`）に満たない環境では open は NO_MEDIA、`VPU_SET_RESOLUTION(1)` は `0x388000` を確かめて NO_MEDIA です。
+- `ST_WRITE` は VPU のコマンド語の列（big-endian）です。長さは4の倍数で、そうでなければ BAD_ARG。**1回の呼び出しはコマンドの先頭から始まらなければならず、コマンドを呼び出しにまたがって分割できません。** 許可するのは、ペイロードにシステムアドレスを含まない `0x00` END、`0x01` SET_STATE、`0x02` SET_MATRIX、`0x04` CLEAR、`0x12` DRAW_FLAT_TRIANGLE、`0x14` DRAW_TL_TRIANGLE、`0x15` SET_LIGHT、`0x16` DRAW_TL_LIT_TRIANGLE、`0x17` TEXTURE_UPLOAD、`0x18` DRAW_TEXTURED_TRIANGLE、`0x19` DRAW_TEXTURED_LIT_TRIANGLE、`0x1A` MODEL_UPLOAD、`0x1B` DRAW_MODEL、`0x7F` NOP だけです。`0x03` SET_TARGET、`0x10` DRAW_TRIANGLES、`0x11` DRAW_INDEXED と未知の opcode、固定長の不一致、データ末尾で切れたコマンドは BAD_ARG で、`a0` にその手前までに投入した byte 数を返します。FIFO（4096 語）に入る完全なコマンドだけを投入し、1個も入らなければ WOULD_BLOCK です。短い書き込みはコマンドの境界で止まるので、呼び出し側は `a0` の語数から再開できます。
+- IPC のデータは 4096 bytes までなので、`ST_WRITE` 1回で送れる最大のコマンドは 1024 語です。それより大きい `TEXTURE_UPLOAD`／`MODEL_UPLOAD` は分割できません（この API の制限）。
+- `ST_STAT` は DEVICE、mode `0x0036`、size 0（READ だけなら READ_ONLY）。`ST_SYNC` は即時成功で、描画完了を保証しません。`ST_READ`、`ST_SEEK`、`ST_TRUNCATE` は UNSUPPORTED。
+
+| op | 名前 | 要求 | 応答 |
+|---|---|---|---|
+| `0x1600` | `VPU_GET_STATUS` | `a0` = STICKY（`0x3C`）の W1C マスク（0 なら消さない。非0は WRITE が必要） | `a0` = STATUS、`a1` = FIFO_LEVEL（語）、`a2` = FIFO_CAPACITY（語）。消去前の値 |
+| `0x1601` | `VPU_SET_OUTPUT` | `a0` = 出力 GP 0〜7（範囲外は BAD_ARG） | — |
+| `0x1602` | `VPU_RESET` | — | soft reset し、`RESOLUTION`=0 とターゲットを設定し直す |
+| `0x1603` | `VPU_WAIT_IDLE` | `a1` = タイムアウト（tick、`FND_FOREVER` 可） | BUSY が解けたら返る。0 で BUSY なら WOULD_BLOCK |
+| `0x1604` | `VPU_SET_RESOLUTION` | `a0` = 0（320×240）か 1（640×480）。他は BAD_ARG | `RESOLUTION` を設定し、ターゲットを `Low`／`High` へ置き直す。面は消える |
+
+STATUS の bit は `0x01` BUSY、`0x02` FIFO_FULL、`0x04` DONE、`0x08` COMMAND_ERROR、`0x10` TARGET_ERROR、`0x20` FIFO_OVERFLOW です（`<foundation/vpu.h>` の `FND_VPU_STATUS_*`）。DONE とエラーは W1C です。
+
+C API は `<foundation/vpu.h>` の `fnd_vpu_get_status`、`fnd_vpu_set_output`、`fnd_vpu_reset`、`fnd_vpu_wait_idle`、`fnd_vpu_set_resolution`、`fnd_vpu_submit`（コマンド境界で分けて投入し、語数を返す。1個も入らなければ WOULD_BLOCK）とコマンド定数です。`fnd_write` は短い書き込みを IO にするので、`/dev/vpu` には `fnd_vpu_submit` を使ってください。
+
 ## 10. 構造体
 
 ### 10.1 `fnd_stat`（64 bytes）
@@ -521,7 +661,7 @@ C API は `<foundation/sgc.h>` の `fnd_sgc_get_status`、`fnd_sgc_set_output`�
 
 | Off | 名前 | 意味 |
 |---:|---|---|
-| 0 | `fs_type` | 1 FS2、2 DSFS、3 RAM、4 仮想（dev、os） |
+| 0 | `fs_type` | 1 FS2、2 DSFS、3 RAM、4 仮想（dev、os）、5 ネットワーク（`/net/<名前>`、§9.7。`slot` は `0xFFFFFFFF`） |
 | 4 | `flags` | bit 0 `READ_ONLY` |
 | 8 | `total_hi`／12 `total_lo` | データ領域の容量（byte） |
 | 16 | `free_hi`／20 `free_lo` | 空き容量（byte） |
@@ -693,7 +833,7 @@ ASCII の英語の短い文を返します。カーネルのコードの文は [
 | `FND_E_IS_DIR` | `is a directory` | `FND_E_CROSS_DEVICE` | `cross-device move` |
 | `FND_E_NOT_EMPTY` | `directory not empty` | `FND_E_INTERRUPTED` | `interrupted` |
 | `FND_E_BAD_PATH` | `bad path` | `FND_E_NEEDS_FSCK` | `needs fsck` |
-| `FND_E_NAME_TOO_LONG` | `name too long` | | |
+| `FND_E_NAME_TOO_LONG` | `name too long` | `FND_E_STALE` | `stale session` |
 
 ## 12. 起動時のハンドルの受け渡し
 
@@ -705,6 +845,8 @@ init は、各サービスの起動後にシェルなどのアプリを起動す
 | `FS` | init の fs セッションから `FS_SESSION_NEW` で作ったセッション |
 
 アプリから見れば、リダイレクトされていない STDIN と CONSOLE は同じオブジェクトです。`fnd_stat` の `type` が 4（CONSOLE）かどうかで、STDIN がコンソールかを判定できます。
+
+**`/etc/autorun`。** ディスクに `/etc/autorun` があれば、init は最初のシェルの前に 1 回だけ、その 1 行目のプログラムを上の役割で起動して終了を待ちます。1 行目は `<絶対パス> [引数...]` で、空白で区切ります（引用符は解釈しません。最大 255 byte、引数は 8 個まで）。起動に失敗したら理由をコンソールに出し、どちらの場合もシェルへ進みます。ファイルが無ければ何もしません。`cge_editor` の「ビルドして実行」が使います。
 
 ## 13. 適合確認（実装時に追加するテスト）
 

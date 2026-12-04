@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use crate::devices::vdp::chr_rom::{UNIFONT_BMP_ROM, lookup_row};
+use crate::devices::vdp::chr_rom::{lookup_row, UNIFONT_BMP_ROM};
 
 pub const SGC_MMIO_BASE: u32 = 0x8001_0000;
 pub const SGC_MMIO_SIZE: u32 = 0x1_0000;
@@ -14,7 +14,11 @@ const VRAM_SIZE: usize = 0x40_0000;
 const CLUT_START: usize = 0x12_c00;
 const FRAME_WIDTH: i32 = 320;
 const FRAME_HEIGHT: i32 = 240;
+const HD_FRAME_WIDTH: i32 = 640;
+const HD_FRAME_HEIGHT: i32 = 480;
+#[cfg(test)]
 const FRAME_PIXELS: usize = (FRAME_WIDTH * FRAME_HEIGHT) as usize;
+const HD_FRAME_PIXELS: usize = (HD_FRAME_WIDTH * HD_FRAME_HEIGHT) as usize;
 const FIFO_CAPACITY: usize = 256;
 
 const STATUS_BUSY: u32 = 1 << 0;
@@ -44,6 +48,7 @@ pub struct Sgc {
     fifo_write_latch: u32,
     fifo_write_mask: u8,
     color_index: Cell<u8>,
+    hi_res: bool,
     command_pixels: RefCell<Vec<[u8; 4]>>,
 }
 
@@ -60,8 +65,48 @@ impl Sgc {
             fifo_write_latch: 0,
             fifo_write_mask: 0,
             color_index: Cell::new(0),
-            command_pixels: RefCell::new(vec![[0, 0, 0, 0]; FRAME_PIXELS]),
+            hi_res: false,
+            command_pixels: RefCell::new(vec![[0, 0, 0, 0]; HD_FRAME_PIXELS]),
         }
+    }
+
+    /// Native plane size selected by the RESOLUTION register.
+    pub fn resolution(&self) -> (usize, usize) {
+        if self.hi_res {
+            (HD_FRAME_WIDTH as usize, HD_FRAME_HEIGHT as usize)
+        } else {
+            (FRAME_WIDTH as usize, FRAME_HEIGHT as usize)
+        }
+    }
+
+    pub fn high_resolution(&self) -> bool {
+        self.hi_res
+    }
+
+    fn frame_width(&self) -> i32 {
+        if self.hi_res {
+            HD_FRAME_WIDTH
+        } else {
+            FRAME_WIDTH
+        }
+    }
+
+    fn frame_height(&self) -> i32 {
+        if self.hi_res {
+            HD_FRAME_HEIGHT
+        } else {
+            FRAME_HEIGHT
+        }
+    }
+
+    /// Repositions the command plane; existing pixels cannot be mapped between
+    /// coordinate systems, so a mode change clears the plane.
+    fn set_high_resolution(&mut self, hi_res: bool) {
+        if self.hi_res == hi_res {
+            return;
+        }
+        self.hi_res = hi_res;
+        self.command_pixels.borrow_mut().fill([0, 0, 0, 0]);
     }
 
     pub fn output_gp(&self) -> u8 {
@@ -83,6 +128,8 @@ impl Sgc {
         if !self.enabled {
             return Vec::new();
         }
+        let frame_width = self.frame_width();
+        let frame_height = self.frame_height();
         let count = self.sprite_count as usize;
         let sat_start = self.sat_base as usize;
         let sat_end = sat_start.checked_add(count.saturating_mul(ENTRY_SIZE));
@@ -93,7 +140,7 @@ impl Sgc {
             self.set_error(STATUS_INVALID_CONFIG);
         }
         let vram = self.vram.borrow();
-        let mut output = vec![[0, 0, 0, 0]; FRAME_PIXELS];
+        let mut output = vec![[0, 0, 0, 0]; (frame_width * frame_height) as usize];
         if valid_sat && count != 0 {
             let mut order: Vec<(u8, usize)> = (0..count)
                 .map(|i| (vram[sat_start + i * ENTRY_SIZE + 11], i))
@@ -139,7 +186,7 @@ impl Sgc {
                 let palette = entry[10] & 0x3f;
                 for dy in 0..height * sy {
                     let y = y0 + dy as i32;
-                    if !(0..FRAME_HEIGHT).contains(&y) {
+                    if !(0..frame_height).contains(&y) {
                         continue;
                     }
                     let source_y = dy / sy;
@@ -150,7 +197,7 @@ impl Sgc {
                     };
                     for dx in 0..width * sx {
                         let x = x0 + dx as i32;
-                        if !(0..FRAME_WIDTH).contains(&x) {
+                        if !(0..frame_width).contains(&x) {
                             continue;
                         }
                         let source_x = dx / sx;
@@ -171,22 +218,28 @@ impl Sgc {
                         }
                         let clut =
                             CLUT_START + ((palette as usize + color_index as usize) & 0x3f) * 3;
-                        output[y as usize * FRAME_WIDTH as usize + x as usize] =
+                        output[y as usize * frame_width as usize + x as usize] =
                             [vram[clut], vram[clut + 1], vram[clut + 2], 255];
                     }
                 }
             }
         }
 
-        for (dst, src) in output.iter_mut().zip(self.command_pixels.borrow().iter()) {
-            if src[3] != 0 {
-                *dst = *src;
+        let commands = self.command_pixels.borrow();
+        for y in 0..frame_height as usize {
+            for x in 0..frame_width as usize {
+                let src = commands[y * frame_width as usize + x];
+                if src[3] != 0 {
+                    output[y * frame_width as usize + x] = src;
+                }
             }
         }
         output
     }
 
     fn execute_fifo(&self) {
+        let width = self.frame_width();
+        let height = self.frame_height();
         let mut fifo = self.fifo.borrow_mut();
         let vram = self.vram.borrow();
         let mut pixels = self.command_pixels.borrow_mut();
@@ -219,7 +272,8 @@ impl Sgc {
                     if header & 0x00ff_ffff != 0 {
                         self.set_error(STATUS_FIFO_ERROR);
                     } else {
-                        pixels.fill(color_rgba(&vram, self.color_index.get()));
+                        let len = (width * height) as usize;
+                        pixels[..len].fill(color_rgba(&vram, self.color_index.get()));
                     }
                 }
                 OP_LINE | OP_RECT => {
@@ -233,11 +287,11 @@ impl Sgc {
                     };
                     let color = color_rgba(&vram, self.color_index.get());
                     if opcode == OP_LINE {
-                        draw_line(&mut pixels, coords, color);
+                        draw_line(&mut pixels, width, height, coords, color);
                     } else if coords[2] <= coords[0] || coords[3] <= coords[1] {
                         self.set_error(STATUS_FIFO_ERROR);
                     } else {
-                        draw_rect(&mut pixels, coords, color);
+                        draw_rect(&mut pixels, width, height, coords, color);
                     }
                 }
                 OP_TRIANGLE => {
@@ -250,7 +304,7 @@ impl Sgc {
                         continue;
                     };
                     let color = color_rgba(&vram, self.color_index.get());
-                    if !draw_triangle(&mut pixels, coords, color) {
+                    if !draw_triangle(&mut pixels, width, height, coords, color) {
                         self.set_error(STATUS_FIFO_ERROR);
                     }
                 }
@@ -267,6 +321,8 @@ impl Sgc {
                     }
                     draw_ellipse(
                         &mut pixels,
+                        width,
+                        height,
                         coords,
                         color_rgba(&vram, self.color_index.get()),
                         opcode == OP_FILL_ELLIPSE,
@@ -285,7 +341,7 @@ impl Sgc {
                     let x0 = words[2] as u16 as i16 as i32;
                     let y0 = words[3] as u16 as i16 as i32;
                     let color = color_rgba(&vram, self.color_index.get());
-                    draw_glyph(&mut pixels, code_unit, x0, y0, color);
+                    draw_glyph(&mut pixels, width, height, code_unit, x0, y0, color);
                 }
                 OP_NOP => {
                     if header & 0x00ff_ffff != 0 {
@@ -314,6 +370,7 @@ impl Sgc {
             0x10 => self.sat_base,
             0x14 => self.sprite_count,
             0x18 => self.output_gp as u32,
+            0x1c => self.hi_res as u32,
             0x20 => 0,
             0x24 => (fifo_len << 16) | (FIFO_CAPACITY as u32 - fifo_len),
             0x28 => 0,
@@ -356,6 +413,19 @@ impl Sgc {
                     self.output_gp = value;
                 } else {
                     self.set_error(STATUS_INVALID_CONFIG);
+                }
+            }
+            0x1c => {
+                if addr & 3 != 3 {
+                    if value != 0 {
+                        self.set_error(STATUS_INVALID_CONFIG);
+                    }
+                } else {
+                    match value {
+                        0 => self.set_high_resolution(false),
+                        1 => self.set_high_resolution(true),
+                        _ => self.set_error(STATUS_INVALID_CONFIG),
+                    }
                 }
             }
             0x20 => self.write_fifo_byte(addr, value),
@@ -416,6 +486,7 @@ impl Sgc {
         self.fifo_write_latch = 0;
         self.fifo_write_mask = 0;
         self.color_index.set(0);
+        self.hi_res = false;
         self.command_pixels.borrow_mut().fill([0, 0, 0, 0]);
     }
 
@@ -440,7 +511,7 @@ fn color_rgba(vram: &[u8], index: u8) -> [u8; 4] {
     [vram[offset], vram[offset + 1], vram[offset + 2], 255]
 }
 
-fn draw_line(pixels: &mut [[u8; 4]], coords: [i32; 6], color: [u8; 4]) {
+fn draw_line(pixels: &mut [[u8; 4]], width: i32, height: i32, coords: [i32; 6], color: [u8; 4]) {
     let (mut x0, mut y0, x1, y1) = (coords[0], coords[1], coords[2], coords[3]);
     let dx = (x1 - x0).abs();
     let sx = if x0 < x1 { 1 } else { -1 };
@@ -448,7 +519,7 @@ fn draw_line(pixels: &mut [[u8; 4]], coords: [i32; 6], color: [u8; 4]) {
     let sy = if y0 < y1 { 1 } else { -1 };
     let mut error = dx + dy;
     loop {
-        put_pixel(pixels, x0, y0, color);
+        put_pixel(pixels, width, height, x0, y0, color);
         if x0 == x1 && y0 == y1 {
             break;
         }
@@ -464,14 +535,14 @@ fn draw_line(pixels: &mut [[u8; 4]], coords: [i32; 6], color: [u8; 4]) {
     }
 }
 
-fn draw_rect(pixels: &mut [[u8; 4]], coords: [i32; 6], color: [u8; 4]) {
-    let x0 = coords[0].clamp(0, FRAME_WIDTH);
-    let y0 = coords[1].clamp(0, FRAME_HEIGHT);
-    let x1 = coords[2].clamp(0, FRAME_WIDTH);
-    let y1 = coords[3].clamp(0, FRAME_HEIGHT);
+fn draw_rect(pixels: &mut [[u8; 4]], width: i32, height: i32, coords: [i32; 6], color: [u8; 4]) {
+    let x0 = coords[0].clamp(0, width);
+    let y0 = coords[1].clamp(0, height);
+    let x1 = coords[2].clamp(0, width);
+    let y1 = coords[3].clamp(0, height);
     for y in y0..y1 {
-        let start = y as usize * FRAME_WIDTH as usize + x0 as usize;
-        let end = y as usize * FRAME_WIDTH as usize + x1 as usize;
+        let start = y as usize * width as usize + x0 as usize;
+        let end = y as usize * width as usize + x1 as usize;
         pixels[start..end].fill(color);
     }
 }
@@ -480,7 +551,13 @@ fn edge(a: (i32, i32), b: (i32, i32), p: (i32, i32)) -> i64 {
     (b.0 - a.0) as i64 * (p.1 - a.1) as i64 - (b.1 - a.1) as i64 * (p.0 - a.0) as i64
 }
 
-fn draw_triangle(pixels: &mut [[u8; 4]], coords: [i32; 6], color: [u8; 4]) -> bool {
+fn draw_triangle(
+    pixels: &mut [[u8; 4]],
+    width: i32,
+    height: i32,
+    coords: [i32; 6],
+    color: [u8; 4],
+) -> bool {
     let a = (coords[0], coords[1]);
     let b = (coords[2], coords[3]);
     let c = (coords[4], coords[5]);
@@ -488,14 +565,14 @@ fn draw_triangle(pixels: &mut [[u8; 4]], coords: [i32; 6], color: [u8; 4]) -> bo
     if area == 0 {
         return false;
     }
-    let min_x = a.0.min(b.0).min(c.0).clamp(0, FRAME_WIDTH - 1);
-    let max_x = a.0.max(b.0).max(c.0).clamp(0, FRAME_WIDTH - 1);
-    let min_y = a.1.min(b.1).min(c.1).clamp(0, FRAME_HEIGHT - 1);
-    let max_y = a.1.max(b.1).max(c.1).clamp(0, FRAME_HEIGHT - 1);
+    let min_x = a.0.min(b.0).min(c.0).clamp(0, width - 1);
+    let max_x = a.0.max(b.0).max(c.0).clamp(0, width - 1);
+    let min_y = a.1.min(b.1).min(c.1).clamp(0, height - 1);
+    let max_y = a.1.max(b.1).max(c.1).clamp(0, height - 1);
     if a.0.max(b.0).max(c.0) < 0
         || a.1.max(b.1).max(c.1) < 0
-        || a.0.min(b.0).min(c.0) >= FRAME_WIDTH
-        || a.1.min(b.1).min(c.1) >= FRAME_HEIGHT
+        || a.0.min(b.0).min(c.0) >= width
+        || a.1.min(b.1).min(c.1) >= height
     {
         return true;
     }
@@ -507,7 +584,7 @@ fn draw_triangle(pixels: &mut [[u8; 4]], coords: [i32; 6], color: [u8; 4]) -> bo
                 && edge(b, c, point) * orientation >= 0
                 && edge(c, a, point) * orientation >= 0
             {
-                put_pixel(pixels, x, y, color);
+                put_pixel(pixels, width, height, x, y, color);
             }
         }
     }
@@ -517,43 +594,64 @@ fn draw_triangle(pixels: &mut [[u8; 4]], coords: [i32; 6], color: [u8; 4]) -> bo
 /// Integer samples of rx/ry ellipse. Outline is the inside pixels having at
 /// least one outside four-neighbor in the UNCLIPPED ellipse. No floating point,
 /// and clipping does not manufacture an outline along the display boundary.
-fn draw_ellipse(pixels: &mut [[u8; 4]], coords: [i32; 6], color: [u8; 4], filled: bool) {
+fn draw_ellipse(
+    pixels: &mut [[u8; 4]],
+    width: i32,
+    height: i32,
+    coords: [i32; 6],
+    color: [u8; 4],
+    filled: bool,
+) {
     let (cx, cy, rx, ry) = (coords[0], coords[1], coords[2], coords[3]);
     if rx == 0 || ry == 0 {
-        draw_line(pixels, [cx - rx, cy - ry, cx + rx, cy + ry, 0, 0], color);
+        draw_line(
+            pixels,
+            width,
+            height,
+            [cx - rx, cy - ry, cx + rx, cy + ry, 0, 0],
+            color,
+        );
         return;
     }
     let a = i64::from(ry) * i64::from(ry);
     let b = i64::from(rx) * i64::from(rx);
     let limit = a * b;
-    for y in (cy - ry).max(0)..=(cy + ry).min(FRAME_HEIGHT - 1) {
-        for x in (cx - rx).max(0)..=(cx + rx).min(FRAME_WIDTH - 1) {
+    for y in (cy - ry).max(0)..=(cy + ry).min(height - 1) {
+        for x in (cx - rx).max(0)..=(cx + rx).min(width - 1) {
             let dx = i64::from(x - cx);
             let dy = i64::from(y - cy);
             let f = dx * dx * a + dy * dy * b - limit;
             if f <= 0
                 && (filled || f + (2 * dx.abs() + 1) * a > 0 || f + (2 * dy.abs() + 1) * b > 0)
             {
-                put_pixel(pixels, x, y, color);
+                put_pixel(pixels, width, height, x, y, color);
             }
         }
     }
 }
 
-fn draw_glyph(pixels: &mut [[u8; 4]], code_unit: u16, x0: i32, y0: i32, color: [u8; 4]) {
+fn draw_glyph(
+    pixels: &mut [[u8; 4]],
+    width: i32,
+    height: i32,
+    code_unit: u16,
+    x0: i32,
+    y0: i32,
+    color: [u8; 4],
+) {
     for row in 0..16 {
         let bits = lookup_row(UNIFONT_BMP_ROM, code_unit, row).expect("row is in glyph bounds");
         for x in 0..16 {
             if bits[x / 8] & (0x80 >> (x & 7)) != 0 {
-                put_pixel(pixels, x0 + x as i32, y0 + row as i32, color);
+                put_pixel(pixels, width, height, x0 + x as i32, y0 + row as i32, color);
             }
         }
     }
 }
 
-fn put_pixel(pixels: &mut [[u8; 4]], x: i32, y: i32, color: [u8; 4]) {
-    if (0..FRAME_WIDTH).contains(&x) && (0..FRAME_HEIGHT).contains(&y) {
-        pixels[y as usize * FRAME_WIDTH as usize + x as usize] = color;
+fn put_pixel(pixels: &mut [[u8; 4]], width: i32, height: i32, x: i32, y: i32, color: [u8; 4]) {
+    if (0..width).contains(&x) && (0..height).contains(&y) {
+        pixels[y as usize * width as usize + x as usize] = color;
     }
 }
 
@@ -565,19 +663,90 @@ mod tests {
     fn ellipse_outline_fill_degenerate_and_clip() {
         let color = [11, 22, 33, 255];
         let mut p = vec![[0; 4]; FRAME_PIXELS];
-        draw_ellipse(&mut p, [4, 4, 2, 2, 0, 0], color, false);
+        draw_ellipse(
+            &mut p,
+            FRAME_WIDTH,
+            FRAME_HEIGHT,
+            [4, 4, 2, 2, 0, 0],
+            color,
+            false,
+        );
         assert_eq!(p[4 * 320 + 4], [0; 4]);
         assert_eq!(p.iter().filter(|&&v| v == color).count(), 8);
-        draw_ellipse(&mut p, [4, 4, 2, 2, 0, 0], color, true);
+        draw_ellipse(
+            &mut p,
+            FRAME_WIDTH,
+            FRAME_HEIGHT,
+            [4, 4, 2, 2, 0, 0],
+            color,
+            true,
+        );
         assert_eq!(p.iter().filter(|&&v| v == color).count(), 13);
         p.fill([0; 4]);
-        draw_ellipse(&mut p, [0, 0, 0, 2, 0, 0], color, false);
+        draw_ellipse(
+            &mut p,
+            FRAME_WIDTH,
+            FRAME_HEIGHT,
+            [0, 0, 0, 2, 0, 0],
+            color,
+            false,
+        );
         assert_eq!(p.iter().filter(|&&v| v == color).count(), 3);
-        draw_ellipse(&mut p, [319, 239, 0, 0, 0, 0], color, false);
+        draw_ellipse(
+            &mut p,
+            FRAME_WIDTH,
+            FRAME_HEIGHT,
+            [319, 239, 0, 0, 0, 0],
+            color,
+            false,
+        );
         assert_eq!(p[239 * 320 + 319], color);
         p.fill([0; 4]);
-        draw_ellipse(&mut p, [0, 0, 20, 20, 0, 0], color, false);
+        draw_ellipse(
+            &mut p,
+            FRAME_WIDTH,
+            FRAME_HEIGHT,
+            [0, 0, 20, 20, 0, 0],
+            color,
+            false,
+        );
         assert_eq!(p[0], [0; 4]); // clip edge is not an ellipse boundary
+    }
+
+    #[test]
+    fn high_resolution_uses_640x480_coordinates_and_screen_fill() {
+        let mut sgc = enabled_sgc();
+        sgc.write_register(0x1f, 1);
+        assert!(sgc.high_resolution());
+        assert_eq!(sgc.resolution(), (640, 480));
+        assert_eq!(read_word(&sgc, 0x1c), 1);
+
+        push_word(&mut sgc, 0x0100_0001);
+        push_word(&mut sgc, 0x1100_0000);
+        for coordinate in [500, 400, 502, 402] {
+            push_word(&mut sgc, coordinate);
+        }
+        sgc.tick();
+        let frame = sgc.render_frame();
+        assert_eq!(frame.len(), HD_FRAME_PIXELS);
+        assert_eq!(frame[400 * 640 + 500], [240, 20, 10, 255]);
+        assert_eq!(frame[401 * 640], [0, 0, 0, 0]);
+
+        push_word(&mut sgc, 0x0100_0002);
+        push_word(&mut sgc, 0x1400_0000);
+        sgc.tick();
+        let frame = sgc.render_frame();
+        assert!(frame.iter().all(|&pixel| pixel == [5, 200, 30, 255]));
+
+        sgc.write_register(0x1f, 2);
+        assert!(sgc.high_resolution());
+        assert_ne!(read_word(&sgc, 0x08) & STATUS_INVALID_CONFIG, 0);
+
+        sgc.write_register(0x1f, 0);
+        assert_eq!(sgc.resolution(), (320, 240));
+        let frame = sgc.render_frame();
+        assert_eq!(frame.len(), FRAME_PIXELS);
+        assert!(frame.iter().all(|&pixel| pixel == [0, 0, 0, 0]));
     }
 
     #[test]

@@ -3,12 +3,15 @@
 //! The model is tag-only: data always comes from the bus, so the caches are
 //! architecturally invisible and cannot go stale. It tracks which lines the
 //! RTL caches would hold so that hit/miss counters match the FPGA geometry,
-//! and optionally charges a stall per miss (`miss_penalty`, default 0).
+//! and optionally charges a stall per miss (`miss_penalty`, default 0), or,
+//! with an SDRAM timing model attached (`crate::sdram`), the cost of every
+//! Main RAM access that reaches the memory.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::bus::Device;
+use crate::sdram::{Access, SdramTiming};
 
 pub const CACHE_REG_BASE: u32 = 0xFFFF_0300;
 pub const CACHE_REG_SIZE: u32 = 0x40;
@@ -22,8 +25,7 @@ pub const CTRL_INV_I: u32 = 1 << 8;
 pub const CTRL_INV_D: u32 = 1 << 9;
 pub const CTRL_CLR_STATS: u32 = 1 << 10;
 /// CACHE_INFO: [3:0] log2 line bytes, [7:4] log2 ways, [15:8] log2 I bytes, [23:16] log2 D bytes.
-pub const CACHE_INFO: u32 =
-    LINE_SHIFT | (0 << 4) | (I_SIZE_SHIFT << 8) | (D_SIZE_SHIFT << 16);
+pub const CACHE_INFO: u32 = LINE_SHIFT | (0 << 4) | (I_SIZE_SHIFT << 8) | (D_SIZE_SHIFT << 16);
 
 const INVALID: u32 = u32::MAX;
 
@@ -93,6 +95,10 @@ pub struct L1Cache {
     ram_end: u32,
     /// Stall cycles charged per miss (0 keeps the pre-Extension-C timing).
     pub miss_penalty: u32,
+    /// Main RAM timing; replaces `miss_penalty` when present.
+    sdram: Option<SdramTiming>,
+    /// CPU clock of the next access, used by `sdram`.
+    now: u64,
 }
 
 impl L1Cache {
@@ -103,6 +109,8 @@ impl L1Cache {
             ram_start,
             ram_end: ram_start.saturating_add(ram_size),
             miss_penalty: 0,
+            sdram: None,
+            now: 0,
         }
     }
 
@@ -116,6 +124,23 @@ impl L1Cache {
         self.i.enabled = true;
         self.d.enabled = true;
         self.clear_stats();
+        self.now = 0;
+        if let Some(sdram) = &mut self.sdram {
+            sdram.reset();
+        }
+    }
+
+    pub fn set_sdram(&mut self, sdram: Option<SdramTiming>) {
+        self.sdram = sdram;
+    }
+
+    pub fn sdram(&self) -> Option<&SdramTiming> {
+        self.sdram.as_ref()
+    }
+
+    /// Set the CPU clock at which the next access is made.
+    pub fn set_now(&mut self, now: u64) {
+        self.now = now;
     }
 
     fn clear_stats(&mut self) {
@@ -127,24 +152,48 @@ impl L1Cache {
 
     /// Instruction fetch of the word/halfword at `pa`. Returns stall cycles.
     pub fn fetch(&mut self, pa: u32) -> u32 {
-        if !self.i.enabled || !self.cacheable(pa) {
+        if !self.cacheable(pa) {
             return 0;
         }
-        if self.i.access(pa) { 0 } else { self.miss_penalty }
+        if !self.i.enabled {
+            return self.memory(Access::Read);
+        }
+        if self.i.access(pa) { 0 } else { self.miss() }
     }
 
     /// Data load. Returns stall cycles.
     pub fn load(&mut self, pa: u32) -> u32 {
-        if !self.d.enabled || !self.cacheable(pa) {
+        if !self.cacheable(pa) {
             return 0;
         }
-        if self.d.access(pa) { 0 } else { self.miss_penalty }
+        if !self.d.enabled {
+            return self.memory(Access::Read);
+        }
+        if self.d.access(pa) { 0 } else { self.miss() }
     }
 
     /// Write-through store: no allocation, snoops the instruction cache.
-    pub fn store(&mut self, pa: u32) {
-        if self.cacheable(pa) {
-            self.i.invalidate_line(pa);
+    /// Returns stall cycles (non-zero only with an SDRAM timing model).
+    pub fn store(&mut self, pa: u32) -> u32 {
+        if !self.cacheable(pa) {
+            return 0;
+        }
+        self.i.invalidate_line(pa);
+        self.memory(Access::Write)
+    }
+
+    fn memory(&mut self, access: Access) -> u32 {
+        let now = self.now;
+        self.sdram
+            .as_mut()
+            .map_or(0, |sdram| sdram.stall(now, access))
+    }
+
+    fn miss(&mut self) -> u32 {
+        if self.sdram.is_some() {
+            self.memory(Access::Fill)
+        } else {
+            self.miss_penalty
         }
     }
 
@@ -163,6 +212,12 @@ impl L1Cache {
                 break;
             }
         }
+    }
+
+    /// Account for hits of skipped, identical loop iterations (spin fast-forward).
+    pub fn add_hits(&mut self, i_hits: u32, d_hits: u32) {
+        self.i.hits = self.i.hits.wrapping_add(i_hits);
+        self.d.hits = self.d.hits.wrapping_add(d_hits);
     }
 
     pub fn ctrl(&self) -> u32 {

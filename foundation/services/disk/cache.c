@@ -21,13 +21,27 @@ void disk_cache_drop(uint32_t drive) {
             forget(&windows[i]);
 }
 
-void disk_cache_write(uint32_t drive, uint32_t lba, uint32_t count) {
+void disk_cache_write(uint32_t drive, uint32_t lba, uint32_t count, const uint8_t *data) {
     for (uint32_t i = 0; i < DISK_CACHE_WINDOWS; ++i) {
         struct window *w = &windows[i];
+        if (!count || !w->count || w->drive != drive)
+            continue;
         /* Subtractions avoid overflowing an untrusted lba + count. */
-        if (count && w->count && w->drive == drive &&
-            (lba >= w->lba ? lba - w->lba < w->count : w->lba - lba < count))
-            forget(w);
+        uint32_t src = 0, dst = 0;
+        if (lba >= w->lba) {
+            dst = lba - w->lba;
+            if (dst >= w->count)
+                continue;
+        } else {
+            src = w->lba - lba;
+            if (src >= count)
+                continue;
+        }
+        uint32_t n = w->count - dst < count - src ? w->count - dst : count - src;
+        const uint32_t *from = (const uint32_t *)(const void *)(data + src * 512u);
+        uint32_t *to = (uint32_t *)(void *)(w->data + dst * 512u);
+        for (uint32_t k = 0; k < n * 128u; ++k) /* words: byte loops are slow here */
+            to[k] = from[k];
     }
 }
 

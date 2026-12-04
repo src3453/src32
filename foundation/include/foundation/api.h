@@ -15,6 +15,7 @@
 #define FND_E_CROSS_DEVICE (-70)
 #define FND_E_INTERRUPTED (-71)
 #define FND_E_NEEDS_FSCK (-72)
+#define FND_E_STALE (-73) /* a network peer lost the session or file (L3P, CFP) */
 
 /* §5: stream operations. */
 #define FND_ST_READ 0x0001u
@@ -65,6 +66,22 @@
 /* §9: device services. */
 #define FND_DEV_OPEN 0x0300u
 
+/* §2.3, §9.7: fs and the netfs service (doc/spec_NET_FP.md §11).
+ * FND_NET_SET goes to fs: the names mounted under /net. FND_NET_FS + the
+ * low byte of an FS_* operation is that path operation, forwarded by fs to
+ * netfs with the path below /net. MOUNT, UMOUNT and LIST go to netfs. */
+#define FND_NET_SET 0x0500u
+#define FND_NET_FS 0x0510u
+#define FND_NET_MOUNT 0x0580u
+#define FND_NET_UMOUNT 0x0581u
+#define FND_NET_LIST 0x0582u
+#define FND_NET_MOUNT_RO 1u  /* FND_NET_MOUNT a1 */
+#define FND_NET_MOUNT_ENC 2u
+#define FND_NET_NAME_MAX 31u /* mount and export names */
+/* FND_NET_LIST: a0 = count; per mount addr, flags (FND_NET_MOUNT_*), up
+ * (u32, host order), then name[32] and export[32], NUL-padded. */
+#define FND_NET_LIST_RECORD 76u
+
 /* §10.1 fnd_stat (64 bytes), §10.2 directory entries, §10.3 fnd_volinfo. */
 #define FND_STAT_BYTES 64u
 #define FND_TYPE_FILE 1u
@@ -83,6 +100,7 @@
 #define FND_VOL_DSFS 2u
 #define FND_VOL_RAM 3u
 #define FND_VOL_VIRTUAL 4u
+#define FND_VOL_NET 5u
 #define FND_VOL_READ_ONLY 1u
 #define FND_VOL_NO_SLOT 0xFFFFFFFFu
 
@@ -104,6 +122,12 @@
 #define FND_CON_DISPLAY_40 0u   /* 40x30, 8x8 */
 #define FND_CON_DISPLAY_80 1u   /* 80x30, 8x8 (default) */
 #define FND_CON_DISPLAY_8X16 3u /* 80x30, 8x16 */
+/* Keyboard layout of the PeC keyboard (UART input is unaffected). */
+#define FND_CON_SET_LAYOUT 0x100Bu
+#define FND_CON_GET_LAYOUT 0x100Cu
+#define FND_KBD_EN_US 0u /* default */
+#define FND_KBD_JA_JP 1u /* JIS */
+#define FND_KBD_LAYOUTS 2u
 
 /* §11.6 */
 #define FND_EXEC_IMAGE_MAX 0x300000u
@@ -141,7 +165,7 @@
 #define FND_INFO_PROCESSES 1u
 #define FND_INFO_CPU 2u
 #define FND_INFO_MEMORY 3u
-#define FND_INFO_CPU_PERF 6u /* FPGA-only 64-byte, eight-counter snapshot */
+#define FND_INFO_CPU_PERF 6u /* FPGA-only 64-byte, eight-counter snapshot; FND_E_UNSUPPORTED elsewhere */
 #define FND_CPUINFO_HEADER_BYTES 16u
 #define FND_CPUINFO_RECORD_BYTES 8u
 #define FND_SYSINFO_BYTES 32u

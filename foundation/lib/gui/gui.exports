@@ -1,0 +1,19 @@
+# WAL ABI 1.0 of libgui (foundation/include/foundation/libgui.h). Pure computation: no imports.
+gui_init fn(ptr,i32,i32,ptr,ptr)->void
+gui_wants_frame fn(ptr,ptr)->i32
+gui_request_frame fn(ptr)->void
+gui_invalidate fn(ptr)->void
+gui_begin fn(ptr,ptr)->void
+gui_end fn(ptr)->void
+gui_damage fn(ptr,ptr,u32)->u32
+gui_push_id fn(ptr,ptr)->void
+gui_pop_id fn(ptr)->void
+gui_layout fn(ptr,i32,i32,i32)->void
+gui_set_spacing fn(ptr,i32)->void
+gui_next_rect fn(ptr,i32,i32,ptr)->void
+gui_text_width fn(ptr)->i32
+gui_label fn(ptr,ptr)->void
+gui_button fn(ptr,ptr)->i32
+gui_checkbox fn(ptr,ptr,ptr)->i32
+gui_render fn(ptr,ptr,ptr)->void
+gui_exec fn(ptr,u32,ptr,ptr,ptr,ptr)->void

@@ -370,6 +370,12 @@ static int handle(fnd_handle port, const fnd_recv *r, int32_t *result, uint32_t 
     case FND_CON_GET_DISPLAY:
         a[0] = con_pcg_display();
         return 0;
+    case FND_CON_SET_LAYOUT:
+        *result = con_pcg_set_layout(m->a0);
+        return 0;
+    case FND_CON_GET_LAYOUT:
+        a[0] = con_pcg_layout();
+        return 0;
     default:
         *result = FND_E_UNSUPPORTED; /* ST_SEEK, ST_TRUNCATE */
         return 0;

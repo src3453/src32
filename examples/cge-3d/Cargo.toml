@@ -1,0 +1,16 @@
+[package]
+name = "cge_3d"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+fnd = { path = "../../sdk/rust/fnd", features = ["global-allocator"] }
+cge = { path = "../../sdk/rust/cge" }
+cge-fnd = { path = "../../sdk/rust/cge-fnd" }
+
+[profile.release]
+opt-level = "s"

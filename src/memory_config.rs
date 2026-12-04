@@ -40,10 +40,30 @@ pub fn memory_sizes_from_yaml(contents: &str) -> Result<(usize, u32), String> {
         }
         Ok(mib)
     };
-    let ram_mib = parse("ram_mib", 16, 1, 256)?;
+    let ram_mib = parse("ram_mib", 16, 16, 256)?;
     let vram_mib = parse("vram_mib", 4, 4, 128)?;
     Ok((
         (ram_mib * 1024 * 1024) as usize,
         (vram_mib * 1024 * 1024) as u32,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::memory_sizes_from_yaml;
+
+    #[test]
+    fn capacity_ranges_follow_the_system_spec() {
+        const MIB: usize = 1024 * 1024;
+        let sizes = |ram: u64, vram: u64| {
+            memory_sizes_from_yaml(&format!(
+                "memory:\n  ram_mib: {ram}\n  vram_mib: {vram}\n"
+            ))
+        };
+        assert_eq!(sizes(16, 4), Ok((16 * MIB, (4 * MIB) as u32)));
+        assert_eq!(sizes(256, 128), Ok((256 * MIB, (128 * MIB) as u32)));
+        for (ram, vram) in [(15, 4), (257, 4), (16, 3), (16, 129)] {
+            assert!(sizes(ram, vram).is_err(), "ram {ram}, vram {vram}");
+        }
+    }
 }

@@ -69,6 +69,8 @@ static void handle_irqs(void) {
             blk_irq();
         } else if (ipc_irq_notify(line)) {
             continue; /* the service owns the W1C */
+        } else if (line == FND_IRQ_VSYNC) {
+            fb_vsync_irq(); /* frame counter for FB_WAIT_VSYNC; unbound IRQ0 stays enabled */
         } else {
             FND_REG16(FND_IRQC_ENABLE) = FND_REG16(FND_IRQC_ENABLE) & ~(1u << line);
         }

@@ -14,13 +14,13 @@ SGCのFIFOコマンドは線分、塗りつぶし矩形、塗りつぶし三角�
 - プリミティブの座標を画面領域でクリップし、指定GPへ画素を供給する。
 - スプライト内priority/index順と、プリミティブFIFO順を維持する。
 
-初版では任意角度回転、半透明個別指定、衝突判定、スキャンラインsprite上限、BitBltを実装しない。BitBltは別仕様とする。
+初版では任意角度回転、半透明個別指定、衝突判定、スキャンラインsprite上限、BitBltを実装しない。BitBltはDMACの機能として定める（[`spec_BMC_DMAC.md` §2.4](spec_BMC_DMAC.md)）。
 
 ## 3. 制約と画素形式
 
 | 項目 | 初版仕様 |
 |---|---|
-| 表示領域 | 320×240 |
+| 表示領域 | 320×240（`RESOLUTION`=0、reset値）、640×480（`RESOLUTION`=1） |
 | 最大登録数 | 256 sprites |
 | SAT entry | 16 bytes、big-endian |
 | sprite位置 | signed 16-bit X/Y、画面左上原点、右/下が正 |
@@ -73,19 +73,20 @@ SGC MMIO baseは `0x80010000`、sizeは64 KiB。レジスタは32-bit big-endian
 | `0x0010` | SAT_BASE | RW | VRAM相対byte offset、16-byte aligned |
 | `0x0014` | SPRITE_COUNT | RW | 0～256 |
 | `0x0018` | OUTPUT_GP | RW | 0～7 |
+| `0x001C` | RESOLUTION | RW | bit0=0: 320×240（reset値）、1: 640×480。他の値は現在値を維持しINVALID_CONFIGを記録 |
 | `0x0020` | FIFO_DATA | W | FIFOへ32-bit wordを投入。空きがない場合は投入せずFIFO_FULLを記録 |
 | `0x0024` | FIFO_STATUS | R | bit31:16 FIFO内word数、bit15:0 空きword数 |
 | `0x0028` | FIFO_CONTROL | RW | bit0 FIFO clear pulse |
 
 FIFOは最大256 wordを保持する。FIFO_DATAへの書込みは、空きがない場合にバスを待たせず、そのwordを破棄してFIFO_FULLをstickyに記録する。SGCは各VDP `tick`でFIFO内の完全なコマンドを投入順に消費し、CONTROLのenable=0では内容を保持する。STATUSのBUSYはenable中にFIFOにwordが残っている場合に立つ。soft resetまたはFIFO clearはFIFOと未完コマンドを破棄する。FIFO clear時にFIFO wordまたは書込み途中のbyte laneが残っていればFIFO_ERRORを記録する。FIFO clearは既に描画したコマンド画素を消去しない。soft resetはFIFO、未完word latch、描画済みコマンド画素を消去する。
 
-コマンド画素はSGCの透明320×240 planeに保持され、後続コマンドが不透明画素を上書きする。各frameでspriteを再ラスタライズしてからこのplaneを重ねる。SGC disabled中はFIFOを消費せず、描画planeも出力しない。
+コマンド画素はSGCの透明な描画plane（`RESOLUTION`の解像度）に保持され、後続コマンドが不透明画素を上書きする。各frameでspriteを再ラスタライズしてからこのplaneを重ねる。`RESOLUTION`を変更すると座標系をまたいで画素を保持できないため、描画planeは透明に戻る（FIFOは保持する）。SGC disabled中はFIFOを消費せず、描画planeも出力しない。
 
-RESET後はSGC disabled、sprite count=0、SAT base=0、output GP=1、FIFO空、status clear、描画plane透明。reserved control bitは0を書き、1を書いた場合はINVALID_CONFIGを記録する。設定値は即時反映し、frame latch/double bufferingは初版に含めない。
+RESET後はSGC disabled、sprite count=0、SAT base=0、output GP=1、`RESOLUTION`=0、FIFO空、status clear、描画plane透明。reserved control bitは0を書き、1を書いた場合はINVALID_CONFIGを記録する。設定値は即時反映し、frame latch/double bufferingは初版に含めない。
 
 ## 7. FIFOコマンド形式
 
-各コマンドは32-bit word列で表し、すべてbig-endianでFIFOへ投入する。wordのbit31:24がopcode、bit23:0がopcode固有データである。SET_COLORのbit5:0を除くbit23:6と、他の既知opcode wordのbit23:0は0とする。整数座標は符号付き16-bitで、320×240の座標系を使う。座標値は画面外を指定でき、描画時にclipする。
+各コマンドは32-bit word列で表し、すべてbig-endianでFIFOへ投入する。wordのbit31:24がopcode、bit23:0がopcode固有データである。SET_COLORのbit5:0を除くbit23:6と、他の既知opcode wordのbit23:0は0とする。整数座標は符号付き16-bitで、現在の`RESOLUTION`が定める320×240または640×480の座標系を使う。座標値は画面外を指定でき、描画時にclipする。
 
 | Opcode | コマンド | Word列 (opcode wordを含む) |
 |---:|---|---|
@@ -94,7 +95,7 @@ RESET後はSGC disabled、sprite count=0、SAT base=0、output GP=1、FIFO空、
 | `0x11` | RECT | 5 words。続く4 wordは左上X、左上Y、右下排他的X、右下排他的Y |
 | `0x12` | TRIANGLE | 7 words。続く6 wordは頂点1～3それぞれのX,Y |
 | `0x13` | GLYPH | 4 words。続く3 wordはUnicode BMP code unit、X、Y |
-| `0x14` | SCREEN_FILL | 1 word。320×240の描画plane全体を現在のCLUT色で塗りつぶす |
+| `0x14` | SCREEN_FILL | 1 word。現在の`RESOLUTION`の描画plane全体を現在のCLUT色で塗りつぶす |
 | `0x15` | ELLIPSE | 5 words。中心X、中心Y、X半径、Y半径。輪郭を描く |
 | `0x16` | FILL_ELLIPSE | 5 words。同じ引数で内部を塗りつぶす |
 | `0xFF` | NOP | 1 word。予約・整列用 |
@@ -103,7 +104,7 @@ RESET後はSGC disabled、sprite count=0、SAT base=0、output GP=1、FIFO空、
 
 座標payload wordはbit31:16を0、bit15:0をsigned座標とする。三角形は各整数座標位置をsampleし、辺を含めて塗りつぶす。RECTで右下座標が左上以下の場合、または三角形の全頂点が一直線上の場合は何も描かず、FIFO_ERRORを記録する。未定義opcode、予約bit違反、コマンド途中でのFIFO clearはFIFO_ERRORをstickyに記録する。既知opcodeの不正コマンドはそのopcodeの宣言word数を消費し、後続の解釈を継続する。長さを定義していないopcodeはheader 1 wordのみを消費する。
 
-FIFOにコマンド途中までしか届いていない場合、その先頭wordと後続wordを保持し、完全なコマンドになるまで待つ。コマンド投入はSET_COLORを含めFIFO順に処理される。描画コマンドは単一の現在色を使い、出力GPはOUTPUT_GP設定に従う。LINEは両端を含む整数 Bresenham 線分、RECTは左上を含み右端・下端を含まない矩形、SCREEN_FILLは全描画planeの不透明色塗りつぶしとする。
+FIFOにコマンド途中までしか届いていない場合、その先頭wordと後続wordを保持し、完全なコマンドになるまで待つ。コマンド投入はSET_COLORを含めFIFO順に処理される。描画コマンドは単一の現在色を使い、出力GPはOUTPUT_GP設定に従う。LINEは両端を含む整数 Bresenham 線分、RECTは左上を含み右端・下端を含まない矩形、SCREEN_FILLは現在の解像度の全描画planeの不透明色塗りつぶしとする。spriteとFIFOプリミティブのclip境界も現在の`RESOLUTION`に従う。
 
 ### 円・楕円の画素規則
 
@@ -124,8 +125,8 @@ libsgcは `cpt_sgc_ellipse` / `cpt_sgc_fill_ellipse` を公開する。
 
 ## 8. VRAM共有と同期
 
-SGCはVDPと同一4 MiB VRAMを共有する。SAT/pattern readはVDP VRAMの相対offsetを用いる。CPUが描画中に属性やpatternを書き換えた場合、次に評価する画素から新しい値を参照する。エミュレータはフレーム取得時にスプライト一覧を読む実装でもよいが、その場合は変更が次フレームから反映される差を実装上の制約として明記する。
+SGCはVDPと同一のVRAM（4〜128 MiB）を共有する。SAT/pattern readはVDP VRAMの相対offsetを用いる。SATは実装容量によらず先頭4 MiB内に置く（末尾が4 MiBを越えると設定エラー）。patternは実装容量内に置ける。CPUが描画中に属性やpatternを書き換えた場合、次に評価する画素から新しい値を参照する。エミュレータはフレーム取得時にスプライト一覧を読む実装でもよいが、その場合は変更が次フレームから反映される差を実装上の制約として明記する。
 
 ## 9. 初版に含めない機能
 
-任意角度回転、fractional scale、sprite collision、line limit/flicker、per-sprite alpha/blending mode、複数GPへの同時出力、BitBltは予約または別仕様とする。将来拡張でも既存entryの予約byte/bitを再利用する場合は、feature/version識別を追加してから有効化する。
+任意角度回転、fractional scale、sprite collision、line limit/flicker、per-sprite alpha/blending mode、複数GPへの同時出力は予約または別仕様とする（BitBltはDMACが行う）。将来拡張でも既存entryの予約byte/bitを再利用する場合は、feature/version識別を追加してから有効化する。

@@ -80,7 +80,8 @@ def build(source, output, *, clang=None, org=0x00800000, import_wal=None):
         data = pack(org, 0, blocks, protection=sol.protection)
     else:
         data = v3.pack(wax3, kind="wax", image_id=v3.check_id(output.stem.replace("-", "_"), "image ID"), abi=(1, 0),
-                       blocks=blocks, info=info, imports=imports, origin=org,
+                       blocks=[(address, data, perm, len(data)) for address, data, perm in blocks],
+                       info=info, imports=imports, origin=org,
                        stack_top=stack_top, stack_size=sol.protection[1])
     output.with_suffix(".sol.a").write_text(sol_asm, encoding="utf-8")
     output.with_suffix(".libfnd.a").write_text(c_asm, encoding="utf-8")

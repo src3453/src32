@@ -1,0 +1,32 @@
+name: cge-sample
+target: foundation
+heap_bytes: 2097152
+palettes: assets/main.pal
+scenes:
+- scenes/main.yaml
+maps:
+- maps/level1.yaml
+assets:
+- name: ship
+  kind: spr
+  source: assets/ship.png
+  frame_w: 16
+  frame_h: 16
+  group: 0
+- name: cube
+  kind: model
+  source: assets/cube.obj
+  texture: 0
+  color: '#FFFFFFFF'
+- name: tiles
+  kind: tileset
+  source: assets/tiles.png
+  tile_w: 16
+  tile_h: 16
+  attrs:
+    1:
+    - solid
+    2:
+    - solid
+    3:
+    - hazard

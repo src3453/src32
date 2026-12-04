@@ -11,6 +11,10 @@ pub const GP_HEIGHT: usize = 240;
 pub const PALETTE_BITMAP_START_ADDR: usize = 0x00000;
 pub const RGB555_BITMAP_START_ADDR: usize = 0x100000;
 pub const RGB888_BITMAP_START_ADDR: usize = 0x200000;
+pub const GP_HD_WIDTH: usize = 640;
+pub const GP_HD_HEIGHT: usize = 480;
+/// 640x480 INDEX8 bitmap (BITMAP_COLOR_MODE 3), between RGB555 and RGB888.
+pub const PALETTE_HD_BITMAP_START_ADDR: usize = 0x130000;
 pub const CLUT_SIZE: usize = 256;
 pub const CLUT_ENTRY_SIZE: usize = 3; // RGB888
 pub const CLUT_TOTAL_SIZE: usize = CLUT_SIZE * CLUT_ENTRY_SIZE; // 768 bytes
@@ -49,13 +53,22 @@ impl Gp0 {
         y: usize,
         color_mode: super::reg::BitmapColorMode,
     ) -> (u8, u8, u8) {
-        if x >= GP_WIDTH || y >= GP_HEIGHT {
+        let (width, height) = match color_mode {
+            super::reg::BitmapColorMode::Palette256Hd => (GP_HD_WIDTH, GP_HD_HEIGHT),
+            _ => (GP_WIDTH, GP_HEIGHT),
+        };
+        if x >= width || y >= height {
             return (0, 0, 0);
         }
 
         let vram = self.vram.borrow();
-        let index = y * GP_WIDTH + x;
+        let index = y * width + x;
         match color_mode {
+            super::reg::BitmapColorMode::Palette256Hd => {
+                let pixel = vram[PALETTE_HD_BITMAP_START_ADDR + index];
+                let clut_index = CLUT_START_ADDR + pixel as usize * CLUT_ENTRY_SIZE;
+                (vram[clut_index], vram[clut_index + 1], vram[clut_index + 2])
+            }
             super::reg::BitmapColorMode::Palette256 => {
                 let pixel = vram[PALETTE_BITMAP_START_ADDR + index];
                 let clut_index = CLUT_START_ADDR + pixel as usize * CLUT_ENTRY_SIZE;

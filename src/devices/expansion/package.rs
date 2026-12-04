@@ -19,6 +19,9 @@ struct Manifest {
     module: String,
     #[serde(default)]
     asset: Vec<ManifestAsset>,
+    /// Host services the card asks for (`network`, `gui`). A request is not a grant.
+    #[serde(default)]
+    capabilities: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -33,6 +36,8 @@ pub(super) struct PackageAssets<R: Read + Seek> {
     paths: Vec<String>,
     sizes: Vec<u64>,
     cache: Vec<Option<Vec<u8>>>,
+    network: bool,
+    gui: bool,
 }
 
 impl PackageAssets<Box<dyn ReadSeek>> {
@@ -89,6 +94,19 @@ impl<R: Read + Seek> PackageAssets<R> {
                 "manifest ABI version {} is unsupported; expected 1",
                 manifest.abi_version
             ));
+        }
+        let mut network = false;
+        let mut gui = false;
+        for capability in &manifest.capabilities {
+            let flag = match capability.as_str() {
+                "network" => &mut network,
+                "gui" => &mut gui,
+                other => return Err(format!("unknown capability {other:?}")),
+            };
+            if *flag {
+                return Err(format!("duplicate capability {capability:?}"));
+            }
+            *flag = true;
         }
         validate_manifest_path(&manifest.module)?;
         if manifest.module == MANIFEST_PATH {
@@ -147,8 +165,20 @@ impl<R: Read + Seek> PackageAssets<R> {
                 paths,
                 sizes,
                 cache: std::iter::repeat_with(|| None).take(count).collect(),
+                network,
+                gui,
             },
         ))
+    }
+
+    /// Whether the manifest declares the `network` capability.
+    pub(super) fn network_capability(&self) -> bool {
+        self.network
+    }
+
+    /// Whether the manifest declares the `gui` capability.
+    pub(super) fn gui_capability(&self) -> bool {
+        self.gui
     }
 
     pub(super) fn count(&self) -> i32 {

@@ -4,7 +4,7 @@ use std::fs;
 
 use cpt32::bus::Bus;
 use cpt32::bus::connect_bmc_dmac;
-use cpt32::cpu::{CPU_PROFILE_STAGE_NAMES, CYCLES_PER_FRAME, CpuProfile};
+use cpt32::cpu::{CPU_PROFILE_STAGE_NAMES, CpuProfile};
 use cpt32::cpu_select::{AnyCpu, resolve_cpu_kind, split_cpu_arg};
 
 use cpt32::devices::pec::idc::idc::connect_idc_from_config;
@@ -65,6 +65,58 @@ fn integer(text: &str) -> u32 {
         text.parse().expect("invalid integer")
     }
 }
+fn signed(text: &str) -> i32 {
+    text.parse().expect("invalid signed integer")
+}
+
+/// `--pad` spec after FRAME: `SLOT:connect|disconnect|button:N:0|1|axis:N:V|trigger:N:V`.
+fn pad_event(parts: &[&str]) -> HostInputEvent {
+    let slot = u8::try_from(integer(parts[0])).expect("pad slot must fit u8");
+    match (parts[1], parts.len()) {
+        ("connect", 2) => HostInputEvent::PadConnected { slot },
+        ("disconnect", 2) => HostInputEvent::PadDisconnected { slot },
+        ("button", 4) => HostInputEvent::PadButton {
+            slot,
+            button: u8::try_from(integer(parts[2])).expect("button must fit u8"),
+            down: integer(parts[3]) != 0,
+        },
+        ("axis", 4) => HostInputEvent::PadAxis {
+            slot,
+            axis: u8::try_from(integer(parts[2])).expect("axis must fit u8"),
+            value: i16::try_from(signed(parts[3])).expect("axis value must fit i16"),
+        },
+        ("trigger", 4) => HostInputEvent::PadTrigger {
+            slot,
+            trigger: u8::try_from(integer(parts[2])).expect("trigger must fit u8"),
+            value: u16::try_from(integer(parts[3])).expect("trigger value must fit u16"),
+        },
+        _ => panic!("--pad requires FRAME:SLOT:connect|disconnect|button:N:0|1|axis:N:V|trigger:N:V"),
+    }
+}
+
+/// `--mouse` spec after FRAME: `button:N:0|1|pos:X:Y|rel:DX:DY|wheel:V:H`.
+fn mouse_event(parts: &[&str]) -> HostInputEvent {
+    match (parts[0], parts.len()) {
+        ("button", 3) => HostInputEvent::MouseButton {
+            button: u8::try_from(integer(parts[1])).expect("button must fit u8"),
+            down: integer(parts[2]) != 0,
+        },
+        ("pos", 3) => HostInputEvent::MousePosition {
+            x: u16::try_from(integer(parts[1])).expect("x must fit u16"),
+            y: u16::try_from(integer(parts[2])).expect("y must fit u16"),
+        },
+        ("rel", 3) => HostInputEvent::MouseRelative {
+            dx: i16::try_from(signed(parts[1])).expect("dx must fit i16"),
+            dy: i16::try_from(signed(parts[2])).expect("dy must fit i16"),
+        },
+        ("wheel", 3) => HostInputEvent::MouseWheel {
+            vertical: i16::try_from(signed(parts[1])).expect("vertical must fit i16"),
+            horizontal: i16::try_from(signed(parts[2])).expect("horizontal must fit i16"),
+        },
+        _ => panic!("--mouse requires FRAME:button:N:0|1|pos:X:Y|rel:DX:DY|wheel:V:H"),
+    }
+}
+
 /// HID keyboard usages (page 0x07, US layout) that type `text`. Escapes:
 /// `\n` Enter, `\b` Backspace, `\t` Tab, `\e` Esc, `\\` a backslash,
 /// `\L` `\R` `\U` `\D` arrows, `\H` Home, `\E` End, `\X` Delete, `\C` Ctrl+C.
@@ -178,7 +230,7 @@ fn main() {
     cpt32::init_logging();
 
     let args: Vec<String> = env::args().skip(1).collect();
-    let path = args.first().expect("usage: src32_testbench PROGRAM.bin [expected] [--allow-running] [--music-stream PATH] [--frames N] [--irq-drain-cycles N] [--profile-cpu] [--skip-render-checks] [--expect-mem-u8 ADDRESS=VALUE] [--expect-final-mem-u8 ADDRESS=VALUE] [--type FRAME=TEXT] [--uart-rx FRAME=PATH] [--dump-uart PATH] [--key FRAME:USAGE:0|1] [--dump-pcg] [--dump-audio PATH] [--expect-pixel X:Y=0xRRGGBB] [--dump-framebuffer PATH.ppm] [--cpu scalar|cached|cached-relaxed|jit|pipeline]");
+    let path = args.first().expect("usage: src32_testbench PROGRAM.bin [expected] [--allow-running] [--music-stream PATH] [--frames N] [--irq-drain-cycles N] [--profile-cpu] [--skip-render-checks] [--expect-mem-u8 ADDRESS=VALUE] [--expect-final-mem-u8 ADDRESS=VALUE] [--type FRAME=TEXT] [--uart-rx FRAME=PATH] [--dump-uart PATH] [--key FRAME:USAGE:0|1] [--pad FRAME:SLOT:connect|disconnect|button:N:0|1|axis:N:V|trigger:N:V] [--mouse FRAME:button:N:0|1|pos:X:Y|rel:DX:DY|wheel:V:H] [--dump-pcg] [--dump-audio PATH] [--expect-pixel X:Y=0xRRGGBB] [--dump-framebuffer PATH.ppm] [--cpu scalar|cached|cached-relaxed|jit|pipeline]");
     let (args, cli_cpu) = split_cpu_arg(&args).expect("invalid --cpu option");
     let cpu_kind =
         resolve_cpu_kind(cli_cpu, Path::new("config.yaml")).expect("Invalid CPU configuration");
@@ -228,10 +280,18 @@ fn main() {
             }
             "--profile-cpu" => profile_cpu = true,
             // Pipeline CPU only: "user|kernel pc instructions cycles" per PC, written at exit.
-            "--profile-pc" => profile_pc = Some(options.next().expect("--profile-pc requires PATH").to_string()),
+            "--profile-pc" => {
+                profile_pc = Some(
+                    options
+                        .next()
+                        .expect("--profile-pc requires PATH")
+                        .to_string(),
+                )
+            }
             "--profile-pc-reset-frame" => {
-                profile_pc_reset_frame =
-                    Some(integer(options.next().expect("--profile-pc-reset-frame requires N")) as usize)
+                profile_pc_reset_frame = Some(integer(
+                    options.next().expect("--profile-pc-reset-frame requires N"),
+                ) as usize)
             }
             "--skip-render-checks" => skip_render_checks = true,
             "--expect-mem-u8" | "--expect-final-mem-u8" => {
@@ -271,6 +331,17 @@ fn main() {
                         down: down != 0,
                     }],
                 ));
+            }
+            "--pad" | "--mouse" => {
+                let spec = options.next().expect("--pad/--mouse requires a spec");
+                let parts: Vec<_> = spec.split(':').collect();
+                assert!(parts.len() >= 3, "{option} requires FRAME:...");
+                let event = if option == "--pad" {
+                    pad_event(&parts[1..])
+                } else {
+                    mouse_event(&parts[1..])
+                };
+                typed.push((integer(parts[0]) as usize, vec![event]));
             }
             "--dump-pcg" => dump_pcg = true,
             "--uart-rx" => {
@@ -366,7 +437,7 @@ fn main() {
         // Finish validation and initial uploads before delivering the first VSYNC.
         cpu.run(50_000_000);
     }
-    let cycles_per_frame = CYCLES_PER_FRAME as usize;
+    let cycles_per_frame = cpu.cycles_per_frame();
     let cycle_budget = if expect_gp_noise_background {
         50_000_000
     } else {
@@ -414,8 +485,9 @@ fn main() {
             }
             for i in 0..800 {
                 for sample in [mixed_left[i], mixed_right[i]] {
-                    audio_bytes
-                        .extend_from_slice(&cpt32::devices::sgu::s3w2::saturate_output(sample).to_le_bytes());
+                    audio_bytes.extend_from_slice(
+                        &cpt32::devices::sgu::s3w2::saturate_output(sample).to_le_bytes(),
+                    );
                 }
             }
         }
@@ -483,8 +555,14 @@ fn main() {
     if let Some(path) = &profile_pc {
         let mut lines = String::new();
         for (user, pc, count, cycles) in cpu.take_pc_profile() {
-            lines.push_str(&format!("{} {:08X} {} {}
-", if user { 'U' } else { 'K' }, pc, count, cycles));
+            lines.push_str(&format!(
+                "{} {:08X} {} {}
+",
+                if user { 'U' } else { 'K' },
+                pc,
+                count,
+                cycles
+            ));
         }
         fs::write(path, lines).expect("failed to write the PC profile");
     }
@@ -511,6 +589,29 @@ fn main() {
         );
     }
 
+    if let Some((model, params, stats)) = cpu.sdram_report() {
+        println!(
+            "SDRAM: model={model:?} clock={:.3} MHz CL={} cpu_cycles={} running_cycles={}",
+            params.clock_hz as f64 / 1e6,
+            params.cas,
+            cpu.cycles(),
+            cpu.running_cycles(),
+        );
+        for (name, bytes, access) in [
+            ("word reads", 4, stats.reads),
+            ("word writes", 4, stats.writes),
+            ("line fills", 32, stats.fills),
+        ] {
+            let average = access.stall_cycles as f64 / access.count.max(1) as f64;
+            println!(
+                "  {name:<11} count={} bytes={} stall_cycles={} avg_stall={average:.2} max_stall={}",
+                access.count,
+                access.count * bytes,
+                access.stall_cycles,
+                access.max_stall,
+            );
+        }
+    }
     if let Some(stats) = cpu.jit_stats() {
         println!("CPU JIT: {stats:?}");
     }

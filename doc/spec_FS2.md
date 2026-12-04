@@ -257,7 +257,10 @@ Foundation の現行カーネルABIにはUID属性とその照会手段がない
 更新操作（write、truncate、create、remove、rename、chmod/chown）は1つのトランザクションである。
 読み書き mount は、その最初の変更に先立って DIRTY=1 を永続化する。
 操作が成功して全データとメタデータの永続化が完了した最後に、DIRTY=0 を永続化する。
-これは各sectorが書込完了後にだけ次へ進む（write-through）ことを前提とし、DIRTY=0 の書込はその後に行う。
+これは各書込コマンドが完了してから次へ進む（write-through）ことを前提とし、DIRTY=0 の書込はその後に行う。
+連続する sector は最大8 sectorを1コマンドで書いてよく、そのコマンド内の永続化順は規定しない。
+同じ bitmap sector の複数 bit の変更は1回の書込にまとめてよい。ただし新しい block の bit は、
+その block を連結する書込より先に永続化し、解放する bit は連結と inode の更新より後に永続化する。
 sync はDIRTYを変えない（書き出すものが残っていない）。
 操作がエラーを返した場合、媒体に1 sectorも書いていなければ変更はないのでDIRTY=0へ戻す。
 書込後に失敗した場合は途中状態が残りうるのでDIRTY=1を維持し、
@@ -340,15 +343,16 @@ libfnd / アプリ
 | `/dd/<n>`（n=0〜3） | IDC slot n のFSルート |
 | `/os` | プロセス・カーネル・サービス情報、read-only |
 | `/tmp` | RAM FS |
+| `/net/<名前>` | netfs が mount した CFP の輸出（[spec_NET_FP.md](spec_NET_FP.md) §11、API §9.7）。`/net` は仮想ディレクトリ |
 
-ルートの `dev/dd/os/tmp` はcase非区別の予約名。VFSが下層の同名を隠し、ルート列挙で重複させず、同名の作成・削除・改名を拒否する。
+ルートの `dev/dd/os/tmp/net` はcase非区別の予約名。VFSが下層の同名を隠し、ルート列挙で重複させず、同名の作成・削除・改名を拒否する。
 FS2単体のホストツールでは予約しない。仮想rootとmountpointにもUID/modeを与え、同じ探索権限を検査する。
 仮想ディレクトリの既定値はuid=0、mode=0x002D（owner/other RX）。RAM FSの `/tmp` はuid=0、mode=0x003F（全UID RWX）。
 デバイスノードのUID/modeと許可操作は信頼された起動設定で指定し、設定にないノードは公開しない。
 `/os` は全UIDに対してread-only。生sectorアクセスは `/dev` に公開せずカーネルの専用権限を使う。
 起動ディスクは `/` と `/dd/<boot-slot>` で同じvolumeオブジェクトを共有し、二重の書込mountや別キャッシュを作らない。
-disk サービスの先読みキャッシュは write-through とし、書込を試みる前に同じ drive の
-重なる全窓を無効化する。IDENTIFY は該当 drive の全窓を無効化し、read/write のエラーは
+disk サービスの先読みキャッシュは write-through とし、書込が成功したら同じ drive の
+重なる全窓の該当 sector を書いた内容へ更新する。IDENTIFY は該当 drive の全窓を無効化し、read/write のエラーは
 全窓を無効化する。先読みだけが失敗した場合は要求された範囲の読み直しを許すが、
 失敗した先読みの部分データをキャッシュとして公開してはならない。
 親の見え方はVFSのmount位置で決まるため、ハンドル/cwdにはvolumeとinodeだけでなくmountの識別も保持する。

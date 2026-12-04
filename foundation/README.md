@@ -66,8 +66,13 @@ RTL側の `python scripts/check_foundation_vdp_golden.py` は実コンソール�
 CPT32 用の OS です。契約は [Foundation 仕様](../doc/spec_Foundation.md)、構成と開発順序は [実装案](../doc/foundation_os_plan.md) にあります。カーネルは C（[LLVM/SRC32 ツールチェーン](../tools/llvm-src32/README.md)）で書き、S モードで動きます。
 
 CHIP-8 エミュレータの起動・キー配列・互換性は [CHIP-8 仕様と使い方](../doc/spec_Foundation_chip8.md) を参照してください。
+Uxn/Varvara 仮想マシンの ROM、デバイス、制限は [Uxn 仕様と使い方](../doc/spec_Foundation_uxn.md) を参照してください。
 外部 DOOMGeneric と手元の WAD から `doom` をビルド・起動する手順は [DOOMGeneric 移植](../doc/spec_Foundation_doom.md) を参照してください。
 `/dev/sgc` は SGC の2Dコマンド FIFO を公開します（[API §9.3](../doc/spec_Foundation_API.md#93-sgc-2d-コマンド-fifo-devsgc)）。
+
+`/dev/cnet` は CNET ネットワークカード（拡張スロット）のデータグラムソケットを公開し、WAL `libcnet`（`/lib/cnet.1.wal`）とシェルコマンド `cnet`（`cnet ping 0001.0020` など）から使えます（[API §9.6](../doc/spec_Foundation_API.md#96-cnet-ネットワーク-devcnet)、[CNET 仕様](../doc/spec_NET.md)）。2 台のエミュレータでのチャットのデモは [`examples/cnet-chat`](../examples/cnet-chat/README.md)（`python examples/cnet-chat/run_demo.py`）。ホストの [TCP ブリッジ](../tools/cnet-bridge/README.md)（`tools/cnet-bridge/cnet_bridge.py`）を同じセグメントに置くと、`telnet HOST` と `ssh USER@HOST` で外部の telnet・SSH サーバーに接続できます（[仕様](../doc/spec_NET_bridge.md)）。検証は `python -m unittest discover -s foundation/tests/cnet -v`（testbench・Clang・Cargo と wasm32 ターゲット・localhost UDP が必要）。
+
+ホストの [CFP サーバー](../tools/cfp-server/README.md)（`tools/cfp-server/cfp_server.py`）を同じセグメントに置くと、`netfs mount .FF02 share s` でその輸出を `/net/s` に mount し、`ls`・`cat`・`cp`・`mv`・`rm`・`cd` で使えます（`netfs exports` で輸出を探せます）。mount は同梱モジュールの netfs サービス（`services/netfs`）が持ち、fs は `/net/<名前>` の下の操作をワーカースレッドから netfs へ転送します（[CFP 仕様 §11](../doc/spec_NET_FP.md)、[API §9.7](../doc/spec_Foundation_API.md)）。検証は `python -m unittest discover -s foundation/tests/cfp -v`。
 
 `/dev/sgu` は SGU 2基・16チャンネルと共有 PCMRAM を1ストリームで公開します（[API §9.2](../doc/spec_Foundation_API.md#92-sgu-2基と共有-pcmram-devsgu)）。
 
@@ -160,7 +165,7 @@ IRQ の focused test は `python -m unittest discover -s foundation/tests/irq -v
 | `fs/` | fs サービス（FS2 と DSFS、VFS、API 仕様 §5〜§7 のプロトコル）。次の節 |
 | `services/init/` | init（API 仕様 §12）。`/bin/shell.wax` を起動し、終了したら起動し直す |
 | `shell/` | シェル（[シェル仕様](../doc/spec_Foundation_shell.md)）。ディスパッチャで、組み込みは `cd`、`set`、`exit`、`help` |
-| `bin/` | 標準コマンド（シェル仕様 §10.3）のうち今あるもの：`clear`、`echo`、`free`、`mode`、`ps`、`pwd`、`top`、`uname` |
+| `bin/` | 標準コマンド（シェル仕様 §10.3）のうち今あるもの：`clear`、`echo`、`free`、`keymap`（`en_US`／`ja_JP`）、`mode`、`ps`、`pwd`、`top`、`uname` |
 | `boot/` | カーネルの入口（`main.c`）、stage1（`stage1.a`）、FNDBOOT の packer（`fndboot.py`）、起動イメージとディスクイメージのビルドスクリプト（`build.py`） |
 | `demo/` | 画面に各プロセスの状態を表示するデモ |
 | `tests/phase1/` | フェーズ1の受け入れテスト |
@@ -190,7 +195,7 @@ IRQ の focused test は `python -m unittest discover -s foundation/tests/irq -v
 
 - **libfnd の共有**：シェルと `/bin` のコマンドは、libfnd を WAL「fnd」1.2（`/lib/fnd.1.wal`）として import する WAX v3 です。コマンドは 1 つ約 9 KiB です（静的リンクでは約 38 KiB でした）。init と各サービスは、fs より先にカーネルが起動するので、libfnd を静的にリンクした PROTECTED WAX v2 です。
 - **できること**：字句と構文（§3、§4）、変数（§5.1）、外部コマンドの解決と起動（§7。パス指定、`PATH`、大文字小文字を区別しない名前）、リダイレクトの解析と `2>&1`、行編集（§9.2）、エラーメッセージ（§11.1）、fault で終わったプロセスの報告。プロンプトは cwd と `> ` です。
-- **まだできないこと**：ワイルドカードとスクリプト（`.fsh`）は `FND_E_UNSUPPORTED` です。`cat`、`cp`、`rm`、`mv`、`mkdir`、`rmdir`、`ls`、`hex` は `/bin` にあります（`cp` の同一ファイル検出はパス文字列の比較だけです）。Ctrl+C はシェルの専用スレッドが `CON_BREAK_WAIT` で受け取り、実行中の外部プログラムを `proc_kill` で止めます（`$?` は `FND_E_KILLED`、STDERR に `^C`）。行編集中は保留中の `CON_READ_KEY` が `FND_E_INTERRUPTED` になり、入力中の行を捨てます。組み込みコマンドの中断とスクリプトの入れ子中断は、スクリプト（KAN-19）とともに未実装です。
+- **まだできないこと**：ワイルドカードとスクリプト（`.fsh`）は `FND_E_UNSUPPORTED` です。`cat`、`cp`、`rm`、`mv`、`mkdir`、`rmdir`、`ls`、`tree`、`hex` は `/bin` にあります（`cp` の同一ファイル検出はパス文字列の比較だけです）。Ctrl+C はシェルの専用スレッドが `CON_BREAK_WAIT` で受け取り、実行中の外部プログラムを `proc_kill` で止めます（`$?` は `FND_E_KILLED`、STDERR に `^C`）。行編集中は保留中の `CON_READ_KEY` が `FND_E_INTERRUPTED` になり、入力中の行を捨てます。組み込みコマンドの中断とスクリプトの入れ子中断は、スクリプト（KAN-19）とともに未実装です。
 - **ファイル**：`/bin` と `/lib` はブートディスク（FS2）上のファイルで、fs サービスが `/` として見せます（次の節）。`boot/build.py` が `OUT/root` に書き出し、それをディスクイメージに入れます。
 - **一覧表示**：`ls [path...]` は名前をタブ区切りで表示します。詳細を 1 件 1 行で見るには `ls -l [path...]` を使います。
 - **起動イメージ**：`boot/main.c` は FNDBOOT（§11）のモジュール表（console、disk、fs、init の順）を spawn します。console の MMIO の付与と各モジュールの `caps` はモジュール表に書いてあります。ディスク起動では stage1 が読み込んだ FNDBOOT を使い、`foundation.wax` では `boot/build.py` がカーネルを含まない FNDBOOT を `0x00200000` の block として足します（stage1 が置く場所と同じ。次の節）。シェルの再起動は init が行うので、モジュールを起動した後は staging 領域を `proc_spawn` が使います。
@@ -207,7 +212,7 @@ python foundation/run.py
 
 `--arg` 以降の引数は、そのままエミュレーターへ渡します。`run.py` のオプションは `--arg` より前に指定してください。空白を含む値は通常のシェル引数と同様に引用符で囲みます。
 
-外部でビルドしたコマンドは `--bin-dir DIR` で毎回ディスクへ追加できます。
+外部でビルドしたコマンドは `--bin-dir DIR` で毎回ディスクへ追加できます。Rust で書いたコマンド（[`sdk/rust/fnd`](../sdk/rust/README.md)、例は [`examples/rust-foundation`](../examples/rust-foundation/README.md)）もこの方法で入れます。
 
 ```sh
 python foundation/run.py --bin-dir target/foundation-doom --bin-dir target/busybox
@@ -215,7 +220,23 @@ python foundation/run.py --bin-dir target/foundation-doom --bin-dir target/busyb
 
 指定ディレクトリ直下の `.wax`（拡張子の大文字小文字は不問）を `/bin/<ファイル名>` に実行可能な mode `0x003D` で取り込みます。サブディレクトリ、WAL、WAD などは対象外です。存在しないディレクトリや WAX のないディレクトリは、コンパイル開始前にエラーになります。標準ファイル、`--root`、`--bin-dir` の順に適用し、同名のファイルは後の指定を優先します。元の WAX はビルド開始時に読み取るため、ビルドで生成先が上書きされる場合も取り込めます。標準コマンドも上書きできるので、専用の外部コマンド出力ディレクトリを指定してください。
 
-RAM は `--ram-mib N`（既定 16、1〜256）、ディスクは `--disk-blocks N`（512-byte block、既定 16384 = 8 MiB）で設定できます。例えば DOOM 用の WAX と WAD を追加する場合：
+ビルドするモジュールは `--commands LIST`（`/bin` のコマンド）と `--libs LIST`（`/lib` の任意 WAL。lzma、rle、code、crypt、sgc）でカンマ区切りに絞れます。省略すると全部、空文字列 `""` で「なし」です。シェルと libfnd は常にビルドします。`chip8` と `uxn` は `sgc` を import するので、`--commands chip8` や `--commands uxn` には `--libs` に `sgc` が必要です（足りなければコンパイル前にエラー）。`OUT` を使い回しても、選ばなかったモジュールの前回の出力は `root/` から取り除きます。
+
+```sh
+python foundation/run.py --commands ls,cat,tinybasic --libs ""
+```
+
+## GUI ランチャー
+
+`python foundation/launcher.py`（Python 3.10+、Tkinter、標準ライブラリのみ）は、上のモジュールの選択と起動オプションをリストとチェックボックスで設定して `run.py` を実行します。`tools/cpt32-launcher`（任意のゲストを起動する汎用ランチャー）とは別物で、Foundation のビルドと起動だけを扱います。
+
+- モジュール一覧は `boot/build.py` の `COMMANDS` / `LIBS` から読むので、コマンドを足せば自動で一覧に出ます（説明は `launcher.py` の `DESCRIPTIONS` に足します）。`chip8`／`uxn` を選ぶと `sgc` も選ばれ、`sgc` を外すと両方とも外れます。
+- オプション：ディスク起動（`--disk`）、nommu（`FND_MM=nommu`）、ビルドのみ、Main RAM、ディスクブロック数、並列数、Clang、`--root`、外部 `--bin-dir`（複数）、Lua 5.5（`--lua` とソースの場所。空欄なら環境変数 `SRC32_LUA_SOURCE`／`SRC32_NEWLIB_SOURCE`）、エミュレータ引数（`--arg`）。実行する前に「コマンドをコピー」で実際のコマンドラインを取り出せます。
+- 設定は起動時に `~/.config/CPT32/Launcher/foundation.json`（Windows は `%LOCALAPPDATA%\CPT32\Launcher\foundation.json`）へ保存します。前回の保存後に増えたモジュールは有効で始まります。「停止」はビルドとエミュレータのプロセスをまとめて終了します。
+
+検証：`python -m unittest discover -s foundation/tests/launcher -v`（表示不要。一覧の依存、コマンドライン、保存状態、`build.py`／`run.py` の選択の検証）。
+
+RAM は `--ram-mib N`（既定 16、16〜256）、ディスクは `--disk-blocks N`（512-byte block、既定 16384 = 8 MiB）で設定できます。例えば DOOM 用の WAX と WAD を追加する場合：
 
 ```powershell
 New-Item -ItemType Directory -Force target/doom-root | Out-Null
@@ -246,6 +267,24 @@ python -m unittest discover -s foundation/tests/shell -v
 ## ディスク起動
 
 `python foundation/boot/build.py OUT` は `foundation.wax` のほかに、BIOS から起動できる FS2 ディスク `OUT/foundation.img` も作ります。起動の流れは [仕様 §11](../doc/spec_Foundation.md)、[FS2 §3](../doc/spec_FS2.md)、[BIOS §3](../doc/spec_BIOS.md) のとおりです。
+
+再ビルドで Clang のコンパイル結果を再利用するには、ccache をインストールして `SRC32_CLANG_LAUNCHER=ccache` をビルド環境に設定します。[コンパイルキャッシュの設定例](../tools/llvm-src32/README.md#コンパイルキャッシュ)
+
+Foundation の WAX/WAL とカーネルは、`--cache-dir` を指定するとリンク済みの成果物ごと再利用できます。
+
+```sh
+python foundation/boot/build.py target/foundation-boot --cache-dir target/foundation-artifacts
+```
+
+同じ出力先で再ビルドすると、再利用した成果物を `Reused` の行で確認できます。ソース、依存ヘッダー、エクスポート一覧、リンク先 WAL、ツールやビルド引数が変わると、対応する成果物を再生成します。FNDBOOT と FS2 イメージは毎回組み立てるので、`--root` や `--bin-dir` の変更も反映されます。
+
+`run.py` から起動する場合も同じキャッシュを指定できます。
+
+```sh
+python foundation/run.py --cache-dir target/foundation-artifacts
+```
+
+`run.py` は `--cache-dir`、`FND_ARTIFACT_CACHE`、OS の一時ディレクトリ内のチェックアウト専用フォルダの順に保存先を選びます。既定の一時フォルダは再実行時にも再利用します。キャッシュはディスクに取り込むツリーの外に置いてください。
 
 1. BIOS が IDC dd0〜dd3 のうち署名のある最初の drive の LBA 0（`boot/stage1.a`、512 bytes）を `0x0` に読み、R1 = drive で分岐します。
 2. stage1 は superblock（LBA 1）を検査し（magic、version、flags = 0 なので DIRTY = 0、`total_blocks` ≤ 容量、`boot_start` = 2、`bitmap_start` = 2 + `boot_blocks` ≤ `data_start` ≤ `total_blocks`、0 < `boot_size` ≤ 2 MiB、予約領域に収まること）、予約ブート領域から FNDBOOT を `0x00200000` に読みます。FNDBOOT のヘッダを検査してカーネルを `0x00010000` へコピーし、R1 = drive、R2 = `0x00200000` で `kernel_entry` へ分岐します。失敗すると R1 = 1（IDENTIFY か superblock の読み込み）、2（superblock）、3（FNDBOOT）で HALT します。画面には何も出ません（510 bytes に収めるため）。
@@ -357,7 +396,7 @@ src32_testbench /absolute/path/target/foundation-wax/test.wax 42 --cpu pipeline 
 外部 C ライブラリを WAL 化する例は [LZMA SDK デモ](../examples/lzma-wal/README.md) を参照してください。
 `liblzma.wal` の圧縮・展開 API、export 定義、WAX 側の import、ディスクへの配置を説明しています。
 `liblzma.wal` は `/lib/lzma.1.wal` として既定のディスクイメージに含まれます（`boot/build.py` が `-O` の指定に従って作ります）。
-`libsgc`（SGC の2Dコマンド構築と FIFO 投入、[API §9.3](../doc/spec_Foundation_API.md#93-sgc-2d-コマンド-fifo-devsgc)）は `/lib/sgc.1.wal` として同様に含まれ、`fnd` WAL を import します。`chip8` が利用しています。
+`libsgc`（SGC の2Dコマンド構築と FIFO 投入、[API §9.3](../doc/spec_Foundation_API.md#93-sgc-2d-コマンド-fifo-devsgc)）は `/lib/sgc.1.wal` として同様に含まれ、`fnd` WAL を import します。`chip8` と `uxn` が利用しています。
 
 ### 圧縮ライブラリ共通 API「conde」
 
@@ -373,6 +412,14 @@ src32_testbench /absolute/path/target/foundation-wax/test.wax 42 --cpu pipeline 
 - BOM: `utf8bom` への変換は BOM を必ず付け、からの変換は先頭の BOM を読み飛ばします。他の符号化には `CODE_ADD_BOM`／`CODE_STRIP_BOM`。BOM から符号化を調べるのは `cpt_code_detect`（`FF FE 00 00` は UTF-32LE）。
 - 出力の見積もりは `cpt_code_bound`。heap・libfnd・作業領域は使いません。
 - テストは `python3 -m unittest foundation.tests.code.test_code`（ホストは Clang、Foundation 上は `src32_testbench` も必要）です。
+
+### 暗号ライブラリ libcrypt
+
+`libcrypt.wal`（`lib/crypt`、image ID `crypt`、ABI 1.0、`/lib/crypt.1.wal`）は RFC 8439 の IETF ChaCha20 と Poly1305 を提供します。公開 API は [`include/foundation/crypt.h`](include/foundation/crypt.h) にあり、ChaCha20 は `cpt_chacha20_encrypt`／`cpt_chacha20_decrypt`、Poly1305 は `cpt_poly1305_auth`／`cpt_poly1305_verify` を使います。戻り値は `CONDE_*`、宛先サイズ引数は conde と同じ容量入力・実長出力です。作業領域や heap は使いません。
+
+ChaCha20 は 32 byte key、12 byte nonce、呼出側指定の 32-bit counter を受け取り、key/nonce の再利用管理は呼出側の責任です。Poly1305 は 32 byte の one-time key が必要で、同じ鍵を複数メッセージに使ってはいけません。鍵と新しい nonce／one-time key には、安全性の高い `/dev/trng` の乱数を使うことを推奨します。ChaCha20 の key/nonce の組み合わせを再利用せず、Poly1305 の one-time key を再利用しないでください。Poly1305 verify はタグを定時間比較します。ChaCha20 と Poly1305 は個別のプリミティブであり、この API は AEAD の nonce/key 管理や AAD・暗号文の結合を行いません。
+
+テストは `python3 -m unittest foundation.tests.crypt.test_crypt`（ホストは Clang、Foundation 上は `src32_testbench` も必要）です。RFC 8439 のベクトルをホストと WAL 上で確認します。
 
 `tests/wal/` は、`tools/llvm-src32` の `--wal`、`--wax3`、`--import-wal`（[ツールチェーンの README](../tools/llvm-src32/README.md#wax-v3--wal)）で C から作った画像を、カーネルで実行します。`build.py` が `test.base`（WAL）、それを import する `test.math`（WAL、1.2）、両方を import する `test.app`（WAX v3、固定アドレス 5 と 6 のスロット相当）を作り、`images.h` に書き出します。`app.c` は、WAL どうしの呼び出し、WAL 内部の関数ポインタ、WAL の静的データがプロセスごとに別であること、オブジェクトの import、文字列定数のアドレス、64-bit の引数と戻り値を確認し、すべて通れば 42 で終了します（起動コードが `proc_exit` を呼ぶ）。
 
@@ -418,8 +465,8 @@ FND_MM=nommu python -m unittest discover -s foundation/tests/shell  # nommu（�
 - `src32_testbench` の UART 出力（console、`debug_write`、`kernel_panic`）は `--dump-uart PATH` で保存できます。エミュレーター本体ではホスト標準入出力につながります。
 - RAM 容量の取得方法（§4.1）はまだ決めていません。nommu のページプールは [0x400000, RAM 末尾)、最大 256 MiB です。
 - 仮想記憶では、権限はページ単位です。Foundation のイメージは `--page-align` でコード（RX）とデータ（RW）を別ページに置くので W^X です（`.rodata` は RW データの中で、R 専用ではありません）。MMIO の付与はページ単位で、窓の検査は byte 単位に加えてページ範囲が届く先も検査しますが、同じページにある別のレジスタには触れます（[仕様 §5.5](../doc/spec_Foundation.md)）。
-- プロセスは（仮想記憶でも nommu でも）10 個、スレッドは 16 個までです。スロットにもアリーナにも縛られないので、`FND_MAX_PROCS` を増やせます。
-- スレッドは全体で `FND_MAX_THREADS`（16）個です。IRQ の割り当ては PORT の最後のクローズまたは所有プロセスの終了で解放されます。
+- プロセスは（仮想記憶でも nommu でも）16 個、スレッドは 24 個までです。スロットにもアリーナにも縛られないので、`FND_MAX_PROCS` を増やせます。
+- スレッドは全体で `FND_MAX_THREADS`（24）個です。IRQ の割り当ては PORT の最後のクローズまたは所有プロセスの終了で解放されます。
 - `--protected` の C プログラムでは、アセンブラが `.ORG` で分けたブロックのうち、同じ権限で並ぶものの隙間（整列の埋め草）をゼロで埋めて 1 つにします（PROTECTED WAX は 7 ブロックまで）。ゼロ初期化のグローバルもイメージに含まれるので、シェルのイメージは約 230 KiB です。
 - WAX の読み込み中は割り込み禁止です。`tests/wax` の起動 11 回（うち 5 回は失敗）は、-O0 の Scalar で約 16M サイクル（1 回あたり約 30 tick 分）かかります。-O2 では約 10M サイクルです。
 - timer の ACK から IRQC の W1C までの間に次の tick が来ると、IRQC の edge が失われます。カーネルは W1C の後に timer の pending をもう一度確認して、取りこぼしを防いでいます。

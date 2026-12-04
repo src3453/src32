@@ -4,7 +4,7 @@
 #include <string.h>
 #include <stdint.h>
 static uint8_t vram[0x400000], vdp[0x10000];
-static uint32_t input;
+static uint32_t input __attribute__((unused));
 static uint8_t *mmio8(uint32_t a) {
     if (a >= 0x10000000u && a < 0x10003000u) return &vram[a - 0x10000000u];
     /* Only the wide font area (0x200000 and up) is granted besides the planes: fail
@@ -20,6 +20,10 @@ static void store32(uint32_t a, uint32_t v) {
 }
 #define CON_WIDE_STORE(a, v) store32((a), (v))
 #define CON_WIDE_REG(a) (*mmio8(a))
+/* The key feed is the kernel's dev.coninput: not present in this host test (lookup fails). */
+uint32_t cpt32_syscall(uint32_t n, uint32_t c, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4) {
+    (void)n; (void)c; (void)a1; (void)a2; (void)a3; (void)a4; return (uint32_t)-1;
+}
 #include "../../services/console/con_pcg.c"
 #include "../../services/console/con_wide.c"
 static uint8_t uart_rx[1024], uart_tx[8192];

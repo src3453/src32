@@ -82,7 +82,9 @@ on them.
   write latency.
 - **Emulator**: by default the cache is a statistics model and charges no
   extra cycles, so existing cycle expectations hold. `set_cache_miss_penalty(n)`
-  stalls the pipeline `n` cycles per miss for performance studies.
+  stalls the pipeline `n` cycles per miss for performance studies. The `sdram`
+  section of `config.yaml` instead times every Main RAM access like the FPGA
+  SDRAM (`spec_SDRAM_timing.md`).
 
 ## 6. Reset
 
