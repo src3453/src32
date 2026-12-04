@@ -11,7 +11,7 @@ void irq_owner(volatile uint32_t *box) {
     CHECK(fnd_sys_irq_bind(16u, port) == FND_E_BAD_ARG, 2);
     CHECK(fnd_sys_irq_ack(0xFFFFFFFFu) == FND_E_BAD_ARG, 3);
     for (uint32_t irq = 0; irq < 16u; ++irq) {
-        if (irq == 0u || irq == 3u || (irq >= 5u && irq <= 12u)) continue;
+        if (irq == 0u || (irq >= 5u && irq <= 12u)) continue;
         CHECK(fnd_sys_irq_bind(irq, port) == FND_E_ACCESS, 4);
         CHECK(fnd_sys_irq_ack(irq) == FND_E_ACCESS, 5);
     }
@@ -21,8 +21,7 @@ void irq_owner(volatile uint32_t *box) {
     CHECK(fnd_sys_handle_close(chan) == 0, 8);
     fnd_recv gone = {0};
     CHECK(fnd_sys_ipc_recv(port, &gone) == 0 && gone.msg.op == FND_NOTIFY_CLIENT_GONE, 8);
-    for (uint32_t irq = 3; irq <= 12; ++irq) {
-        if (irq == 4) continue;
+    for (uint32_t irq = 5; irq <= 12; ++irq) {
         CHECK(fnd_sys_irq_bind(irq, port) == 0, 9);
     }
     CHECK(fnd_sys_irq_bind(0, port) == 0, 10);

@@ -14,6 +14,10 @@ bound to 127.0.0.1:
                client first sends the token (--token-file) and a newline and
                reads "OK\\n"; then each message is u16 length + CFP message.
     CNET       a node on a UDP segment (--peer / --multicast)
+    input      TCP (--input): keyboard, mouse and pads for the board, used by
+               tools/slink/slinkinput.py; same login as the file port, then
+               u16 length + PERIPH message (spec §7.4)
+It also sets the board's clock (UTC) on every connection unless --no-time.
 """
 import argparse
 import os
@@ -229,6 +233,10 @@ class Daemon:
         self.api_buffer = bytearray()
         self.log_file = open(args.log_file, 'ab') if args.log_file else None
         self.console_out = None  # set by the interactive terminal
+        self.input = Server('input', args.input, self.events)
+        self.input_client = None
+        self.input_ready = False  # None until the token line has arrived
+        self.input_buffer = bytearray()
         self.segment = None
         self.cnet_pending = []
         self.cnet_lock = threading.Lock()
@@ -302,6 +310,13 @@ class Daemon:
             self.session.send(slink.CH_CNET, b'\x01' + struct.pack(
                 '>BBHiI', 1, 0, self.net, self.node, self.seed))
         self._api_start()
+        if not self.args.no_time:
+            self.send_time()
+        self._input_start()
+
+    def send_time(self):
+        now = time.time_ns()
+        self.session.send(slink.CH_PERIPH, b'\x04' + struct.pack('>QI', now // 10**9, now % 10**9))
 
     def _down(self, reason):
         self.board_node = None
@@ -309,6 +324,8 @@ class Daemon:
             self.cnet_pending.clear()
         if self.api_client:
             self.api_client.close()
+        if self.input_client and self.input_ready:
+            self.input_client.close()
 
     def _data(self, chan, payload):
         if chan == slink.CH_CNET:
@@ -372,6 +389,51 @@ class Daemon:
             del self.api_buffer[:2 + size]
             self.session.send(slink.CH_FILE, message)
 
+    # -- input --
+
+    def _input_start(self):
+        client = self.input_client
+        if not client or self.input_ready is None or self.input_ready or self.session.mode != 'slink':
+            return
+        if not self.session.link.peer_channels >> slink.CH_PERIPH & 1:
+            client.send(b'NOCH\n')
+            client.close()
+            return
+        self.input_ready = True
+        client.send(b'OK\n')
+        self._input_forward()
+
+    def _input_data(self, client, data):
+        if client is not self.input_client:
+            return
+        self.input_buffer += data
+        if self.input_ready is None:  # the token line
+            line, newline, rest = bytes(self.input_buffer).partition(b'\n')
+            if not newline and len(line) <= 64:
+                return
+            if not newline or not secrets.compare_digest(line.strip(), self.token.encode()):
+                log('[slink] input client refused: bad token')
+                client.close()
+                return
+            self.input_buffer = bytearray(rest)
+            self.input_ready = False
+            self._want()
+            self._input_start()
+        elif self.input_ready:
+            self._input_forward()
+
+    def _input_forward(self):
+        while len(self.input_buffer) >= 2:
+            size = struct.unpack('>H', self.input_buffer[:2])[0]
+            if not size or size > slink.MTU:
+                self.input_client.close()
+                return
+            if len(self.input_buffer) < 2 + size:
+                return
+            message = bytes(self.input_buffer[2:2 + size])
+            del self.input_buffer[:2 + size]
+            self.session.send(slink.CH_PERIPH, message)
+
     def _event(self, kind, server, client, data):
         if server is None:  # the line
             if kind == 'data':
@@ -388,6 +450,13 @@ class Daemon:
                     return
                 self.api_client, self.api_ready = client, None
                 self.api_buffer.clear()
+            elif server is self.input:
+                if self.input_client:
+                    client.send(b'BUSY\n')
+                    client.close()
+                    return
+                self.input_client, self.input_ready = client, None
+                self.input_buffer.clear()
             server.clients.append(client)
             if server is self.aux:
                 self._want()
@@ -398,6 +467,11 @@ class Daemon:
             if client is self.api_client:
                 self.api_client, self.api_ready = None, False
                 self.api_buffer.clear()
+            if client is self.input_client:
+                if self.input_ready:  # nothing stays held down
+                    self.session.send(slink.CH_PERIPH, b'\x03')
+                self.input_client, self.input_ready = None, False
+                self.input_buffer.clear()
         elif server is self.term:
             self.session.write_terminal(data)
         elif server is self.aux:
@@ -405,6 +479,8 @@ class Daemon:
                 self.session.send(slink.CH_AUX, data[at:at + 512])
         elif server is self.api:
             self._api_data(client, data)
+        elif server is self.input:
+            self._input_data(client, data)
 
     def _read_line(self):
         while not self.stop.is_set():
@@ -446,7 +522,7 @@ class Daemon:
                 self.line.write(data)
         except OSError:
             pass
-        for server in (self.term, self.aux, self.api):
+        for server in (self.term, self.aux, self.api, self.input):
             server.close()
         if self.segment:
             self.segment.close()
@@ -518,6 +594,8 @@ def parser():
     p.add_argument('--term', type=int, default=5760, help='terminal TCP port (0: any)')
     p.add_argument('--aux', type=int, default=5761, help='/dev/uart0 TCP port (0: any)')
     p.add_argument('--api', type=int, default=5762, help='file API TCP port (0: any)')
+    p.add_argument('--input', type=int, default=5763, help='input TCP port (0: any)')
+    p.add_argument('--no-time', action='store_true', help="do not set the board's clock")
     p.add_argument('--token-file', default=str(DEFAULT_TOKEN))
     p.add_argument('--log-file')
     p.add_argument('--verbose', action='store_true')
@@ -534,7 +612,7 @@ def main(argv=None):
     args = parser().parse_args(argv)
     daemon = Daemon(args)
     log(f'term 127.0.0.1:{daemon.term.port}  aux 127.0.0.1:{daemon.aux.port}  '
-        f'api 127.0.0.1:{daemon.api.port}  token {args.token_file}')
+        f'api 127.0.0.1:{daemon.api.port}  input 127.0.0.1:{daemon.input.port}  token {args.token_file}')
     try:
         if args.interactive:
             interactive(daemon)

@@ -17,7 +17,7 @@ MAX_WIRE = 1069
 VERSION = 1
 
 DATA, ACK, HELLO, HELLO_ACK, BYE, UDATA = range(1, 7)
-CH_LINK, CH_CONSOLE, CH_LOG, CH_CNET, CH_MONITOR, CH_FILE, CH_AUX = range(7)
+CH_LINK, CH_CONSOLE, CH_LOG, CH_CNET, CH_MONITOR, CH_FILE, CH_AUX, CH_PERIPH = range(8)
 CREDIT_CHANNELS = (CH_CONSOLE, CH_AUX)
 ROLE_HOST, ROLE_BIOS, ROLE_FOUNDATION = 1, 2, 3
 
@@ -96,7 +96,7 @@ class Link:
     that are not frames: the peer left SLINK mode) and ``on_garbage(bytes)``.
     """
 
-    def __init__(self, role=ROLE_HOST, channels=0x7F, rxbuf=0xFFFF, clock=time.monotonic):
+    def __init__(self, role=ROLE_HOST, channels=0xFF, rxbuf=0xFFFF, clock=time.monotonic):
         self.role = role
         self.channels = channels
         self.rxbuf = rxbuf

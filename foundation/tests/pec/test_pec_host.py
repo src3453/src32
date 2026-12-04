@@ -22,7 +22,7 @@ class PecHostTests(unittest.TestCase):
         env['PATH'] = str(Path(cc).resolve().parent) + os.pathsep + env.get('PATH', '')
         with tempfile.TemporaryDirectory(prefix='foundation-pec-') as tmp:
             exe = Path(tmp) / ('pec.exe' if os.name == 'nt' else 'pec')
-            build = subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2',
+            build = subprocess.run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-O2',
                             '-I', str(ROOT / 'foundation/include'),
                             '-I', str(ROOT / 'sdk/cpt32/include'),
                             str(Path(__file__).with_name('host.c')), '-o', str(exe)],

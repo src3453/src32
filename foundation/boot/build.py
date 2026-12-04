@@ -90,7 +90,7 @@ LIBFND = [FOUNDATION / "lib/fnd" / name for name in ("start.c", "mem.c", "strerr
 LIBFND_PROC = FOUNDATION / "lib/fnd/proc.c"
 # Only the WAL exports it; static users (fs, whose slot is nearly full) leave it out.
 LIBFND_RENAME = FOUNDATION / "lib/fnd/rename.c"
-KERNEL = [FOUNDATION / "kernel" / name for name in ("sched.c", "proc.c", "mm.c", "trap.c", "ipc.c", "fb.c", "sgu.c", "sgc.c", "vpu.c", "pec.c", "input.c", "cnet.c", "blk.c", "wax.c",
+KERNEL = [FOUNDATION / "kernel" / name for name in ("sched.c", "proc.c", "mm.c", "trap.c", "ipc.c", "fb.c", "sgu.c", "sgc.c", "vpu.c", "pec.c", "input.c", "slink.c", "cnet.c", "cnet_soft.c", "blk.c", "wax.c",
                                                      "fndboot.c")]
 LZMA_DIR = FOUNDATION / "lib/lzma"
 SGC_DIR = FOUNDATION / "lib/sgc"
@@ -157,17 +157,16 @@ def embed(name, data):
 
 
 def console_grants(tang=False, uart_only=False):
-    """MMIO windows in con_pcg.h: VDP, PCG text, wide font, PeC input, UART."""
+    """MMIO windows in con_pcg.h: VDP, PCG text, wide font, PeC input. The kernel owns the UART."""
     if uart_only:
-        return [(0x80040000, 0x80040010, 3)]
+        return []
     if tang:
         return [(0x80000000, 0x80010000, 3), (0x10000000, 0x10003000, 3),
-                (0x10012C00, 0x10012CC0, 3), (0x10020000, 0x10022000, 3),
-                (0x80040000, 0x80040010, 3)]
+                (0x10012C00, 0x10012CC0, 3), (0x10020000, 0x10022000, 3)]
     text = (FOUNDATION / "services/console/con_pcg.h").read_text(encoding="utf-8")
     value = {name: int(number, 16) for name, number in re.findall(r"#define (CON_PCG_\w+) (0x[0-9A-Fa-f]+)u", text)}
     return [(value[f"CON_PCG_{window}_START"], value[f"CON_PCG_{window}_END"], 3)
-            for window in ("VDP", "TEXT", "FONT", "INPUT", "UART")]
+            for window in ("VDP", "TEXT", "FONT", "INPUT")]
 
 
 def header(path, parts):
@@ -348,7 +347,7 @@ def main(argv=None):
 
     # §11: spawned in this order, init last.
     console_sources = [services / "console/main.c", services / "console/con_pcg.c",
-                       services / "console/con_uart.c"]
+                       services / "console/con_uart.c", services / "console/con_serial.c"]
     console_options = []
     if uart_only:
         console_options = ["-D", "FND_CON_UART_ONLY"]
@@ -385,6 +384,10 @@ def main(argv=None):
                                "-I", str(services / "gui"),
                                "-I", str(gui_font.write_header(out / "guisrv/gui_font.h").parent),
                                heap=0x200000)) if not fpga else None,
+        # slinkfsd (doc/spec_SLINK.md §10): files for a SLINK host; opening dev.slinkfs needs CAP_SVC.
+        dict(name="slinkfsd", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
+             image=pool.submit(static, [services / "slinkfsd/main.c", FOUNDATION / "lib/fnd/name.c"],
+                               out / "slinkfsd.wax", args, "-I", str(FOUNDATION / "lib/fnd"))),
         dict(name="init", priority=FND_PRIO_SERVICE, caps=0,
              image=pool.submit(static, [services / "init/main.c", LIBFND_PROC], out / "init.wax", args)),
     ]

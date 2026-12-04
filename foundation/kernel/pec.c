@@ -5,7 +5,6 @@
 
 #ifndef PEC_READ8
 #define PEC_READ8(a) (*(volatile uint8_t *)(uintptr_t)(a))
-#define PEC_WRITE8(a, v) (*(volatile uint8_t *)(uintptr_t)(a) = (v))
 #endif
 
 int32_t pec_open(uint32_t kind, uint32_t flags) {
@@ -23,11 +22,8 @@ int32_t pec_call(struct fnd_proc *proc, uint32_t kind, uint32_t rights,
         uint32_t n = m->a0 < cap ? m->a0 : cap;
         if (n > FND_IPC_MAX_DATA) n = FND_IPC_MAX_DATA;
         uint32_t done = 0;
-        while (done < n) {
-            if (kind == KDEV_UART0) {
-                if (!(PEC_READ8(0x80040001u) & 2u)) break;
-                bytes[done++] = PEC_READ8(0x80040000u);
-            } else {
+        if (kind == KDEV_UART0) done = slink_uart0_read(bytes, n); /* slink.c owns the UART */
+        else while (done < n) {
                 if (kind == KDEV_TRNG && !(PEC_READ8(0x8004001Cu) & 1u)) break;
                 uint32_t base = kind == KDEV_TRNG ? 0x80040018u : 0x80040010u;
                 /* Reading lane 0 advances/latches one word. Consume all four
@@ -36,7 +32,6 @@ int32_t pec_call(struct fnd_proc *proc, uint32_t kind, uint32_t rights,
                     uint8_t b = PEC_READ8(base + i);
                     if (done < n) bytes[done++] = b;
                 }
-            }
         }
         if (n && !done) return FND_E_WOULD_BLOCK;
         mm_copy_to_user(proc, r->buf, bytes, done);
@@ -48,10 +43,9 @@ int32_t pec_call(struct fnd_proc *proc, uint32_t kind, uint32_t rights,
         if (!(rights & FND_OPEN_WRITE)) return FND_E_ACCESS;
         if (kind != KDEV_UART0) return FND_E_ACCESS;
         mm_copy_from_user(bytes, proc, m->buf, m->len);
-        /* PeC UART DATA enqueues bytes, as debug_write does. TX_READY reports
-         * queue state, not a requirement for accepting another byte. */
-        for (uint32_t i = 0; i < m->len; ++i) PEC_WRITE8(0x80040000u, bytes[i]);
-        r->a0 = m->len;
+        int32_t written = slink_uart0_write(bytes, m->len);
+        if (written < 0) return written;
+        r->a0 = (uint32_t)written;
         return FND_OK;
     }
     case FND_ST_STAT: {

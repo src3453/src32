@@ -15,6 +15,17 @@ static uint8_t *mmio8(uint32_t a) {
 }
 #define MMIO8(a) (*mmio8(a))
 #define FND_CON_TANG
+#include <foundation/fnd.h>
+#include <foundation/sys.h>
+/* No kernel behind the fixture: dev.coninput is never found. */
+uint32_t cpt32_syscall(uint32_t n, uint32_t c, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4) {
+    (void)n; (void)c; (void)a1; (void)a2; (void)a3; (void)a4; return (uint32_t)-1;
+}
+fnd_status fnd_call(fnd_handle h, uint32_t op, const uint32_t args[4], const void *data, uint32_t len,
+                    void *rep_data, uint32_t rep_cap, fnd_msg *reply) {
+    (void)h; (void)op; (void)args; (void)data; (void)len; (void)rep_data; (void)rep_cap; (void)reply;
+    assert(0); return FND_E_IO;
+}
 #include "../../services/console/con_tang.c"
 #include "../../services/console/con_pcg.c"
 
@@ -35,7 +46,7 @@ int main(int argc, char **argv) {
     assert(!memcmp(vram + 0x12c00, tang_palette, sizeof tang_palette));
     assert(vdp[1] == 1 && vdp[0xf008] == 0x00);
     fnd_key_t key;
-    assert(!con_pcg_poll_key(&key)); /* no PeC input MMIO access */
+    assert(!con_pcg_poll_key(&key)); /* input comes from the kernel, not PeC MMIO */
     const unsigned modes[] = {FND_CON_DISPLAY_80, FND_CON_DISPLAY_40, FND_CON_DISPLAY_8X16};
     for (unsigned n = 0; n < 3; ++n) {
         assert(con_pcg_set_display(modes[n]) == FND_OK);

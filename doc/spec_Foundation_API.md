@@ -1,7 +1,7 @@
 # Foundation API 仕様 v1
 
-FPGA 専用の `--platform tang-console` では `/dev/con` と UART を使う。console の MMIO
-grant は `0x80040000..0x8004000F` のみであり、PCG／VRAM／PeC 入力窓へアクセスしない。
+FPGA 専用の `--platform tang-console` では `/dev/con` と UART を使う。UART はカーネルが持ち、console は
+`dev.conserial` を通して入出力する（[SLINK 仕様](spec_SLINK.md)）。PeC 入力窓の grant はない。
 端末は 80×30、表示設定は 80 のみとし、40 列・8×16 の要求には `FND_E_UNSUPPORTED` を
 返す。カーソル座標と ANSI 解析状態は従来の処理で保持し、物理キーボード状態は空である。
 画面・音源・乱数デバイスの lookup は `FND_E_UNSUPPORTED` を返す。FS2 は RAM ディスク
@@ -214,7 +214,7 @@ FPGA 等での検証用に、console は PeC UART にも常時入出力を複製
 
 UART 受信は PeC キーボードと共通のキー待ち行列へ追加し、`LINE`／`RAW`、`CON_READ_KEY`、Ctrl+C の待機に同じ規則を適用します。ポーリングはメッセージ処理間と最長1 tick（10 ms）の受信待ち後に行い、1回でキーボードを先に処理し、UART は最大256キーまで処理します。キュー満杯時は後着キーを捨てます。UART は UTF-8（分割受信可）、CR／LF／CRLF の Enter、BS／DEL の Backspace、Tab、制御バイトの Ctrl+文字（特に Ctrl+C/D）を扱います。矢印・Home／End は `ESC [ A/B/C/D/H/F` と `ESC O A/B/C/D/H/F`、Home／End／Delete は `ESC [ 1~/4~/7~/8~/3~` を扱います。単独 ESC は5 tick（50 ms）待って確定し、未完の CSI も同じ期限で破棄します。不正 UTF-8 の完結列や不正先頭バイトは U+FFFD、継続中に別の先頭バイトを受けた場合はそこから再同期します。修飾キー付き CSI はサポートしません。UART 入力は物理 HID の押下状態を持たず、`CON_KEY_STATE` には現れません。
 
-console は UART のボーレート・制御レジスタを変更しません。UART の送信は `debug_write` と同じ DATA_RW への投入で、TX_READY を待ちません。`/dev/uart0` と受信キューを共有するため、console 動作中に同デバイスを直接読むと入力を取り合います。通常の対話には `/dev/con` を使ってください。シリアル端末は UTF-8・ANSI、ローカルエコーなしで接続します。
+console は UART の MMIO に触れません。回線はカーネルの SLINK ドライバ（[SLINK 仕様](spec_SLINK.md)）が持ち、console は `dev.conserial` を読み書きします。互換モードでは回線のバイト列そのもの、SLINK モードでは CONSOLE チャネルです。互換モードでは `/dev/uart0` と受信キューを共有するため、console 動作中に同デバイスを直接読むと入力を取り合います。通常の対話には `/dev/con` を使ってください。シリアル端末は UTF-8・ANSI、ローカルエコーなしで接続します。
 
 ### 8.1 出力
 
@@ -265,7 +265,7 @@ SGR は `0`（属性初期化）、`1`／`22`（前景の高輝度化／解除�
 
 定義済み以外の値（2を含む）は `FND_E_BAD_ARG` とし、画面も状態も変更しません。成功時は同じモードの再指定でも画面を現在色で消去し、カーソル・スクロール・保存カーソルを左上へ戻し、解析途中のANSIシーケンスを中止します。色・高輝度化・反転・カーソル可視性・入力モード・入力キューは保持します。`CON_GET_SIZE` と `CON_SET_CURSOR` の範囲検査、ANSIの移動・消去・折返し、BS／TABとスクロールは選択後の列数とセル高に従います。mode 3のスクロールは1行16 pixelです。
 
-8×16は専用VRAM `0x10021000`–`0x10021FFF` の既存字形を使います。Foundationは起動・表示切替（同じモードの再指定を含む）・消去・スクロールでフォント領域を読み書きしません。GUIエミュレータの `config.yaml` の `pcg.font_8x16`、またはlauncherの `PCG font 8x16` で事前に4096 byteのrawフォントを読み込んでください。未設定で領域が空なら8×16の文字は表示されません。既存8×8フォントの2バンクも保持します。UTF-8の表示範囲はASCIIと私用文字 U+E000–U+E0FF（§8.1）で、8×16表示ではさらにJIS X 0208の全角文字（2セル、§8.1）です。それ以外の表示対象文字は `?` です。コンソールのMMIO grantはVDPレジスタ・文字/属性面・PeC入力・UARTと、全角フォント領域（下記）だけで、この1 byte用フォント領域は含みません。
+8×16は専用VRAM `0x10021000`–`0x10021FFF` の既存字形を使います。Foundationは起動・表示切替（同じモードの再指定を含む）・消去・スクロールでフォント領域を読み書きしません。GUIエミュレータの `config.yaml` の `pcg.font_8x16`、またはlauncherの `PCG font 8x16` で事前に4096 byteのrawフォントを読み込んでください。未設定で領域が空なら8×16の文字は表示されません。既存8×8フォントの2バンクも保持します。UTF-8の表示範囲はASCIIと私用文字 U+E000–U+E0FF（§8.1）で、8×16表示ではさらにJIS X 0208の全角文字（2セル、§8.1）です。それ以外の表示対象文字は `?` です。コンソールのMMIO grantはVDPレジスタ・文字/属性面・PeC入力と、全角フォント領域（下記）だけで、この1 byte用フォント領域は含みません。
 
 全角フォントは、起動時には置かず、コンソールが最初に8×16表示へ切り替えたときに一度だけ VRAM `0x10200000`–`0x103FFFFF` へ書き込みます（`WIDE_FONT_BASE` = `0x00200000`、code unit `u` の字形は `0x200000 + u * 32`）。字形は共通ROM（`assets/unifont-bmp.chr`）の JIS X 0208 の文字と U+FFFD で、Jiskan16 収録字形を優先し、残りは GNU Unifont を使い、ビルド時に `foundation/boot/wide_font.py` が生成しコンソールのイメージ（約240 KiB）へ含めます。配置は Unifont ROM と同じ並びなので、`GLYPH` コマンドと同じ字形です。RGB888ビットマップ（`/dev/fb0`、`0x200000`–`0x238400`）と重なるのは code unit 0x1C20 未満だけで、全角文字は使いません。他の範囲を `/dev/fb0` などで書き換えると、全角の字形が壊れます。
 
@@ -495,7 +495,7 @@ C API は `<foundation/sgc.h>` の `fnd_sgc_get_status`、`fnd_sgc_set_output`�
 - 複数の open を許します。すべてのストリームは同じハードウェアの乱数列／UART 受信キューを消費します。dup・転送は元の権限を共有します。open／close はシード、有効化、UART 設定を変更しません。
 - `ST_READ` は要求 `a0` と応答バッファ容量の小さい方まで返します。0 bytes は MMIO に触れず即時成功します。1 byte も取得できなければ、TRNG と UART は呼び出しスレッドだけを `PEC_READ` で待機させます。カーネルは 100 Hz のタイマーで再確認し、データ取得後に IPC 応答とともに起こします。WOULD_BLOCK や EOF は返しません。1 byte 以上あれば短い読み出しを許します。終了・kill 済みのスレッドへ遅延コピーしません。
 - RNG は 32-bit 出力を上位 byte から返します。先頭 lane の読み出しで次の word を生成し、4 lanes を順に消費します。要求末尾が 4 の倍数でなければ残りの bytes は破棄します。TRNG は各 word の前で READY を確認します。PRNG は GFSR（初期シード `0x55555555`）であり暗号用途の保証はありません。独自の entropy pool は設けず、TRNG の待機条件はハードウェアの READY に従います。エミュレータでは有効な TRNG は通常 READY です（[PeC 仕様](spec_PeC.md)）。
-- UART は変換・行編集をしないバイト列です。NUL もデータとして扱います。書き込みはカーネルの `debug_write` と同じく DATA_RW に投入し、全長を `a0` に返します。PeC エミュレータでは DATA_RW が送信キューに追加するため、TX_READY を待ちません。ホスト標準入出力への接続は UART の実装に従います。
+- UART は変換・行編集をしないバイト列です。NUL もデータとして扱います。UART の MMIO はカーネルの SLINK ドライバが持ちます（[SLINK 仕様](spec_SLINK.md)）。互換モードでは回線のバイト列そのもので、console と受信を取り合い、書き込みは全長を `a0` に返します。SLINK モードでは AUX チャネルを読み書きし、送信の空きが足りない書き込みは WOULD_BLOCK です。ホストが接続の途中なら書き込みは捨てます。
 - `ST_STAT` は DEVICE、上表の mode、UID 0、size 0 を返します。乱数デバイスの flags は READ_ONLY、UART は 0 です。`ST_SYNC` は成功する no-op、seek／truncate／その他の操作は UNSUPPORTED。権限のない read／write は ACCESS です。ユーザーバッファは IPC の検証後に `mm_copy_*` でコピーします。
 - C アプリは既存の `fnd_file_open`、`fnd_read`、`fnd_write`、`fnd_close` を使えます。たとえば `fnd_file_open("/dev/prng", FND_OPEN_READ, FND_MODE_DEFAULT, &h)` で開いて任意長を読み出せます。
 
@@ -516,9 +516,9 @@ C API は `<foundation/sgc.h>` の `fnd_sgc_get_status`、`fnd_sgc_set_output`�
 
 ### 9.6 CNET ネットワーク `/dev/cnet`
 
-`foundation/kernel/cnet.c` のカーネルドライバです。UID 0、mode `0x0036`。fs は予約サービス `dev.cnet` に `DEV_OPEN` を送り、ストリーム CHANNEL を転送します。`svc_register("dev.cnet")` は EXISTS です。新しい syscall は追加しません。ネットワークのプロトコル（ノード番号の取得、データグラム、CRC、エコー応答）は CNET 拡張カードの中で動き（[CNET 仕様](spec_NET.md)）、ドライバはデータグラムを運ぶだけです。Tang Console 向けのビルドでは `dev.cnet` は UNSUPPORTED です。
+`foundation/kernel/cnet.c` のカーネルドライバです。UID 0、mode `0x0036`。fs は予約サービス `dev.cnet` に `DEV_OPEN` を送り、ストリーム CHANNEL を転送します。`svc_register("dev.cnet")` は EXISTS です。新しい syscall は追加しません。ネットワークのプロトコル（ノード番号の取得、データグラム、CRC、エコー応答）は CNET 拡張カードの中で動き（[CNET 仕様](spec_NET.md)）、ドライバはデータグラムを運ぶだけです。カードがなくても SLINK のホストが接続していれば、カーネルが同じ結果コードで CNET のノードになります（[SLINK 仕様 §8](spec_SLINK.md)）。Tang Console 向けのビルドは拡張スロットを調べず、SLINK 版だけを使います。
 
-- カードは最初の `DEV_OPEN` で拡張スロット 0〜7 を順に調べて見つけます（ID `"CNET"`、VERSION 1）。見つからなければ NO_MEDIA です。拡張カードの MMIO はユーザープロセスに付与できない（[Foundation §10.3](spec_Foundation.md#103-mmio-の付与)）ので、ドライバをカーネルに置いています。
+- カードは最初の `DEV_OPEN` で拡張スロット 0〜7 を順に調べて見つけます（ID `"CNET"`、VERSION 1）。見つからず SLINK のホストもなければ NO_MEDIA です。拡張カードの MMIO はユーザープロセスに付与できない（[Foundation §10.3](spec_Foundation.md#103-mmio-の付与)）ので、ドライバをカーネルに置いています。
 - 最初の `DEV_OPEN` でリンクを有効にし（CONTROL.ENABLE）、カードがノード番号の取得を始めます（約 100 ms）。以後リンクは有効のままです。
 - 1 本のストリームが 1 個のソケットです。開いた直後は未 bind で、`CNET_BIND` でカードの 16 個のソケットハンドルの 1 つを確保します。ストリームの最後のハンドルが閉じる（終了・kill を含む）と、ソケットを閉じます。dup・転送したハンドルは同じソケットを共有します。
 - `DEV_OPEN` の flags は READ／WRITE の少なくとも一方です（他の bit は BAD_ARG）。`CNET_SENDTO` は WRITE、`CNET_RECVFROM` は READ が必要で、ないと ACCESS です。
@@ -586,7 +586,7 @@ CNET の上のトランスポート層 [L3P](spec_NET_L3P.md) のうち、開始
 
 ### 9.8 PeC 入力 `/dev/input`
 
-`<foundation/input.h>`。カーネルのドライバ（`kernel/input.c`）が PeC のイベント FIFO の唯一の読み手で、tick（100 Hz）とデバイス呼び出しのたびに FIFO を空にします。console には生のイベントを予約サービス `dev.coninput`（`FND_CAP_SVC` を持つプロセスだけ、1 ストリーム）で渡します。FPGA（`FND_PLATFORM_TANG`）では `/dev/input` と `dev.coninput` は NO_MEDIA です。
+`<foundation/input.h>`。カーネルのドライバ（`kernel/input.c`）が PeC のイベント FIFO の唯一の読み手で、tick（100 Hz）とデバイス呼び出しのたびに FIFO を空にします。console には生のイベントを予約サービス `dev.coninput`（`FND_CAP_SVC` を持つプロセスだけ、1 ストリーム）で渡します。SLINK の PERIPH チャネル（[SLINK §7.4](spec_SLINK.md)）で届くホストのキーボード、マウス、ゲームパッドも、同じ状態・レコード・console の入力に合流します。FPGA（`FND_PLATFORM_TANG`）では PeC 入力の MMIO を読まず、入力は SLINK のホストからだけ届きます。
 
 UID 0、mode `0x0024`。READ のみで開け（WRITE は BAD_ARG）、同時に 1 ストリーム（2 個目は BUSY）。最後の参照が閉じると GRAB を解除します。
 

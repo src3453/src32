@@ -3,8 +3,9 @@
  * store their result in the thread's frame and switch away. */
 #include "internal.h"
 
-#define UART_DATA 0x80040000u
 #define TIMER_PENDING 0x80040188u
+#define RTC_CTRL 0x80040200u
+#define RTC_SET_ENABLE 2u
 #define RTC_SECONDS_LO 0x80040208u
 #define RTC_SECONDS_HI 0x8004020Cu
 #define CAUSE_SYSCALL 0x80030000u
@@ -20,7 +21,7 @@ static uint32_t stop_code;
 
 void fnd_set_tick_hook(fnd_tick_hook hook) { tick_hook = hook; }
 
-void fnd_debug_putc(uint32_t c) { *(volatile uint8_t *)(uintptr_t)UART_DATA = (uint8_t)c; }
+void fnd_debug_putc(uint32_t c) { slink_log_putc(c); }
 
 void fnd_debug_puts(const char *s) {
     while (*s)
@@ -45,6 +46,18 @@ static cpt32_ctx_frame *halt_machine(uint32_t code) {
     return &halt_frame;
 }
 
+/* IRQ3 is shared by the UART and PeC input and the IRQC latches edges, so the
+ * pending bit is cleared first and both sources are drained. Input that nobody
+ * reads keeps the line high; the tick then drains the UART. */
+static void pec_irq(void) {
+    FND_REG16(FND_IRQC_PENDING) = (uint16_t)(1u << FND_IRQ_PEC);
+    do {
+        slink_poll();
+        input_poll();
+    } while (slink_rx_pending());
+    ipc_pec_poll(); /* wake parked reads now rather than at the next tick */
+}
+
 /* Drain PENDING & ENABLE (IRQC §5). Bound lines stay pending until irq_ack;
  * any unbound line is masked and acknowledged. A tick that fires between the
  * timer ACK and the IRQC W1C keeps the timer source high without a new edge,
@@ -62,11 +75,17 @@ static void handle_irqs(void) {
         while (!(active & (1u << line)))
             ++line;
         if (line == FND_IRQ_TIMER) {
+            /* IRQ3 is unmasked from the first tick: boot runs the kernel with IE = 1,
+             * where a UART byte already waiting would trap inside the kernel. */
+            FND_REG16(FND_IRQC_ENABLE) |= (uint16_t)(1u << FND_IRQ_PEC);
             sched_tick();
             if (tick_hook && !stop_code)
                 stop_code = tick_hook(fnd_ticks());
         } else if (line == FND_IRQ_IDC) {
             blk_irq();
+        } else if (line == FND_IRQ_PEC) {
+            pec_irq();
+            continue; /* acknowledged before draining */
         } else if (ipc_irq_notify(line)) {
             continue; /* the service owns the W1C */
         } else if (line == FND_IRQ_VSYNC) {
@@ -85,10 +104,28 @@ static int32_t debug_write(struct fnd_proc *proc, uint32_t buffer, uint32_t len)
         return FND_E_ACCESS;
     uint8_t bytes[FND_DEBUG_WRITE_MAX];
     mm_copy_from_user(bytes, proc, buffer, len);
-    for (uint32_t i = 0; i < len; ++i)
-        fnd_debug_putc(bytes[i]);
+    slink_log(bytes, len);
     return (int32_t)len;
 }
+
+#ifdef FND_PLATFORM_TANG
+/* No RTC: seconds since boot until a SLINK host sets the time. */
+static uint32_t clock_hi, clock_lo, clock_tick, clock_latch;
+
+void time_set(uint32_t seconds_hi, uint32_t seconds_lo) {
+    clock_hi = seconds_hi;
+    clock_lo = seconds_lo;
+    clock_tick = fnd_ticks();
+}
+#else
+void time_set(uint32_t seconds_hi, uint32_t seconds_lo) {
+    uint32_t control = FND_REG32(RTC_CTRL);
+    FND_REG32(RTC_CTRL) = control | RTC_SET_ENABLE;
+    FND_REG32(RTC_SECONDS_LO) = seconds_lo;
+    FND_REG32(RTC_SECONDS_HI) = seconds_hi; /* commits */
+    FND_REG32(RTC_CTRL) = control;
+}
+#endif
 
 static int32_t time_get(uint32_t selector) {
     switch (selector) {
@@ -100,9 +137,13 @@ static int32_t time_get(uint32_t selector) {
         return (int32_t)FND_TICK_HZ;
     case FND_TIME_RTC_LO:
 #ifdef FND_PLATFORM_TANG
-        return (int32_t)(fnd_ticks() / FND_TICK_HZ); /* boot-relative seconds */
+    {
+        uint32_t elapsed = (fnd_ticks() - clock_tick) / FND_TICK_HZ, lo = clock_lo + elapsed;
+        clock_latch = clock_hi + (lo < elapsed);
+        return (int32_t)lo;
+    }
     case FND_TIME_RTC_HI:
-        return 0;
+        return (int32_t)clock_latch;
 #else
         return (int32_t)FND_REG32(RTC_SECONDS_LO); /* latches HI */
     case FND_TIME_RTC_HI:
@@ -370,6 +411,7 @@ void kernel_panic(uint32_t cause, uint32_t epc) {
 
 void fnd_kernel_run(void) {
     mm_init();
+    slink_init();
     sched_timer_start();
     cpt32_ctx_frame *next = sched_next();
     sched_cpu_leave();

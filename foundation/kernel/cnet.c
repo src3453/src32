@@ -3,7 +3,10 @@
  * finds it by probing the expansion slots, and each stream owns one of the
  * card's 16 socket handles. Calls run with IRQs disabled. An empty blocking
  * receive returns CNET_PARK, and the scheduler tick retries it like the PeC
- * reads. User data always passes through mm_copy_*. */
+ * reads. User data always passes through mm_copy_*.
+ *
+ * Without a card, a SLINK host makes the kernel the node (cnet_soft.c,
+ * doc/spec_SLINK.md §8). */
 #include "internal.h"
 #include <foundation/cnet.h>
 #include <foundation/fnd.h>
@@ -54,6 +57,7 @@
 #define BADGE_HANDLE(b) (((b) >> 8) & 0x1Fu)
 
 static uint32_t card;   /* slot base of the card, 0 before a successful probe */
+static uint32_t soft;   /* a stream was opened on the software node */
 static uint32_t in_use; /* bit h: card handle h belongs to a stream */
 
 static uint32_t rd8(uint32_t off) { return CNET_READ8(card + off); }
@@ -66,6 +70,9 @@ static void wr16(uint32_t off, uint32_t v) {
 
 /* Empty slots read 0 without a bus error (spec_WASM_expansion_card.md §6). */
 static int probe(void) {
+#ifdef FND_PLATFORM_TANG
+    return 0; /* the board has no expansion slots */
+#endif
     if (card) return 1;
     for (uint32_t slot = 0; slot < SLOTS; ++slot) {
         uint32_t base = EXPANSION_BASE + slot * SLOT_SIZE;
@@ -78,9 +85,16 @@ static int probe(void) {
     return 0;
 }
 
+int cnet_has_card(void) { return probe(); }
+
 int32_t cnet_open(uint32_t flags) {
     if (!flags || (flags & ~(FND_OPEN_READ | FND_OPEN_WRITE))) return FND_E_BAD_ARG;
-    if (!probe()) return FND_E_NO_MEDIA;
+    if (!probe()) {
+        if (!slink_up() && !soft) return FND_E_NO_MEDIA;
+        soft = 1;
+        cnet_soft_enable();
+        return FND_OK;
+    }
     /* The first open turns the link on; the card then acquires its node. */
     if (!(rd8(R_CONTROL + 1u) & 1u)) wr16(R_CONTROL, 1u);
     return FND_OK;
@@ -88,11 +102,14 @@ int32_t cnet_open(uint32_t flags) {
 
 void cnet_close(uint32_t badge) {
     uint32_t h = BADGE_HANDLE(badge);
-    if (!h || !card) return;
+    if (!h || (!card && !soft)) return;
     --h;
-    wr8(H_BASE + h * H_STRIDE + H_CMD, CMD_CLOSE);
+    if (card) wr8(H_BASE + h * H_STRIDE + H_CMD, CMD_CLOSE);
+    else cnet_soft_close(h);
     in_use &= ~(1u << h);
 }
+
+static uint32_t status_bits(void) { return card ? rd16(R_STATUS) : cnet_soft_status(); }
 
 static int32_t send_error(uint32_t result) {
     switch (result) {
@@ -100,7 +117,7 @@ static int32_t send_error(uint32_t result) {
     case 4: return FND_E_LIMIT;       /* BAD_LEN */
     case 5: return FND_E_BAD_ARG;     /* BAD_DEST */
     case 6:                           /* NO_ADDR */
-        return (rd16(R_STATUS) & FND_CNET_CONFLICT) ? FND_E_ADDRESS_CONFLICT : FND_E_BUSY;
+        return (status_bits() & FND_CNET_CONFLICT) ? FND_E_ADDRESS_CONFLICT : FND_E_BUSY;
     case 7: return FND_E_NO_MEDIA;    /* NO_LINK */
     case 8: return FND_E_WOULD_BLOCK; /* DROPPED */
     case 9: return FND_E_NOT_FOUND;   /* NO_ROUTE */
@@ -114,11 +131,16 @@ static int32_t bind(uint32_t *badge, const fnd_msg *m, fnd_msg *r) {
     uint32_t h = 0;
     while (h < HANDLES && (in_use & (1u << h))) ++h;
     if (h == HANDLES) return FND_E_LIMIT;
-    uint32_t regs = H_BASE + h * H_STRIDE;
-    if (rd8(regs + H_STATE)) wr8(regs + H_CMD, CMD_CLOSE); /* left open by an earlier kernel */
-    wr8(regs + H_SOCKET, m->a0);
-    wr8(regs + H_CMD, CMD_OPEN);
-    switch (rd8(regs + H_RESULT)) {
+    uint32_t regs = H_BASE + h * H_STRIDE, result;
+    if (card) {
+        if (rd8(regs + H_STATE)) wr8(regs + H_CMD, CMD_CLOSE); /* left open by an earlier kernel */
+        wr8(regs + H_SOCKET, m->a0);
+        wr8(regs + H_CMD, CMD_OPEN);
+        result = rd8(regs + H_RESULT);
+    } else {
+        result = cnet_soft_bind(h, m->a0);
+    }
+    switch (result) {
     case 0: break;
     case 2: return FND_E_EXISTS;  /* IN_USE or reserved */
     case 3: return FND_E_LIMIT;   /* NO_SOCKET */
@@ -126,7 +148,7 @@ static int32_t bind(uint32_t *badge, const fnd_msg *m, fnd_msg *r) {
     }
     in_use |= 1u << h;
     *badge = (*badge & BADGE_RIGHTS) | (h + 1u) << 8;
-    r->a0 = rd8(regs + H_SOCKET);
+    r->a0 = card ? rd8(regs + H_SOCKET) : cnet_soft_socket(h);
     return FND_OK;
 }
 
@@ -135,7 +157,7 @@ static int32_t bound(uint32_t badge) {
     uint32_t h = BADGE_HANDLE(badge);
     if (!h) return -1;
     --h;
-    if (!(in_use & (1u << h)) || !rd8(H_BASE + h * H_STRIDE + H_STATE)) return -1;
+    if (!(in_use & (1u << h)) || !(card ? rd8(H_BASE + h * H_STRIDE + H_STATE) : cnet_soft_state(h))) return -1;
     return (int32_t)h;
 }
 
@@ -145,10 +167,11 @@ int32_t cnet_call(struct fnd_proc *proc, uint32_t *badge, const fnd_msg *m, fnd_
     case FND_CNET_BIND:
         return bind(badge, m, r);
     case FND_CNET_INFO: {
-        r->a0 = rd16(R_STATUS);
-        r->a1 = (r->a0 & FND_CNET_READY) ? FND_CNET_ADDR(rd16(R_NET), rd16(R_NODE)) : 0;
+        r->a0 = status_bits();
+        r->a1 = !(r->a0 & FND_CNET_READY) ? 0 : card ? FND_CNET_ADDR(rd16(R_NET), rd16(R_NODE))
+                                              : FND_CNET_ADDR(cnet_soft_net(), cnet_soft_node());
         int32_t h = bound(*badge);
-        r->a2 = h < 0 ? 0 : rd8(H_BASE + (uint32_t)h * H_STRIDE + H_SOCKET);
+        r->a2 = h < 0 ? 0 : card ? rd8(H_BASE + (uint32_t)h * H_STRIDE + H_SOCKET) : cnet_soft_socket((uint32_t)h);
         return FND_OK;
     }
     case FND_CNET_SENDTO: {
@@ -159,6 +182,9 @@ int32_t cnet_call(struct fnd_proc *proc, uint32_t *badge, const fnd_msg *m, fnd_
         if (m->len > FND_CNET_MTU) return FND_E_LIMIT;
         if (m->a1 > 0xFFFFu) return FND_E_BAD_ARG;
         mm_copy_from_user(data, proc, m->buf, m->len);
+        if (!card)
+            return send_error(cnet_soft_send((uint32_t)h, FND_CNET_NET(m->a0), FND_CNET_NODE(m->a0),
+                                             m->a1 & 0xFFu, m->a1 >> 8, data, m->len));
         uint32_t regs = H_BASE + (uint32_t)h * H_STRIDE;
         uint32_t tx = TX_BASE + (uint32_t)h * BUF_STRIDE;
         for (uint32_t i = 0; i < m->len; ++i) wr8(tx + i, data[i]);
@@ -176,6 +202,17 @@ int32_t cnet_call(struct fnd_proc *proc, uint32_t *badge, const fnd_msg *m, fnd_
         if (m->a0 & ~FND_CNET_NONBLOCK) return FND_E_BAD_ARG;
         int32_t h = bound(*badge);
         if (h < 0) return FND_E_BAD_ARG;
+        if (!card) {
+            const struct cnet_datagram *d = cnet_soft_peek((uint32_t)h);
+            if (!d) return (m->a0 & FND_CNET_NONBLOCK) ? FND_E_WOULD_BLOCK : CNET_PARK;
+            if (d->len > cap) return FND_E_LIMIT;
+            r->a0 = FND_CNET_ADDR(d->net, d->node);
+            r->a1 = d->socket | (uint32_t)d->proto << 8 | (uint32_t)d->flags << 16;
+            mm_copy_to_user(proc, r->buf, d->data, d->len);
+            r->len = d->len;
+            cnet_soft_pop((uint32_t)h);
+            return FND_OK;
+        }
         uint32_t regs = H_BASE + (uint32_t)h * H_STRIDE;
         if (!rd8(regs + H_RX_COUNT)) return (m->a0 & FND_CNET_NONBLOCK) ? FND_E_WOULD_BLOCK : CNET_PARK;
         uint32_t len = rd16(regs + H_RX_LEN);

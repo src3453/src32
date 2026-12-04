@@ -88,6 +88,12 @@ sol ゲストから libfnd を使う実行例は [`examples/foundation-sol`](../
 起動時はIDC slot 0へそのディスクを接続してください。実fsサービスがマウントするため、
 追加ファイルをfsの実行イメージへ埋め込む必要はありません。
 
+## SLINK（1 本の UART で端末・CNET・ファイル転送）
+
+起動時の UART は従来の生バイト列（互換モード）です。ホストの [`slinkd`](../tools/slink/README.md) が切り替えコマンドを送ると SLINK モードになり、端末、カーネルのログ、`/dev/uart0`、CNET（拡張カードがない場合）、稼働中のファイル転送（`slinkfs.py`）を同じ線で運びます（[仕様](../doc/spec_SLINK.md)）。ホストのキーボード、マウス、ゲームパッド（`tools/slink/slinkinput.py`）は `/dev/input` と console へ合流し、接続のたびにホストの時刻で RTC を合わせます。UART はカーネル（`kernel/slink.c`）が持ち、受信は IRQ3 です。CNET のノードは `kernel/cnet_soft.c`、ファイルサーバーは同梱モジュール `services/slinkfsd` です。
+
+現在動くのはエミュレータ（`--uart-tcp 127.0.0.1:PORT`）だけです。FPGA の UART RTL、BIOS の切り替えと MONITOR チャネルは未対応です。検証は `python -m unittest discover -s tools/slink -v` と `python -m unittest discover -s foundation/tests/slink -v`（testbench・Clang・localhost TCP／UDP が必要）。
+
 ## 表示モードの切替
 
 シェルから次のコマンドを使えます。切替時は画面を消去して左上へ戻ります。

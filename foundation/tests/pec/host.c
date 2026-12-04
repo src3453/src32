@@ -7,14 +7,11 @@ static uint8_t memory[16384], rx[8], tx[8];
 static uint32_t ready, rx_left, tx_len, rng_reads;
 static uint8_t read8(uint32_t a) {
     if (a == 0x8004001Cu) return (uint8_t)ready;
-    if (a == 0x80040001u) return rx_left ? 2u : 0u;
-    if (a == 0x80040000u) return rx[--rx_left];
     assert((a >= 0x80040010u && a <= 0x80040013u) ||
            (a >= 0x80040018u && a <= 0x8004001Bu));
     ++rng_reads;
     return (uint8_t)a;
 }
-static void write8(uint32_t a, uint8_t v) { assert(a == 0x80040000u); tx[tx_len++] = v; }
 static void copy_to(const struct fnd_proc *p, uint32_t dst, const void *src, uint32_t n) {
     (void)p; assert(dst + n <= sizeof memory); memcpy(memory + dst, src, n);
 }
@@ -24,7 +21,6 @@ static void copy_from(void *dst, const struct fnd_proc *p, uint32_t src, uint32_
 #define mm_copy_to_user copy_to
 #define mm_copy_from_user copy_from
 #define PEC_READ8(a) read8(a)
-#define PEC_WRITE8(a, v) write8(a, v)
 #include "../../kernel/pec.c"
 #include "../../kernel/ipc.c"
 
@@ -38,7 +34,27 @@ void sched_wake(struct fnd_thread *t, int32_t result) {
 int proc_user_range_ok(const struct fnd_proc *p, uint32_t a, uint32_t n, uint32_t perm) {
     (void)p; (void)perm; return a <= sizeof memory && n <= sizeof memory - a;
 }
+/* The UART belongs to slink.c; here it is a pair of buffers. */
+uint32_t slink_uart0_read(uint8_t *out, uint32_t n) {
+    uint32_t done = 0;
+    while (done < n && rx_left) out[done++] = rx[--rx_left];
+    return done;
+}
+int32_t slink_uart0_write(const uint8_t *data, uint32_t len) {
+    for (uint32_t i = 0; i < len; ++i) tx[tx_len++] = data[i];
+    return (int32_t)len;
+}
+int32_t slink_dev_open(uint32_t k, struct fnd_proc *p, uint32_t f) { (void)k; (void)p; (void)f; return FND_E_UNSUPPORTED; }
+void slink_dev_close(uint32_t k) { (void)k; }
+int32_t slink_dev_call(struct fnd_proc *p, uint32_t k, const fnd_msg *m, fnd_msg *r, uint32_t c) {
+    (void)p; (void)k; (void)m; (void)r; (void)c; return FND_E_UNSUPPORTED;
+}
 /* Other built-in drivers are outside this test. */
+int32_t vpu_open(uint32_t f) { (void)f; return FND_E_UNSUPPORTED; }
+void vpu_close(void) {}
+int32_t vpu_call(struct fnd_proc *p, const fnd_msg *m, fnd_msg *r, uint32_t c) {
+    (void)p; (void)m; (void)r; (void)c; return FND_E_UNSUPPORTED;
+}
 int32_t fb_open(uint32_t f) { (void)f; return FND_E_UNSUPPORTED; }
 int32_t sgu_open(uint32_t f) { return fb_open(f); }
 int32_t sgc_open(uint32_t f) { return fb_open(f); }
