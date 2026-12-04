@@ -705,6 +705,50 @@ class VolumeTests(FsTestBase):
         fs2 = Host(self.lib)
         self.assertEqual(fs2.attach(ROOT_MNT, image), E["NEEDS_FSCK"])
 
+    def test_deferred_dirty_clear(self):
+        """§9.1 deferred DIRTY=0 (the fs service's disk volumes): a finished
+        update leaves DIRTY=1 until settle, sync or unmount, so consecutive
+        updates skip the superblock writes; a failed update keeps it."""
+        fs = self.fs
+        fs.boot_disk()
+        fs.lib.host_defer_clean(ROOT_MNT)
+        settle = lambda: s32(fs.lib.host_settle(ROOT_MNT) & 0xFFFFFFFF)
+        fs.put("/x", bytes(600))
+        self.assertEqual(self.sb_flags(), 1)  # held after a successful update
+        a = fs.open("/x", WRITE | APPEND)
+        before = fs.lib.host_writes(ROOT_MNT)
+        fs.write(a, bytes(500))
+        # bitmap, new block, old tail, inode: no DIRTY=1/DIRTY=0 writes.
+        self.assertEqual(fs.lib.host_writes(ROOT_MNT) - before, 4)
+        before = fs.lib.host_writes(ROOT_MNT)
+        self.assertEqual(settle(), 0)
+        self.assertEqual(self.sb_flags(), 0)
+        self.assertEqual(fs.lib.host_writes(ROOT_MNT) - before, 1)
+        self.assertEqual(settle(), 0)  # nothing due: no write
+        self.assertEqual(fs.lib.host_writes(ROOT_MNT) - before, 1)
+        fs.write(a, b"y")
+        self.assertEqual(self.sb_flags(), 1)
+        fs.ok(a, ST_SYNC)  # sync writes the deferred DIRTY=0
+        self.assertEqual(self.sb_flags(), 0)
+        # A failure after writing keeps DIRTY, and settle leaves it.
+        fs.write(a, b"z")
+        fs.lib.host_fail_writes_after(ROOT_MNT, 1)
+        self.assertError("IO", fs.call(a, ST_WRITE, data=bytes(3000)))
+        fs.lib.host_fail_writes_after(ROOT_MNT, 0xFFFFFFFF)
+        self.assertNotEqual(settle(), 0)
+        self.assertEqual(self.sb_flags(), 1)
+        fs.lib.host_gone(a)
+
+    def test_deferred_dirty_clear_on_unmount(self):
+        fs = self.fs
+        fs.boot_disk()
+        fs.lib.host_defer_clean(ROOT_MNT)
+        fs.put("/x", b"1")
+        fs.ok(SESSION, FS_UNLINK, data="/x")
+        self.assertEqual(self.sb_flags(), 1)
+        self.assertEqual(fs.remount(), 0)  # unmount writes DIRTY=0; the mount accepts it
+        self.assertEqual(self.sb_flags(), 0)
+
     def test_io_failure_stops_updates(self):
         fs = self.fs
         fs.boot_disk()

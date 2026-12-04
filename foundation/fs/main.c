@@ -143,6 +143,7 @@ static void mount_disks(void) {
         fs2_vol *vol = (fs2_vol *)fs_alloc(sizeof *vol);
         fnd_status st = vol ? fs2_mount(vol, dev, 1) : FND_E_NO_MEMORY;
         if (st == FND_OK) {
+            vol->defer_clean = 1; /* see settle_timeout */
             vfs_mount_fs2(VFS_DD0 + d, vol, FND_VOL_FS2, d);
             if (d == boot)
                 vfs_mount_fs2(VFS_ROOT, vol, FND_VOL_FS2, d);
@@ -317,6 +318,63 @@ static fnd_status net_forward(uint32_t token, const fs_rep *a) {
 
 /* ---- the PORT ------------------------------------------------------------- */
 
+/* Deferred DIRTY=0 on disk volumes (spec_FS2.md §9.1). Each IDC command
+ * costs the drive's access latency (10 ms on an HDD), and writing DIRTY=1
+ * and DIRTY=0 around every operation was two of the six commands of a small
+ * append. A successful operation now leaves DIRTY=1; DIRTY=0 is written once
+ * no update has finished for SETTLE_IDLE ticks, and at the latest
+ * SETTLE_MAX ticks after the first deferred operation even while updates
+ * continue. Ticks are 10 ms (spec_Foundation.md §7.1). */
+#define SETTLE_IDLE 2u
+#define SETTLE_MAX 50u
+
+static uint32_t settle_changes, settle_last, settle_first;
+static uint32_t settle_holding;
+
+static uint32_t now_ticks(void) { return (uint32_t)fnd_sys_time_get(FND_TIME_TICK_LO); }
+
+/* Sum of update counts of volumes waiting for DIRTY=0, and whether any is. */
+static uint32_t settle_scan(uint32_t *changes) {
+    uint32_t due = 0, sum = 0;
+    for (uint32_t i = 0; i < VFS_MOUNTS; ++i) {
+        fs2_vol *vol = vfs_mounts[i].present && vfs_mounts[i].kind == VFS_KIND_FS2 ? vfs_mounts[i].vol : 0;
+        if (vol && vol->defer_clean) {
+            sum += vol->changes;
+            due |= vol->clean_due;
+        }
+    }
+    *changes = sum;
+    return due;
+}
+
+/* The recv timeout until the next DIRTY=0, writing it when it is due. */
+static uint32_t settle_timeout(void) {
+    uint32_t changes;
+    if (!settle_scan(&changes)) {
+        settle_holding = 0;
+        return FND_FOREVER;
+    }
+    uint32_t now = now_ticks();
+    if (!settle_holding) {
+        settle_holding = 1;
+        settle_first = settle_last = now;
+        settle_changes = changes;
+    } else if (changes != settle_changes) {
+        settle_changes = changes;
+        settle_last = now;
+    }
+    uint32_t idle = now - settle_last, held = now - settle_first;
+    if (idle < SETTLE_IDLE && held < SETTLE_MAX) {
+        uint32_t a = SETTLE_IDLE - idle, b = SETTLE_MAX - held;
+        return a < b ? a : b;
+    }
+    for (uint32_t i = 0; i < VFS_MOUNTS; ++i)
+        if (vfs_mounts[i].present && vfs_mounts[i].kind == VFS_KIND_FS2 && vfs_mounts[i].vol)
+            fs2_settle(vfs_mounts[i].vol); /* shared volumes settle once */
+    settle_holding = 0;
+    return FND_FOREVER;
+}
+
 int main(void) {
     fnd_init();
     vfs_init();
@@ -334,7 +392,7 @@ int main(void) {
         memset(&r, 0, sizeof r);
         r.data = (uint32_t)(uintptr_t)req_data;
         r.cap = sizeof req_data;
-        r.timeout = FND_FOREVER;
+        r.timeout = settle_timeout();
         int32_t st;
         if (token && sent) {
             /* §8.4: a reply whose transfer fails, or whose client is gone,

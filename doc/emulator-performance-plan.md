@@ -336,3 +336,7 @@ checksum（`BENCH_EMU 9974D800`）は前後で一致。合成ループ（`cargo 
 ### Foundation 側のコマンド削減（同日）
 
 エミュレータの一括処理はゲスト時間を変えないので、続けて Foundation が出す IDC コマンドを減らした（HDD は 1 コマンド約 10.5 ms）。FS2 の追記で旧末尾 block を 2 回書いていたのを 1 回にし（連結と payload を同じ書込に。spec_FS2 §9.1）、disk サービスのキャッシュ窓を 4 → 8 にした（create／delete の作業集合が 4 窓を超えて読み直しが続いていた。Tang Console は 4 のまま）。`bench_disk` の IDC コマンドは 619 → 511、ゲスト時間（48 MHz tick）は delete-8-small 69.7M → 31.7M、create-8-small 66.9M → 54.8M、write-512-chunks 67.3M → 58.1M、exec-uxn-again 14.0M → 8.3M。残りの書込は §9.1 の順序で必要なもの（操作ごとの DIRTY=1/0 を含む）。
+
+### FS2 の DIRTY 遅延解除（同日）
+
+続けて spec_FS2 §9.1 に遅延解除を加えた。fs サービスはディスク上の FS2 で成功した操作の後も DIRTY=1 を保持し、最後の更新から 20 ms、保持の開始から最大 500 ms、sync、unmount のいずれかで DIRTY=0 を 1 回書く（保持中の操作は DIRTY=1 も書かない）。データとメタデータは従来どおり write-through で、変わるのは電源断後に fsck が要る範囲だけ。`bench_disk` の IDC コマンドは 511 → 375（superblock 書込 150 → 14）、ゲスト時間は write-4k-chunks 61.4M → 44.3M、overwrite 60.6M → 43.5M、write-512-chunks 58.1M → 41.0M、create-8-small 54.8M → 38.9M、delete-8-small 31.7M → 24.3M。

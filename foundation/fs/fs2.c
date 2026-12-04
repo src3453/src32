@@ -255,13 +255,29 @@ static fnd_status clear_dirty(fs2_vol *v) {
 static fnd_status end_change(fs2_vol *v, fnd_status st) {
     if (!v->dirty || v->failed)
         return st;
+    ++v->changes;
     if (st != FND_OK && v->tx_writes)
         v->suspect = 1;
     v->tx_writes = 0;
-    if (v->suspect)
+    if (v->suspect) {
+        v->clean_due = 0;
         return st;
+    }
+    if (v->defer_clean) {
+        v->clean_due = 1; /* fs2_settle writes DIRTY=0 later */
+        return st;
+    }
     fnd_status c = clear_dirty(v);
     return st != FND_OK ? st : c;
+}
+
+fnd_status fs2_settle(fs2_vol *v) {
+    if (!v->clean_due || !v->dirty || v->failed || v->suspect)
+        return v->failed ? FND_E_IO : FND_OK;
+    fnd_status st = clear_dirty(v);
+    if (st == FND_OK)
+        v->clean_due = 0;
+    return st;
 }
 
 /* ---- bitmap ----------------------------------------------------------- */
@@ -1151,8 +1167,8 @@ fnd_status fs2_set_owner(fs2_vol *v, uint32_t ino, uint32_t set_mode, uint32_t m
 }
 
 fnd_status fs2_sync(fs2_vol *v) {
-    /* Writes are synchronous; nothing is held back. */
-    return v->failed ? FND_E_IO : FND_OK;
+    /* Writes are synchronous; only a deferred DIRTY=0 is held back. */
+    return fs2_settle(v);
 }
 
 /* ---- format ----------------------------------------------------------- */
