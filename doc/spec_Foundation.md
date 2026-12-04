@@ -509,8 +509,8 @@ C では `<foundation/sys.h>` の `fnd_sys_proc_fork()`、libfnd の `fnd_proc_f
 
 | IRQ | 扱い |
 |---:|---|
-| 0, 3, 5–12 | `irq_bind` できる |
-| 1, 2, 4 | カーネル専用（DMAC、IDC、timer） |
+| 0, 5–12 | `irq_bind` できる |
+| 1–4 | カーネル専用（DMAC、IDC、PeC Input／UART RX、timer） |
 | 13–15 | 予約 |
 
 `irq_bind(irq, port)` と `irq_ack(irq)` は `IRQ` capability が必要です。
@@ -538,7 +538,9 @@ ACK するまでは同じ IRQ の通知を追加しません。`irq_ack` は未�
 （ACK 済みも含む）は `FND_E_BAD_ARG` を返し、IRQ の状態を変えません。
 `IRQ` capability がない場合は引数にかかわらず `FND_E_ACCESS` を返します。
 
-edge latch の性質上、ACK から W1C までの間に発生した要因は失われることがあります。そのためサービスは、**`irq_ack` の後にデバイスの状態を再確認しなければなりません**。例えば IRQ3 では、入力 FIFO が空になるまで読みます。
+edge latch の性質上、ACK から W1C までの間に発生した要因は失われることがあります。そのためサービスは、**`irq_ack` の後にデバイスの状態を再確認しなければなりません**。例えば拡張カードの IRQ では、カードの受信キューが空になるまで読みます。
+
+IRQ3（PeC Input／UART RX、[SLINK](spec_SLINK.md) §11.2）はカーネルが持ち、UART の受信と PeC 入力を取り出します。
 
 カーネルの IRQ 処理は、`PENDING & ENABLE` が 0 になるまで繰り返します（[IRQC §5](spec_IRQC.md)）。
 

@@ -1,0 +1,49 @@
+# SLINK のホストツール
+
+[SLINK](../../doc/spec_SLINK.md) は、1 本の UART で端末、ログ、CNET、ファイル転送を運びます。
+
+| ファイル | 内容 |
+|---|---|
+| `slink.py` | 符号化、リンク層、モードの切り替え（I/O なし） |
+| `slinkd.py` | シリアル線を開く常駐プログラム |
+| `slinkfs.py` | `slinkd` を通じてボードのファイルを読み書きする |
+
+実機のシリアルポートには `pyserial` が必要です。現在は **エミュレータだけ** で動きます（FPGA の RTL と BIOS は未対応）。
+
+## エミュレータで使う
+
+Foundation を UART を TCP に公開して起動し、`slinkd` を接続します。
+
+```powershell
+python foundation/boot/build.py
+```
+
+```powershell
+cargo run --release --bin cpt32 -- build/foundation/foundation.wax --uart-tcp 127.0.0.1:5700
+```
+
+```powershell
+python tools/slink/slinkd.py --port tcp:127.0.0.1:5700 --slink --interactive
+```
+
+別の端末から:
+
+```powershell
+python tools/slink/slinkfs.py ls /
+```
+
+`slinkd` を `--slink` なしで始めると互換モード（生の UART）のままで、CNET の指定やファイル・AUX の接続があると SLINK モードに切り替えます。
+
+CNET を使うには、UDP セグメントの相手を指定します（拡張カードの CNET を使わない構成で起動してください）。
+
+```powershell
+python tools/slink/slinkd.py --port tcp:127.0.0.1:5700 --peer 127.0.0.1:32041 --bind 127.0.0.1:32032 --net 1
+```
+
+公開するポート（端末 5760、AUX 5761、ファイル 5762）は 127.0.0.1 だけです。ファイルのポートは起動ごとのトークン（`~/.cpt32/slinkd.token`）を要求します。
+
+## テスト
+
+```powershell
+python -m unittest discover -s tools/slink -v
+```

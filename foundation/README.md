@@ -137,7 +137,7 @@ fnd_con_write("\033[5;10Hposition\033[K"); /* 5行10桁、行末まで消去 */
 - **IPC**（§8）: `port_create`、`chan_create`、`ipc_call`、`ipc_recv`、`ipc_reply`、`ipc_reply_recv`、`svc_register`、`svc_lookup`（badge の bit31 付き）、タイムアウト（§7.1）、最後のハンドルが閉じた CHANNEL の `CLIENT_GONE` 通知、相手がいなくなったときの `FND_E_PEER_GONE`。実装は `kernel/ipc.c` です。
 - **プロセス**（§9）: `proc_spawn`（イメージと WAL の一覧 `libs` を staging に複製してから検証、ハンドルを子の 1 番から dup、PROCESS ハンドルを返す）、起動ブロック（§9.3）と `proc_startup`、`wait`、`proc_kill`、`mem_grow`（ヒープは最後の RW ブロックの末尾を 8 byte 境界に切り上げた位置から）、`sys_info` の `parent`。親が PROCESS ハンドルを閉じた終了済みのプロセスは、プロセス表から消えます。
 - **同梱モジュール**（§11）: `boot/main.c` が FNDBOOT のモジュール表（console、disk、fs、init）を `fnd_proc_spawn_module` で起動します（argv = [名前]、cwd = `/`、役割なし）。
-- `thread_create`、`thread_exit`（最後のスレッドの終了でプロセスも終了）、`irq_bind`、`irq_ack` を実装しています。IRQ capability を持つプロセスは IRQ 0、3、5〜12 を PORT に割り当てられます。`FND_NOTIFY_IRQ` を受信し、原因デバイスを ACK してから `fnd_sys_irq_ack` でマスクを解除し、デバイス状態を再確認します（仕様 §10.2）。`blk_io` は disk サービス向けに実装済みです。
+- `thread_create`、`thread_exit`（最後のスレッドの終了でプロセスも終了）、`irq_bind`、`irq_ack` を実装しています。IRQ capability を持つプロセスは IRQ 0、5〜12 を PORT に割り当てられます（IRQ3 の PeC Input／UART RX はカーネル専用）。`FND_NOTIFY_IRQ` を受信し、原因デバイスを ACK してから `fnd_sys_irq_ack` でマスクを解除し、デバイス状態を再確認します（仕様 §10.2）。`blk_io` は disk サービス向けに実装済みです。
 
 IRQ の focused test は `python -m unittest discover -s foundation/tests/irq -v` です。
 実際の VSync からの通知・ACK、複数 IRQ の通知保持、受信待ちの起床、権限と所有、

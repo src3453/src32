@@ -186,6 +186,7 @@ pub struct Bus {
     l1_cache: Option<Rc<RefCell<crate::cpu_cache::L1Cache>>>,
     idc: Option<Rc<RefCell<Idc>>>,
     pec_input_pending: Option<Arc<AtomicBool>>,
+    uart_irq: Option<Arc<AtomicBool>>,
     pec_timing: Option<Rc<RefCell<PeCTimingState>>>,
     irq_controller: Option<Rc<RefCell<IrqController>>>,
     system_cycles: u64,
@@ -243,6 +244,7 @@ impl Bus {
             l1_cache: None,
             idc: None,
             pec_input_pending: None,
+            uart_irq: None,
             pec_timing: None,
             irq_controller: None,
             system_cycles: 0,
@@ -519,6 +521,9 @@ impl Bus {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .pending_flag();
         self.pec_input_pending = Some(pending);
+    }
+    pub(crate) fn attach_uart_irq(&mut self, level: Arc<AtomicBool>) {
+        self.uart_irq = Some(level);
     }
     pub(crate) fn attach_pec_timing(&mut self, state: Rc<RefCell<PeCTimingState>>) {
         self.pec_timing = Some(state);
@@ -1130,13 +1135,17 @@ impl Bus {
             .pec_input_pending
             .as_ref()
             .is_some_and(|pending| pending.load(Ordering::Acquire));
+        let uart_pending = self
+            .uart_irq
+            .as_ref()
+            .is_some_and(|level| level.load(Ordering::Acquire));
         let pec_timing_pending = self
             .pec_timing
             .as_ref()
             .is_some_and(|state| state.borrow().irq_asserted());
         let mut levels = u16::from(dmac_pending) << 1
             | u16::from(idc_pending) << 2
-            | u16::from(pec_pending) << 3
+            | u16::from(pec_pending || uart_pending) << 3
             | u16::from(pec_timing_pending) << 4;
         if self.has_expansion_cards {
             for slot in 0..usize::from(EXPANSION_SLOT_COUNT) {
@@ -1148,7 +1157,7 @@ impl Bus {
             }
         }
         if let Some(irq) = &self.irq_controller {
-            // Sources 1..=12: DMAC, IDC, PeC input, PeC timing, slots 0..=7.
+            // Sources 1..=12: DMAC, IDC, PeC input / UART RX, PeC timing, slots 0..=7.
             irq.borrow_mut().set_source_levels(0x1FFE, levels);
         }
     }

@@ -20,7 +20,7 @@ use cpt32::devices::expansion::{
 use cpt32::devices::pec::idc::idc::connect_idc_from_config;
 use cpt32::devices::pec::pec::{HostInputEvent, connect_pec_input, pec_trace_enabled};
 use cpt32::devices::pec::rng::connect_rng;
-use cpt32::devices::pec::serial::connect_uart;
+use cpt32::devices::pec::serial::{UartHandle, connect_uart, connect_uart_handle};
 #[cfg(test)]
 use cpt32::devices::ram::connect_ram;
 use cpt32::devices::ram::connect_ram_with_size;
@@ -216,6 +216,9 @@ struct GuestMachine {
     title: Option<String>,
 }
 
+/// The `--uart-tcp` line, shared by every machine this process builds.
+static TCP_UART: std::sync::OnceLock<UartHandle> = std::sync::OnceLock::new();
+
 fn is_cartridge_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
@@ -238,7 +241,12 @@ fn build_guest_machine(
     let (ram_size, vram_size) = memory_sizes_from_config(Path::new("config.yaml"))?;
     connect_ram_with_size(&mut bus, ram_size);
     cpt32::bus::connect_bmc_dmac(&mut bus);
-    connect_uart(&mut bus);
+    match TCP_UART.get() {
+        Some(uart) => connect_uart_handle(&mut bus, uart),
+        None => {
+            connect_uart(&mut bus);
+        }
+    }
     connect_rng(&mut bus);
     let idc = if let Some(cartridge) = cartridge.as_ref() {
         let root = if cartridge
@@ -3176,6 +3184,7 @@ struct GuiLaunchOptions {
     cpu: Option<CpuKind>,
     cpu_execution: CpuExecutionSettings,
     crt: Option<bool>,
+    uart_tcp: Option<String>,
 }
 
 fn crt_settings_from_config(path: &Path) -> Result<render::CrtSettings, String> {
@@ -3246,6 +3255,7 @@ fn parse_gui_args(args: &[String]) -> Result<GuiLaunchOptions, String> {
     let mut profile_cpu = false;
     let mut start_paused = false;
     let mut crt = None;
+    let mut uart_tcp = None;
 
     let mut music_stream = None;
     let mut cpu: Option<CpuKind> = None;
@@ -3256,6 +3266,12 @@ fn parse_gui_args(args: &[String]) -> Result<GuiLaunchOptions, String> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--debug-gui" | "--imgui-debug" => enable_debug_gui = true,
+            "--uart-tcp" => {
+                if uart_tcp.is_some() {
+                    return Err("Duplicate --uart-tcp".into());
+                }
+                uart_tcp = Some(args.next().ok_or("--uart-tcp requires ADDR")?.clone());
+            }
             "--profile-cpu" => {
                 profile_cpu = true;
                 enable_debug_gui = true;
@@ -3344,6 +3360,7 @@ fn parse_gui_args(args: &[String]) -> Result<GuiLaunchOptions, String> {
         cpu,
         cpu_execution,
         crt,
+        uart_tcp,
     })
 }
 
@@ -3376,13 +3393,13 @@ fn main() {
             Err(message) => {
                 tracing::error!(%message, "Invalid command line");
                 eprintln!(
-                    "Usage: cargo run -- <program.bin> [--debug-gui] [--profile-cpu] [--start-paused] [--crt|--no-crt] [--cpu-execution strict|best-effort|cycle-independent] [--cpu-time-slice-ms 1..16] [--music-stream song.sgub] [--cpu scalar|cached|cached-relaxed|jit|pipeline] | cargo run -- [-m|--monitor] [program.bin] [--cpu scalar|cached|cached-relaxed|jit|pipeline]; editor: cargo run --bin music_editor -- [project.yaml]"
+                    "Usage: cargo run -- <program.bin> [--debug-gui] [--profile-cpu] [--start-paused] [--crt|--no-crt] [--cpu-execution strict|best-effort|cycle-independent] [--cpu-time-slice-ms 1..16] [--music-stream song.sgub] [--cpu scalar|cached|cached-relaxed|jit|pipeline] [--uart-tcp 127.0.0.1:PORT] | cargo run -- [-m|--monitor] [program.bin] [--cpu scalar|cached|cached-relaxed|jit|pipeline]; editor: cargo run --bin music_editor -- [project.yaml]"
                 );
             }
         },
         None => {
             eprintln!(
-                "Usage: cargo run -- <program.bin> [--debug-gui] [--profile-cpu] [--start-paused] [--crt|--no-crt] [--cpu-execution strict|best-effort|cycle-independent] [--cpu-time-slice-ms 1..16] [--music-stream song.sgub] [--cpu scalar|cached|cached-relaxed|jit|pipeline] | cargo run -- [-m|--monitor] [program.bin] [--cpu scalar|cached|cached-relaxed|jit|pipeline]; editor: cargo run --bin music_editor -- [project.yaml]"
+                "Usage: cargo run -- <program.bin> [--debug-gui] [--profile-cpu] [--start-paused] [--crt|--no-crt] [--cpu-execution strict|best-effort|cycle-independent] [--cpu-time-slice-ms 1..16] [--music-stream song.sgub] [--cpu scalar|cached|cached-relaxed|jit|pipeline] [--uart-tcp 127.0.0.1:PORT] | cargo run -- [-m|--monitor] [program.bin] [--cpu scalar|cached|cached-relaxed|jit|pipeline]; editor: cargo run --bin music_editor -- [project.yaml]"
             );
         }
     }
@@ -3394,6 +3411,14 @@ fn run_gui_with_options(options: &GuiLaunchOptions) -> Result<(), String> {
     let cpu_kind = resolve_cpu_kind(options.cpu, Path::new("config.yaml"))?;
     tracing::info!(cpu = cpu_kind.as_str(), "CPU micro-architecture selected");
     let display_handle = event_loop.owned_display_handle();
+    if let Some(addr) = &options.uart_tcp {
+        let uart = UartHandle::new();
+        let addr = uart
+            .serve_tcp(addr)
+            .map_err(|error| format!("Failed to serve the UART on {addr}: {error}"))?;
+        tracing::info!(%addr, "UART served over TCP");
+        let _ = TCP_UART.set(uart);
+    }
     let mut app = GuiApp::new(
         &options.program_path,
         display_handle,

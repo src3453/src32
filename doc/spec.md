@@ -360,7 +360,7 @@ CPUレジスタを `0xFFFF0200` から配置する。CPUレジスタは次の通
   - IRQ0: VBlank
   - IRQ1: DMA完了(チャネル番号はレジスタで指定)
   - IRQ2: IDC完了/エラー (PeC IDC)
-  - IRQ3: PeC(I/O)イベント
+  - IRQ3: PeC Input／UART RX（共有。[`spec_PeC.md`](spec_PeC.md)）
   - IRQ4: タイマー
   - IRQ5: HBlank、その他デバイスイベント
   - IRQ6-15: 将来拡張用
