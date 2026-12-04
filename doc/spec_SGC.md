@@ -125,7 +125,7 @@ libsgcは `cpt_sgc_ellipse` / `cpt_sgc_fill_ellipse` を公開する。
 
 ## 8. VRAM共有と同期
 
-SGCはVDPと同一4 MiB VRAMを共有する。SAT/pattern readはVDP VRAMの相対offsetを用いる。CPUが描画中に属性やpatternを書き換えた場合、次に評価する画素から新しい値を参照する。エミュレータはフレーム取得時にスプライト一覧を読む実装でもよいが、その場合は変更が次フレームから反映される差を実装上の制約として明記する。
+SGCはVDPと同一のVRAM（4〜128 MiB）を共有する。SAT/pattern readはVDP VRAMの相対offsetを用いる。SATは実装容量によらず先頭4 MiB内に置く（末尾が4 MiBを越えると設定エラー）。patternは実装容量内に置ける。CPUが描画中に属性やpatternを書き換えた場合、次に評価する画素から新しい値を参照する。エミュレータはフレーム取得時にスプライト一覧を読む実装でもよいが、その場合は変更が次フレームから反映される差を実装上の制約として明記する。
 
 ## 9. 初版に含めない機能
 

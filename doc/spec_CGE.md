@@ -19,9 +19,9 @@ CPT32 と Foundation の上で動く 2D/3D ゲームエンジン「CGE」（名�
 |---|---|---|
 | CPU | SRC32、48 MHz、FPU なし（Extension F は未実装） | 浮動小数点は SoftFloat の呼び出しで遅い。エンジンの計算は固定小数点（§6）で行う |
 | フレーム予算 | 60 Hz で 800,000 サイクル/フレーム | §5.3 の配分を守る |
-| Main RAM | 既定 16 MiB（1〜256 MiB） | Foundation のプロセスのヒープは既定 128 KiB。`--heap-hint` で増やす（§11.3） |
+| Main RAM | 既定 16 MiB（16〜256 MiB） | Foundation のプロセスのヒープは既定 128 KiB。`--heap-hint` で増やす（§11.3） |
 | 実行イメージ | `FND_EXEC_IMAGE_MAX` = 3 MiB | アセットは WAX に埋め込まず、パック（§11）から読む |
-| VRAM | 4 MiB（`0x10000000`〜） | 配置は §10 |
+| VRAM | 既定 4 MiB（4〜128 MiB、`0x10000000`〜） | 配置は §10 |
 | 2D | GP0 ビットマップ（INDEX8／RGB555／RGB888、**常に 320×240**、スクロールレジスタなし）、PCG（文字セルとハードウェアスクロール）、SGC（スプライト 256 枚、4bpp、64 色 CLUT。2D コマンド FIFO。描画面は 320×240 か 640×480） | §8 |
 | 3D | VPU（固定機能 T&L、三角形のみ、RGBA4444 テクスチャ、行列は binary32、モデルのキャッシュ `MODEL_UPLOAD`／`DRAW_MODEL`。描画面は 320×240 か 640×480） | §9 |
 | 音 | SGU 2 基（各 8 チャンネル）と PCMRAM 1 MiB、FIFO DAC | §10.2 の既存 `/dev/sgu` を使う |

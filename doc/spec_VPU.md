@@ -16,7 +16,7 @@ VPUは、CPT32の3Dグラフィックス処理を行う固定機能パイプラ�
 |---|---|
 | MMIO領域 | `0x80030000`–`0x8003FFFF` (64 KiB) |
 | 入力 | 32-bit address space上のコマンド列、頂点データ、FIFO登録テクスチャ |
-| 描画先 | VRAM (`0x10000000`–`0x103FFFFF`)。カラー/ZターゲットはVRAM内。 |
+| 描画先 | VRAM (`0x10000000`から実装容量分、4〜128 MiB)。カラー/ZターゲットはVRAM内。 |
 | 標準画面 | 320×240 pixels（`RESOLUTION`=0、reset値）、640×480 pixels（`RESOLUTION`=1） |
 | コマンド投入 | MMIO FIFO またはメインRAMからのDMA実行 |
 | バイト順 | 32-bitレジスタおよびコマンドはビッグエンディアン |

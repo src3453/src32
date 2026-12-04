@@ -236,7 +236,7 @@ python foundation/run.py --commands ls,cat,tinybasic --libs ""
 
 検証：`python -m unittest discover -s foundation/tests/launcher -v`（表示不要。一覧の依存、コマンドライン、保存状態、`build.py`／`run.py` の選択の検証）。
 
-RAM は `--ram-mib N`（既定 16、1〜256）、ディスクは `--disk-blocks N`（512-byte block、既定 16384 = 8 MiB）で設定できます。例えば DOOM 用の WAX と WAD を追加する場合：
+RAM は `--ram-mib N`（既定 16、16〜256）、ディスクは `--disk-blocks N`（512-byte block、既定 16384 = 8 MiB）で設定できます。例えば DOOM 用の WAX と WAD を追加する場合：
 
 ```powershell
 New-Item -ItemType Directory -Force target/doom-root | Out-Null

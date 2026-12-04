@@ -116,8 +116,8 @@ def default_settings(catalog):
 def validate(settings, catalog):
     """Return a list of problems in Japanese; empty means the settings can run."""
     problems = []
-    if not settings["ram_mib"].isdigit() or not 1 <= int(settings["ram_mib"]) <= 256:
-        problems.append("RAM は 1〜256 MiB の整数で指定してください")
+    if not settings["ram_mib"].isdigit() or not 16 <= int(settings["ram_mib"]) <= 256:
+        problems.append("RAM は 16〜256 MiB の整数で指定してください")
     for key, label in (("disk_blocks", "ディスクブロック数"), ("jobs", "並列数")):
         value = settings[key].strip()
         if value and (not value.isdigit() or int(value) < 1):

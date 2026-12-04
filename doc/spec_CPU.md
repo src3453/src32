@@ -488,7 +488,7 @@ Rules:
 ## 6. Memory Model (Current Emulator)
 
 - Address space: 32-bit
-- Implemented RAM: configured from 1 to 256 MiB; default 16 MiB.
+- Implemented RAM: configured from 16 to 256 MiB; default 16 MiB.
 - CPU reads and writes to unmapped addresses raise the Bus Error exception.
 - Bus Error entry records the faulting instruction address in EPC, sets CAUSE
   to `0x8002_0000`, masks interrupts, and transfers to the handler address

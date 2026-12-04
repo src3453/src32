@@ -93,8 +93,8 @@ def main():
     parser.add_argument("--arg", nargs=argparse.REMAINDER, default=[], metavar="ARG",
                         help="pass all remaining arguments to the emulator (place this option last)")
     args = parser.parse_args()
-    if not 1 <= args.ram_mib <= 256:
-        parser.error("--ram-mib must be between 1 and 256")
+    if not 16 <= args.ram_mib <= 256:
+        parser.error("--ram-mib must be between 16 and 256")
     if args.lua and not (args.lua_source and args.newlib_source):
         parser.error("--lua needs --lua-source and --newlib-source (or SRC32_LUA_SOURCE and SRC32_NEWLIB_SOURCE)")
 

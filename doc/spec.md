@@ -63,7 +63,7 @@ AmigaやPlayStation、PC-98などに影響を受けつつ、モダンな設計�
 ## 2.4 Memory
 
 ### Main RAM
-- 容量: 既定 16 MiB。`config.yaml` の `memory.ram_mib` で 1〜256 MiB に設定できる。
+- 容量: 既定 16 MiB。`config.yaml` の `memory.ram_mib` で 16〜256 MiB に設定できる。
 - 用途:
   - プログラム
   - データ
@@ -225,7 +225,7 @@ BMCとDMACの詳細は [`spec_BMC_DMAC.md`](spec_BMC_DMAC.md) を参照。
 
 | Address Range | Size | Description | Attributes |
 |--------------|------|------------|-----------|
-| 0x00000000 - (0x00000000 + configured size - 1) | 1–256 MiB | Main RAM (default 16 MiB) | RWC |
+| 0x00000000 - (0x00000000 + configured size - 1) | 16–256 MiB | Main RAM (default 16 MiB) | RWC |
 | 0x10000000 - 0x17FFFFFF | up to 128 MiB configured VRAM | VRAM (default 4 MiB) | RW |
 | 0x18000000 - 0x180FFFFF | 1MB | PCMRAM | RW |
 

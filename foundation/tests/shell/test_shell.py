@@ -155,10 +155,10 @@ class ShellTests(unittest.TestCase):
     def test_free_reports_installed_memory(self):
         # The kernel takes the sizes from the BMC (spec_BMC_DMAC.md §1.5);
         # the free memory is whatever pages the processes have left.
-        self.assertEqual(self.screen('free\\n', config='memory:\n  ram_mib: 12\n  vram_mib: 8\n'),
+        self.assertEqual(self.screen('free\\n', config='memory:\n  ram_mib: 20\n  vram_mib: 8\n'),
                          BANNER + [
             '/> free',
-            '   12288 KiB total',
+            '   20480 KiB total',
             self.free_line(0),
             '    8192 KiB VRAM',
             '    1024 KiB PCMRAM',
