@@ -66,3 +66,21 @@ CPUモデル、コンパイラ、最適化、反復数、優先度が同じ条�
 ## 2026-10-25 の測定と改善候補
 
 測定結果と分析は [doc/foundation_ipc_performance.md](../../../doc/foundation_ipc_performance.md)、生データは [baselines/](baselines/) にあります。カーネルの意味を変更せず、まず非整列コピーと短いメッセージの固定費を次の改善対象として切り分けます。
+
+## エミュレータのホスト速度（`bench_emu.c`）
+
+`bench_emu` は U モードの Foundation プロセスとして、ロード・ストア・関数呼び出しが中心の固定量の処理（ワード配列、バイト配列、連結リスト）を実行し、最後に `BENCH_EMU <checksum>` を UART へ出します。ゲスト側の仕事量は固定なので、testbench のホスト実行時間でエミュレータの速度を比べられます。CPU 方式、イメージ、フレーム数を揃え、起動だけ（`--frames 120`）との差をベンチ区間として扱います。checksum は CPU 方式・変更の前後で一致する必要があります。
+
+```sh
+cargo build --release --bin src32_testbench
+python foundation/boot/build.py target/perf-emu --clang CLANG
+python tools/llvm-src32/driver.py --clang CLANG foundation/tests/perf/bench_emu.c \
+    -I sdk/cpt32/include -I foundation/include -O1 --wax3 --page-align --pie \
+    --import-wal target/perf-emu/root/lib/fnd.1.wal -o build/bench-emu/bench_emu.wax
+python foundation/boot/build.py target/perf-emu --clang CLANG --stop-ticks 100000 --bin-dir build/bench-emu
+# disk.img (foundation.img のコピー) と config.yaml を置いたディレクトリで:
+src32_testbench target/perf-emu/foundation.wax 42 --cpu cached-relaxed --frames 300 \
+    --type '120=bench_emu\n' --dump-uart uart.txt
+```
+
+`--frames 1200` まで回すと UART に結果行が出ます（R1 の期待値が合わないので testbench は最後に失敗を返しますが、計測には影響しません）。合成ループだけを測るときは `cargo run --release --bin cpu_user_bench -- 4000000 9 [cached-relaxed/U+V]` を使います（S モードと、Extension V で変換される U モードの同じループ）。

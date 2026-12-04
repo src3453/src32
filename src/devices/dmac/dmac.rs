@@ -133,6 +133,8 @@ pub struct Dmac {
     /// shared with the Bus so it can tell cheaply whether a CPU access may
     /// race one. IDC transfers keep the ordinary per-cycle handling.
     busy: Rc<Cell<u8>>,
+    /// Any channel is busy (shared with the Bus); `request_mask` is 0 while clear.
+    any_busy: Rc<Cell<bool>>,
     /// Some channel with an IDC endpoint is busy.
     idc_busy: bool,
     /// Bumped by every accepted START (shared with the Bus).
@@ -172,6 +174,7 @@ impl Dmac {
             idc: None,
             steps: [0; CHANNEL_COUNT],
             busy: Rc::new(Cell::new(0)),
+            any_busy: Rc::new(Cell::new(false)),
             idc_busy: false,
             epoch: Rc::new(Cell::new(0)),
         }
@@ -179,6 +182,12 @@ impl Dmac {
 
     pub(crate) fn busy_cell(&self) -> Rc<Cell<u8>> {
         Rc::clone(&self.busy)
+    }
+
+    /// Shared "some channel is busy" flag: while it is clear the DMAC
+    /// requests nothing, so the bus can skip `request_mask`.
+    pub(crate) fn any_busy_cell(&self) -> Rc<Cell<bool>> {
+        Rc::clone(&self.any_busy)
     }
 
     pub(crate) fn epoch_cell(&self) -> Rc<Cell<u32>> {
@@ -199,6 +208,7 @@ impl Dmac {
             }
         }
         self.busy.set(memory);
+        self.any_busy.set(memory != 0 || idc);
         self.idc_busy = idc;
     }
 

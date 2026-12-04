@@ -287,3 +287,27 @@ relaxed区間がRAMアクセスで切れなくなった結果、JIT batchは区�
 flappy-c の `FLAPPY_PROFILE` 版が UART に出す描画サイクル数ログ（300 フレーム）は、pipeline／scalar／cached／cached-relaxed のすべてで変更前とバイト単位で一致した。
 
 対象外の経路: IDC 転送（`idc_bench` の HDD、7 samples 中央値を変更前と交互に計測）は飛ばせるサイクル数が変更前と同じで、時間は 3〜9% 長く出る（同じバイナリでも ±5% 程度揺れる）。最初の版ではループ先頭ごとに DMA 状態を作っていて 1 割以上遅かったので、CPU 状態が一致したときだけ取るようにした。システムクロック進行時に DMAC/IDC の IRQ を読まない案と、ページ表だけの探索（RAM と IDC が交互に外れる）は速くならなかったので採らなかった。`mmio_bench` は Pipeline／Scalar で 5〜12% 短く、Cached は同等、cached-relaxed は 2〜7% 長い。`cpu_bench --platform` は変更前から "pipeline workload did not observe the expected hazards" で動かない。GUI／GPU の実時間は未測定。
+
+## Foundation の U モードでのメモリアクセス経路（2026-12-04）
+
+Foundation 上でロード・ストアの多いプロセスがビジーのとき、cached-relaxed でも実時間に届かなかった（約 18 MHz 相当）。ゲストから見える挙動（サイクル数、例外、TLB の内容と置換順、スピン早送りの条件）は変えずに、次を入れた。
+
+1. **TLB 参照**: `Vm` に VPN 下位 6 bit で引くヒント索引（ホスト側の非アーキテクチャ状態、比較対象外）を足した。ヒントが指すエントリを検証してから使うので、古いヒントは遅くなるだけ。VPN ごとの有効エントリは高々 1 つ（ミス時だけ fill）なので結果は線形探索と同じ。
+2. **変換の再利用**: `SystemState::translate` が `check_access` と同じ判定で物理アドレスを返し、`read_translated`／`write_translated` がそれを使う。以前は 1 アクセスで TLB を 2〜3 回引いていた（Cached と Pipeline の両方）。
+3. **U モードの命令キャッシュ**: Cached の命令キャッシュを物理アドレスをキーにし、変換中も使う（以前は U モードで毎回読み直してデコードしていた）。ページをまたぐ命令はキャッシュを使わない。
+4. **バスの固定費**: DMAC に「いずれかのチャネルが busy」の共有フラグを足し、clear なら `request_mask` を呼ばない。timing-insensitive デバイスへの CPU アクセスは BMC の grant／claim／release を同じ最終状態を作る 1 回の更新にした（そのデバイスは BMC を観測しない）。命令フェッチの世代問い合わせは、両端が同じ世代単位なら 1 回にした（単位は登録時に記録）。
+5. **レジスタブロック**: `sync_from_register_block` は、バスがレジスタ語を書いた（`CpuRegisterBlock::written`）ときだけ読み戻す。それ以外は CPU 状態と一致していることを debug ビルドで assert する（Cached／Scalar／JIT。Pipeline は従来どおり）。
+6. **スピン検出**: ループ先頭ごとにまず副作用カウンタ（effectful アクセス数と decode-cache fill 数）だけを記録し、副作用のない周回の後でだけ完全なスナップショットを取る。ストアのあるビジーループは 1 周ごとに数百 byte の状態をコピーしなくなった。静かなループの検出は 1 周遅れるが、早送りの条件は同じ。
+7. 命令の書き戻しは `Result<String, String>` を返す `set_gpr` ではなく `write_gpr` を使う。
+
+計測（Windows x64 release、`foundation/tests/perf/bench_emu.c`、`src32_testbench` のプロセス起動込み、3 回の最良値。ビジー区間は 300 フレームと 120 フレーム（起動のみ）の差の 180 フレーム = 144M サイクル）:
+
+| CPU | 変更前 | 変更後 |
+|---|---:|---:|
+| cached-relaxed ビジー区間 | 7.67 s（18.8 MHz） | 3.66 s（39.3 MHz） |
+| pipeline ビジー区間 | 13.85 s（10.4 MHz） | 12.29 s（11.7 MHz） |
+| cached-relaxed 1200 フレーム全体 | 20.4 s | 10.5 s |
+
+checksum（`BENCH_EMU 9974D800`）は前後で一致。合成ループ（`cargo run --release --bin cpu_user_bench -- 4000000 9`、半分がメモリアクセス）は変更後 cached-relaxed で S 35.6 MHz／U+V 32.3 MHz。同じホストでも負荷により ±15% 程度揺れるので、前後比較は同じ時間帯に交互に測る。
+
+まだ 48 MHz には届かない。残りの主な固定費は、毎サイクルのレジスタブロック書き込み（`sync_register_block`）、IRQ 出力の再取得、`execute_normal` の分岐、RAM の世代問い合わせ（dyn 呼び出し）。書き込み済み GPR と PC だけを書き戻す差分同期も試したが、効果は 1〜2% で見送った。

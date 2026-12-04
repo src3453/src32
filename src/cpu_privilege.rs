@@ -45,6 +45,10 @@ pub const CPU_RESERVED_BASE: u32 = 0xFFFF_0000;
 const PAGE_SHIFT: u32 = 12;
 const PAGE_SIZE: u32 = 1 << PAGE_SHIFT;
 const TLB_ENTRIES: usize = 16;
+/// Host-side lookup hint: the TLB index last filled for `vpn & HINT_MASK`.
+const HINT_BUCKETS: usize = 64;
+const HINT_MASK: u32 = HINT_BUCKETS as u32 - 1;
+const NO_HINT: u8 = u8::MAX;
 
 const PTE_V: u32 = 1 << 0;
 const PTE_R: u32 = 1 << 1;
@@ -64,14 +68,30 @@ struct TlbEntry {
 }
 
 /// Extension V state (doc/spec_CPU_vm.md): control registers and the TLB.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub struct Vm {
     pub enabled: bool,
     pub ptbr: u32,
     pub vfault: u32,
     tlb: [TlbEntry; TLB_ENTRIES],
     next_victim: usize,
+    /// Not architectural: where `lookup` looks first. A stale hint is only
+    /// slower, because `lookup` checks the entry it names (and a VPN has at
+    /// most one valid entry: the TLB is filled only after a miss).
+    hint: [u8; HINT_BUCKETS],
 }
+
+impl PartialEq for Vm {
+    fn eq(&self, other: &Self) -> bool {
+        self.enabled == other.enabled
+            && self.ptbr == other.ptbr
+            && self.vfault == other.vfault
+            && self.tlb == other.tlb
+            && self.next_victim == other.next_victim
+    }
+}
+
+impl Eq for Vm {}
 
 impl Default for Vm {
     fn default() -> Self {
@@ -81,6 +101,7 @@ impl Default for Vm {
             vfault: 0,
             tlb: [TlbEntry::default(); TLB_ENTRIES],
             next_victim: 0,
+            hint: [NO_HINT; HINT_BUCKETS],
         }
     }
 }
@@ -89,6 +110,7 @@ impl Vm {
     pub fn flush(&mut self) {
         self.tlb = [TlbEntry::default(); TLB_ENTRIES];
         self.next_victim = 0;
+        self.hint = [NO_HINT; HINT_BUCKETS];
     }
 
     fn invalidate(&mut self, va: u32) {
@@ -98,7 +120,14 @@ impl Vm {
         }
     }
 
+    #[inline]
     fn lookup(&self, vpn: u32) -> Option<TlbEntry> {
+        let hint = self.hint[(vpn & HINT_MASK) as usize] as usize;
+        if let Some(entry) = self.tlb.get(hint) {
+            if entry.valid && entry.vpn == vpn {
+                return Some(*entry);
+            }
+        }
         self.tlb
             .iter()
             .copied()
@@ -106,6 +135,7 @@ impl Vm {
     }
 
     fn fill(&mut self, entry: TlbEntry) {
+        self.hint[(entry.vpn & HINT_MASK) as usize] = self.next_victim as u8;
         self.tlb[self.next_victim] = entry;
         self.next_victim = (self.next_victim + 1) % TLB_ENTRIES;
     }
@@ -627,6 +657,75 @@ impl SystemState {
                 return Ok(());
             }
             page += 1;
+        }
+    }
+
+    /// `check_access`, returning the physical address of `addr`. The fast
+    /// path (one page, TLB hit, access granted) succeeds exactly when
+    /// `check_access` would without a table walk; everything else, faults
+    /// included, takes the full check.
+    #[inline]
+    pub fn translate(
+        &mut self,
+        bus: &mut Bus,
+        addr: u32,
+        len: u32,
+        access: Access,
+    ) -> Result<u32, Exception> {
+        if !self.user {
+            return Ok(addr);
+        }
+        if self.vm.enabled {
+            let page = addr >> PAGE_SHIFT;
+            if addr.wrapping_add(len - 1) >> PAGE_SHIFT == page
+                && page << PAGE_SHIFT < CPU_RESERVED_BASE
+            {
+                if let Some(entry) = self.vm.lookup(page) {
+                    if entry.flags & PTE_U != 0
+                        && entry.flags & Self::pte_bit(access) != 0
+                        && entry.ppn << PAGE_SHIFT < CPU_RESERVED_BASE
+                    {
+                        return Ok((entry.ppn << PAGE_SHIFT) | (addr & (PAGE_SIZE - 1)));
+                    }
+                }
+            }
+        }
+        self.check_access(bus, addr, len, access)?;
+        Ok(self.physical(addr))
+    }
+
+    /// Big-endian load of 1, 2 or 4 bytes at `va`, which `translate` mapped
+    /// to `pa`. Same bus accesses as `read_data`.
+    #[inline]
+    pub fn read_translated(&self, bus: &mut Bus, va: u32, pa: u32, size: u32) -> u32 {
+        if self.translating() && va & (PAGE_SIZE - 1) > PAGE_SIZE - size {
+            return self.read_data(bus, va, size);
+        }
+        match size {
+            4 => bus.read_u32_be(pa),
+            1 => u32::from(bus.read_u8(pa)),
+            _ => {
+                let high = u32::from(bus.read_u8(pa));
+                (high << 8) | u32::from(bus.read_u8(pa.wrapping_add(1)))
+            }
+        }
+    }
+
+    /// Big-endian store of 1, 2 or 4 bytes at `va`, which `translate` mapped
+    /// to `pa`. Same bus accesses as `write_data`.
+    #[inline]
+    pub fn write_translated(&self, bus: &mut Bus, va: u32, pa: u32, size: u32, value: u32) {
+        if self.translating() && va & (PAGE_SIZE - 1) > PAGE_SIZE - size {
+            self.write_data(bus, va, size, value);
+            return;
+        }
+        match size {
+            4 => bus.write_u32_be(pa, value),
+            1 => bus.write_u8(pa, value as u8),
+            _ => {
+                bus.write_u8(pa, (value >> 8) as u8);
+                bus.write_u8(pa.wrapping_add(1), value as u8);
+            }
         }
     }
 

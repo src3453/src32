@@ -29,6 +29,8 @@ struct DeviceMap {
     plain: bool,
     /// `Device::is_timing_insensitive`, sampled at registration.
     timing_insensitive: bool,
+    /// `Device::instruction_cache_unit` (at least 1), sampled at registration.
+    generation_unit: u32,
 }
 
 /// Snapshot of one registered system-bus address range.
@@ -217,6 +219,8 @@ pub struct Bus {
     /// BUSY mask of DMAC channels without an IDC endpoint (shared with the
     /// DMAC; 0 without one).
     dma_busy: Rc<Cell<u8>>,
+    /// `Dmac::any_busy_cell`: while clear no DMA master requests the bus.
+    dma_any_busy: Rc<Cell<bool>>,
     /// DMAC START counter (shared with the DMAC).
     dma_epoch: Rc<Cell<u32>>,
     /// Memory pages the CPU accessed (data or instruction fetch/generation
@@ -260,6 +264,7 @@ impl Bus {
             honor_timing_insensitive: true,
             memory_sizes: Rc::new(Cell::new([0; 3])),
             dma_busy: Rc::new(Cell::new(0)),
+            dma_any_busy: Rc::new(Cell::new(false)),
             dma_epoch: Rc::new(Cell::new(0)),
             hazard_epoch: Cell::new(0),
             hazard_pages: Box::new(std::array::from_fn(|_| Cell::new(0))),
@@ -285,6 +290,7 @@ impl Bus {
 
     pub(crate) fn attach_dmac(&mut self, dmac: Rc<RefCell<Dmac>>) {
         self.dma_busy = dmac.borrow().busy_cell();
+        self.dma_any_busy = dmac.borrow().any_busy_cell();
         self.dma_epoch = dmac.borrow().epoch_cell();
         self.dmac = Some(dmac);
     }
@@ -808,7 +814,18 @@ impl Bus {
     /// cycle-by-cycle path. Bus accesses flush the batch. Expansion-card
     /// deadlines end the window like timer deadlines (`cycles_until_next_event`);
     /// network frames that arrive during a batch are delivered when it flushes.
+    #[inline]
     pub(crate) fn tick_relaxed_devices(&mut self) {
+        // Inside an open window only the count moves.
+        if self.relaxed_cycles != 0 && self.relaxed_cycles + 1 < self.relaxed_limit {
+            self.relaxed_cycles += 1;
+            return;
+        }
+        self.tick_relaxed_devices_slow();
+    }
+
+    #[inline(never)]
+    fn tick_relaxed_devices_slow(&mut self) {
         if self.relaxed_cycles == 0 {
             if self.has_pending_dma()
                 || self
@@ -1162,12 +1179,22 @@ impl Bus {
         }
     }
 
+    /// Whether the DMAC requests the bus right now.
+    #[inline]
+    fn dma_requesting(&self) -> bool {
+        self.dma_any_busy.get()
+            && self
+                .dmac
+                .as_ref()
+                .is_some_and(|dmac| dmac.borrow().request_mask() != 0)
+    }
+
     fn arbitrate_cpu_access(&mut self) {
         if self.access_source != BusAccessSource::Cpu {
             return;
         }
-        if let (Some(bmc), Some(dmac)) = (&self.bmc, &self.dmac) {
-            if dmac.borrow().request_mask() == 0 {
+        if let (Some(bmc), Some(_)) = (&self.bmc, &self.dmac) {
+            if !self.dma_requesting() {
                 // Same BMC state as the CPU-only grant/release/claim sequence.
                 let mut bmc = bmc.borrow_mut();
                 bmc.grant(1);
@@ -1254,6 +1281,7 @@ impl Bus {
             },
             plain: device.is_plain_memory(),
             timing_insensitive: device.is_timing_insensitive(),
+            generation_unit: device.instruction_cache_unit().max(1),
             device,
         });
         let index = self.devices.len();
@@ -1373,14 +1401,24 @@ impl Bus {
         if mapped.region.size - offset < width {
             return None;
         }
-        if self
-            .dmac
-            .as_ref()
-            .is_some_and(|dmac| dmac.borrow().request_mask() != 0)
-        {
+        if self.dma_requesting() {
             return None;
         }
         Some((index, offset))
+    }
+
+    /// `arbitrate_cpu_access` + `release_cpu_access` around an access to a
+    /// timing-insensitive device (which cannot observe the BMC) that
+    /// `timing_insensitive_span` admitted, so no DMA master is requesting.
+    #[inline]
+    fn uncontended_cpu_access(&mut self) {
+        match (&self.bmc, &self.dmac) {
+            (Some(bmc), Some(_)) => bmc.borrow_mut().uncontended_cpu_access(),
+            _ => {
+                self.arbitrate_cpu_access();
+                self.release_cpu_access();
+            }
+        }
     }
 
     pub fn find_device(&mut self, addr: u32) -> Option<(&mut dyn Device, u32)> {
@@ -1394,14 +1432,37 @@ impl Bus {
     }
 
     /// Return the executable-memory generation at an address without a bus read.
+    #[cfg(feature = "jit")]
     pub(crate) fn instruction_cache_generation(&self, addr: u32) -> Option<u64> {
         self.note_cpu_access(addr, 1);
         let (mapped, offset) = self.instruction_device(addr)?;
         mapped.device.instruction_cache_generation(offset)
     }
 
+    /// `instruction_cache_generation` of the first and the last byte of the
+    /// `len`-byte instruction at `addr`, or `None` if either has none. One
+    /// device query when both bytes share a generation unit.
+    #[inline]
+    pub(crate) fn instruction_cache_generations(&self, addr: u32, len: u32) -> Option<(u64, u64)> {
+        let last = addr.wrapping_add(len - 1);
+        self.note_cpu_access(addr, 1);
+        self.note_cpu_access(last, 1);
+        let (mapped, offset) = self.instruction_device(addr)?;
+        let start = mapped.device.instruction_cache_generation(offset)?;
+        let last_offset = offset.wrapping_add(len - 1);
+        if last >= addr
+            && last_offset < mapped.region.size
+            && offset / mapped.generation_unit == last_offset / mapped.generation_unit
+        {
+            return Some((start, start));
+        }
+        let (mapped, offset) = self.instruction_device(last)?;
+        Some((start, mapped.device.instruction_cache_generation(offset)?))
+    }
+
     /// Generation at `addr` plus the inclusive address range sharing it. A
     /// caller may reuse the token for that range until memory can change.
+    #[cfg(feature = "jit")]
     pub(crate) fn instruction_cache_generation_span(&self, addr: u32) -> Option<(u64, u32, u32)> {
         self.note_cpu_access(addr, 1);
         let (mapped, offset) = self.instruction_device(addr)?;
@@ -1557,7 +1618,7 @@ impl Bus {
             return 0;
         }
         if let Some((index, offset)) = self.timing_insensitive_span(addr, 4) {
-            self.arbitrate_cpu_access();
+            self.uncontended_cpu_access();
             let mapped = &mut self.devices[index];
             let device = &mut mapped.device;
             let value = device.read_be(offset, 4);
@@ -1568,7 +1629,6 @@ impl Bus {
             if !mapped.plain && device.peek_u32_be(offset).is_none() {
                 self.effectful_accesses += 1;
             }
-            self.release_cpu_access();
             return value;
         }
         if let Some(value) = self.read_pure_register_u32(addr) {
@@ -1589,7 +1649,7 @@ impl Bus {
             return;
         }
         if let Some((index, offset)) = self.timing_insensitive_span(addr, 4) {
-            self.arbitrate_cpu_access();
+            self.uncontended_cpu_access();
             let mapped = &mut self.devices[index];
             let device = &mut mapped.device;
             if !(mapped.plain && Self::holds_u32_be(device.as_mut(), offset, value)) {
@@ -1600,7 +1660,6 @@ impl Bus {
                 !device.is_faulted(),
                 "timing-insensitive devices never fault"
             );
-            self.release_cpu_access();
             return;
         }
         self.write_u8(addr, ((value >> 24) & 0xFF) as u8);
