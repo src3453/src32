@@ -10,53 +10,11 @@ use cpt32::cpu_select::{AnyCpu, resolve_cpu_kind, split_cpu_arg};
 use cpt32::devices::pec::idc::idc::connect_idc_from_config;
 use cpt32::devices::pec::pec::{HostInputEvent, connect_pec_input};
 use cpt32::devices::pec::rng::connect_rng;
+use cpt32::devices::pec::serial::{UartHandle, connect_uart_handle};
 
 use cpt32::music::guest::{STREAM_BASE, read_music_stream};
-use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::path::Path;
-use std::rc::Rc;
-
-/// Deterministic UART: no host stdin thread or stdout writes. Byte captures
-/// keep serial output separate from the harness diagnostics and PCG dump.
-#[derive(Default)]
-struct TestUart {
-    rx: VecDeque<u8>,
-    tx: Vec<u8>,
-    baud: u8,
-    control: u8,
-}
-
-struct TestUartDevice(Rc<RefCell<TestUart>>);
-
-impl cpt32::bus::Device for TestUartDevice {
-    fn is_timing_insensitive(&self) -> bool {
-        true
-    }
-    fn size(&self) -> u32 {
-        16
-    }
-    fn read(&mut self, addr: u32) -> u8 {
-        let mut state = self.0.borrow_mut();
-        match addr {
-            0 => state.rx.pop_front().unwrap_or(0),
-            1 => 1 | if state.rx.is_empty() { 0 } else { 2 },
-            2 => state.baud,
-            3 => state.control,
-            4 => state.rx.len() as u8,
-            _ => 0,
-        }
-    }
-    fn write(&mut self, addr: u32, value: u8) {
-        let mut state = self.0.borrow_mut();
-        match addr {
-            0 => state.tx.push(value),
-            2 => state.baud = value,
-            3 => state.control = value,
-            _ => (),
-        }
-    }
-}
+use std::time::{Duration, Instant};
 
 fn integer(text: &str) -> u32 {
     if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
@@ -230,7 +188,7 @@ fn main() {
     cpt32::init_logging();
 
     let args: Vec<String> = env::args().skip(1).collect();
-    let path = args.first().expect("usage: src32_testbench PROGRAM.bin [expected] [--allow-running] [--music-stream PATH] [--frames N] [--irq-drain-cycles N] [--profile-cpu] [--skip-render-checks] [--expect-mem-u8 ADDRESS=VALUE] [--expect-final-mem-u8 ADDRESS=VALUE] [--type FRAME=TEXT] [--uart-rx FRAME=PATH] [--dump-uart PATH] [--key FRAME:USAGE:0|1] [--pad FRAME:SLOT:connect|disconnect|button:N:0|1|axis:N:V|trigger:N:V] [--mouse FRAME:button:N:0|1|pos:X:Y|rel:DX:DY|wheel:V:H] [--dump-pcg] [--dump-audio PATH] [--expect-pixel X:Y=0xRRGGBB] [--dump-framebuffer PATH.ppm] [--cpu scalar|cached|cached-relaxed|jit|pipeline]");
+    let path = args.first().expect("usage: src32_testbench PROGRAM.bin [expected] [--allow-running] [--music-stream PATH] [--frames N] [--irq-drain-cycles N] [--profile-cpu] [--skip-render-checks] [--expect-mem-u8 ADDRESS=VALUE] [--expect-final-mem-u8 ADDRESS=VALUE] [--type FRAME=TEXT] [--uart-rx FRAME=PATH] [--dump-uart PATH] [--uart-tcp 127.0.0.1:PORT] [--key FRAME:USAGE:0|1] [--pad FRAME:SLOT:connect|disconnect|button:N:0|1|axis:N:V|trigger:N:V] [--mouse FRAME:button:N:0|1|pos:X:Y|rel:DX:DY|wheel:V:H] [--dump-pcg] [--dump-audio PATH] [--expect-pixel X:Y=0xRRGGBB] [--dump-framebuffer PATH.ppm] [--cpu scalar|cached|cached-relaxed|jit|pipeline]");
     let (args, cli_cpu) = split_cpu_arg(&args).expect("invalid --cpu option");
     let cpu_kind =
         resolve_cpu_kind(cli_cpu, Path::new("config.yaml")).expect("Invalid CPU configuration");
@@ -257,6 +215,7 @@ fn main() {
     let mut dump_pcg = false;
     let mut uart_rx = Vec::new();
     let mut uart_dump = None;
+    let mut uart_tcp = None;
     let mut audio_dump = None;
     let mut audio_bytes = Vec::new();
     let mut options = args.iter().skip(1);
@@ -356,6 +315,9 @@ fn main() {
                 ));
             }
             "--dump-uart" => uart_dump = Some(options.next().expect("--dump-uart requires PATH")),
+            // Serve the UART over TCP: wait for the peer, run no faster than 60
+            // frames per second and stop when it disconnects.
+            "--uart-tcp" => uart_tcp = Some(options.next().expect("--uart-tcp requires ADDR")),
             "--expect-pixel" => {
                 let (xy, rgb) = options
                     .next()
@@ -393,12 +355,11 @@ fn main() {
     let mut bus = Bus::new();
     let input_sender = connect_pec_input(&mut bus);
     connect_rng(&mut bus);
-    let uart = Rc::new(RefCell::new(TestUart::default()));
-    bus.add_device(
-        0x80040000,
-        "test UART",
-        Box::new(TestUartDevice(uart.clone())),
-    );
+    // No stdin or stdout: serial output stays separate from the harness
+    // diagnostics and the PCG dump.
+    let uart = UartHandle::new();
+    uart.enable_capture();
+    connect_uart_handle(&mut bus, &uart);
     let (ram_size, vram_size) =
         cpt32::memory_config::memory_sizes_from_config(Path::new("config.yaml"))
             .expect("Invalid memory configuration");
@@ -445,12 +406,25 @@ fn main() {
     };
     let frame_count = frames.unwrap_or((cycle_budget + cycles_per_frame - 1) / cycles_per_frame);
     let mut cpu_profile = CpuProfile::default();
+    if let Some(addr) = uart_tcp {
+        let addr = uart.serve_tcp(addr).expect("cannot serve the UART");
+        eprintln!("UART TCP listening on {addr}");
+        uart.wait_for_connection();
+    }
+    let started = Instant::now();
     for frame in 0..frame_count {
+        if uart_tcp.is_some() {
+            if !uart.is_connected() {
+                break;
+            }
+            let due = started + Duration::from_secs(frame as u64) / 60;
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        }
         if profile_pc_reset_frame == Some(frame) {
             let _ = cpu.take_pc_profile();
         }
         for (_, bytes) in uart_rx.iter().filter(|(at, _)| *at == frame) {
-            uart.borrow_mut().rx.extend(bytes);
+            uart.receive(bytes);
         }
         let mut sent = false;
         for (_, events) in typed.iter().filter(|(at, _)| *at == frame) {
@@ -517,7 +491,7 @@ fn main() {
     }
 
     if let Some(path) = uart_dump {
-        fs::write(path, &uart.borrow().tx).expect("UART capture write");
+        fs::write(path, uart.captured()).expect("UART capture write");
     }
     if let Some(path) = audio_dump {
         fs::write(path, audio_bytes).expect("cannot write audio capture (stereo PCM16 LE, 48 kHz)");
