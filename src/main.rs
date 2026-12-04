@@ -2779,13 +2779,15 @@ impl ApplicationHandler for GuiApp {
         let mut presenter = render::WgpuPresenter::new(&window, Box::new(display_handle));
         presenter.set_crt_settings(self.crt_settings);
         let debug_gui = if self.enable_debug_gui {
-            Some(DebugGui::new(
+            let mut gui = DebugGui::new(
                 &window,
                 &presenter,
                 self.start_paused,
                 self.frame_profiler.is_some(),
                 self.boot_pc,
-            ))
+            );
+            gui.state.cycles_per_frame_input = self.cpu.cycles_per_frame().to_string();
+            Some(gui)
         } else {
             None
         };
@@ -2986,6 +2988,7 @@ impl ApplicationHandler for GuiApp {
                     .as_ref()
                     .map(|_| FrameProfile::default());
                 let device_start = profile.as_ref().map(|_| Instant::now());
+                let cycles_per_frame = self.cpu.cycles_per_frame();
                 self.vdp.borrow_mut().tick();
                 self.cpu.set_irq_source(0, true);
                 self.cpu.set_irq_source(0, false);
@@ -3010,8 +3013,7 @@ impl ApplicationHandler for GuiApp {
                         result
                     } else {
                         let cpu_start = profile.as_ref().map(|_| Instant::now());
-                        self.cpu_execution
-                            .run(&mut self.cpu, cpt32::cpu::CYCLES_PER_FRAME as usize);
+                        self.cpu_execution.run(&mut self.cpu, cycles_per_frame);
                         if let (Some(profile), Some(start)) = (profile.as_mut(), cpu_start) {
                             profile.stages[1] = start.elapsed();
                         }

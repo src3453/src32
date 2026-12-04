@@ -4,7 +4,7 @@ use std::fs;
 
 use cpt32::bus::Bus;
 use cpt32::bus::connect_bmc_dmac;
-use cpt32::cpu::{CPU_PROFILE_STAGE_NAMES, CYCLES_PER_FRAME, CpuProfile};
+use cpt32::cpu::{CPU_PROFILE_STAGE_NAMES, CpuProfile};
 use cpt32::cpu_select::{AnyCpu, resolve_cpu_kind, split_cpu_arg};
 
 use cpt32::devices::pec::idc::idc::connect_idc_from_config;
@@ -437,7 +437,7 @@ fn main() {
         // Finish validation and initial uploads before delivering the first VSYNC.
         cpu.run(50_000_000);
     }
-    let cycles_per_frame = CYCLES_PER_FRAME as usize;
+    let cycles_per_frame = cpu.cycles_per_frame();
     let cycle_budget = if expect_gp_noise_background {
         50_000_000
     } else {
@@ -589,6 +589,29 @@ fn main() {
         );
     }
 
+    if let Some((model, params, stats)) = cpu.sdram_report() {
+        println!(
+            "SDRAM: model={model:?} clock={:.3} MHz CL={} cpu_cycles={} running_cycles={}",
+            params.clock_hz as f64 / 1e6,
+            params.cas,
+            cpu.cycles(),
+            cpu.running_cycles(),
+        );
+        for (name, bytes, access) in [
+            ("word reads", 4, stats.reads),
+            ("word writes", 4, stats.writes),
+            ("line fills", 32, stats.fills),
+        ] {
+            let average = access.stall_cycles as f64 / access.count.max(1) as f64;
+            println!(
+                "  {name:<11} count={} bytes={} stall_cycles={} avg_stall={average:.2} max_stall={}",
+                access.count,
+                access.count * bytes,
+                access.stall_cycles,
+                access.max_stall,
+            );
+        }
+    }
     if let Some(stats) = cpu.jit_stats() {
         println!("CPU JIT: {stats:?}");
     }

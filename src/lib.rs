@@ -11,6 +11,7 @@ pub mod cpu_privilege;
 pub mod cpu_select;
 pub mod memory_config;
 pub mod music;
+pub mod sdram;
 pub mod sys;
 pub mod wav;
 pub mod wax;

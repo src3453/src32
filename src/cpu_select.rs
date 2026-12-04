@@ -169,12 +169,46 @@ pub enum AnyCpu {
 impl AnyCpu {
     /// Construct a CPU using the optional `cpu.jit_block_size` setting in a YAML config.
     pub fn new_configured(kind: CpuKind, bus: Bus, config_path: &Path) -> Result<Self, String> {
-        if kind == CpuKind::Jit {
-            let block_size = resolve_jit_block_size(config_path)?;
-            Ok(Self::new_with_jit_block_size(kind, bus, block_size))
-        } else {
-            Ok(Self::new(kind, bus))
+        let sdram = crate::sdram::sdram_from_config(config_path)?;
+        if sdram.is_some() && kind != CpuKind::Pipelined {
+            return Err(format!(
+                "`sdram.model` needs the pipeline CPU (selected: {})",
+                kind.as_str()
+            ));
         }
+        let mut cpu = if kind == CpuKind::Jit {
+            let block_size = resolve_jit_block_size(config_path)?;
+            Self::new_with_jit_block_size(kind, bus, block_size)
+        } else {
+            Self::new(kind, bus)
+        };
+        if let (Self::Pipelined(cpu), Some(sdram)) = (&mut cpu, sdram) {
+            cpu.set_sdram(Some(sdram));
+        }
+        Ok(cpu)
+    }
+
+    /// The SDRAM timing model's (model, parameters, statistics), if attached.
+    pub fn sdram_report(
+        &self,
+    ) -> Option<(
+        crate::sdram::TimingModel,
+        crate::sdram::SdramParams,
+        crate::sdram::SdramStats,
+    )> {
+        match self {
+            Self::Pipelined(cpu) => cpu.sdram_report(),
+            _ => None,
+        }
+    }
+
+    /// CPU cycles per video frame: the FPGA clocks the CPU and the SDRAM
+    /// together, so a modelled SDRAM clock also sets the CPU clock.
+    pub fn cycles_per_frame(&self) -> usize {
+        self.sdram_report()
+            .map_or(crate::cpu::CYCLES_PER_FRAME as usize, |(_, params, _)| {
+                (params.clock_hz / u64::from(crate::sys::FRAME_RATE)) as usize
+            })
     }
 
     /// Test hook for JIT tiering: visits before the batch tier compiles and

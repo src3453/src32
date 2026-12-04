@@ -7,6 +7,12 @@
 #  microarchitecture: "pipeline" # "pipeline" (default), "cached" or "scalar"
 #  jit_block_size: 16 # JIT only: Small=16 (default), Medium=32, Big=64; custom 2..256
 
+# FPGA Main RAM timing (W9825G6KH-6 SDRAM, doc/spec_SDRAM_timing.md). Needs the
+# pipeline CPU. Omit the section (or use model: off) for untimed memory.
+#sdram:
+#  model: exact      # off, simple (average cost) or exact (clock-accurate)
+#  clock_mhz: 48     # 1..166; clocks both the SDRAM and the CPU
+
 # Log verbosity: trace, debug, info, warn, error, or off (default: info).
 # logging:
 #   level: debug

@@ -597,6 +597,32 @@ impl PipelineCpu {
         self.cache.borrow_mut().miss_penalty = cycles;
     }
 
+    /// Time Main RAM accesses like the FPGA SDRAM (`doc/spec_SDRAM_timing.md`);
+    /// `None` restores the untimed memory. Spin fast-forward is turned off
+    /// while a model is attached: skipped loops would not reach the memory.
+    pub fn set_sdram(&mut self, sdram: Option<crate::sdram::SdramTiming>) {
+        self.set_spin_fast_forward(sdram.is_none());
+        self.cache.borrow_mut().set_sdram(sdram);
+    }
+
+    /// The attached SDRAM model's (model, parameters, statistics).
+    pub fn sdram_report(
+        &self,
+    ) -> Option<(
+        crate::sdram::TimingModel,
+        crate::sdram::SdramParams,
+        crate::sdram::SdramStats,
+    )> {
+        let cache = self.cache.borrow();
+        let sdram = cache.sdram()?;
+        Some((sdram.model(), sdram.params(), sdram.stats()))
+    }
+
+    /// Clock of the next memory access: earlier stalls of this tick come first.
+    fn memory_clock(&self) -> u64 {
+        (self.cycles + u128::from(self.cache_stall)) as u64
+    }
+
     /// L1 counters: (I hits, I misses, D hits, D misses).
     pub fn cache_stats(&self) -> (u32, u32, u32, u32) {
         let c = self.cache.borrow();
@@ -2041,7 +2067,11 @@ impl PipelineCpu {
                 let v = match em.mem_size {
                     1 | 2 | 4 => {
                         let pa = self.sys.physical(em.mem_addr);
-                        self.cache_stall += self.cache.borrow_mut().load(pa);
+                        let now = self.memory_clock();
+                        let mut cache = self.cache.borrow_mut();
+                        cache.set_now(now);
+                        self.cache_stall += cache.load(pa);
+                        drop(cache);
                         self.sys
                             .read_data(&mut self.bus, em.mem_addr, u32::from(em.mem_size))
                     }
@@ -2051,7 +2081,11 @@ impl PipelineCpu {
                 next_mem_wb.writeback = true;
             } else if em.is_store && em.mem_size != 0 {
                 let pa = self.sys.physical(em.mem_addr);
-                self.cache.borrow_mut().store(pa);
+                let now = self.memory_clock();
+                let mut cache = self.cache.borrow_mut();
+                cache.set_now(now);
+                self.cache_stall += cache.store(pa);
+                drop(cache);
                 match em.mem_size {
                     4 => self
                         .sys
@@ -2265,7 +2299,11 @@ impl PipelineCpu {
                 match self.fetch_mode {
                     InstructionMode::Normal => {
                         let pa = self.sys.physical(self.fetch_pc);
-                        self.cache_stall += self.cache.borrow_mut().fetch(pa);
+                        let now = self.memory_clock();
+                        let mut cache = self.cache.borrow_mut();
+                        cache.set_now(now);
+                        self.cache_stall += cache.fetch(pa);
+                        drop(cache);
                         let raw = self.sys.read_data(&mut self.bus, self.fetch_pc, 4);
                         next_if_id = IfId {
                             valid: true,
@@ -2278,7 +2316,11 @@ impl PipelineCpu {
                     }
                     InstructionMode::Short => {
                         let pa = self.sys.physical(self.fetch_pc);
-                        self.cache_stall += self.cache.borrow_mut().fetch(pa);
+                        let now = self.memory_clock();
+                        let mut cache = self.cache.borrow_mut();
+                        cache.set_now(now);
+                        self.cache_stall += cache.fetch(pa);
+                        drop(cache);
                         let half = self.sys.read_data(&mut self.bus, self.fetch_pc, 2) as u16;
                         next_if_id = IfId {
                             valid: true,
@@ -2527,7 +2569,12 @@ impl PipelineCpu {
             }
             let empty = self.pipeline_empty();
             self.tick_with_profile::<PROFILE>();
-            if !self.running && empty && self.pipeline_empty() && !self.bus.has_pending_dma() {
+            if !self.running
+                && empty
+                && self.pipeline_empty()
+                && self.cache_stall == 0
+                && !self.bus.has_pending_dma()
+            {
                 let remaining = end_cycles - self.cycles;
                 if remaining != 0 {
                     let remaining = remaining.min(u128::from(u64::MAX)) as u64;
