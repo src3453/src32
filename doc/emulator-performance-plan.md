@@ -332,3 +332,7 @@ checksum（`BENCH_EMU 9974D800`）は前後で一致。合成ループ（`cargo 
 | Foundation シェルテスト 33 件 | 約 227 s | 158 s |
 
 `bench_disk` の出力（ゲストの 48 MHz tick 数）は変更前後で cached-relaxed／pipeline ともバイト単位で一致した。ディスクイメージは実行ごとに書き換わるので、比較のたびに元のイメージをコピーし直すこと。
+
+### Foundation 側のコマンド削減（同日）
+
+エミュレータの一括処理はゲスト時間を変えないので、続けて Foundation が出す IDC コマンドを減らした（HDD は 1 コマンド約 10.5 ms）。FS2 の追記で旧末尾 block を 2 回書いていたのを 1 回にし（連結と payload を同じ書込に。spec_FS2 §9.1）、disk サービスのキャッシュ窓を 4 → 8 にした（create／delete の作業集合が 4 窓を超えて読み直しが続いていた。Tang Console は 4 のまま）。`bench_disk` の IDC コマンドは 619 → 511、ゲスト時間（48 MHz tick）は delete-8-small 69.7M → 31.7M、create-8-small 66.9M → 54.8M、write-512-chunks 67.3M → 58.1M、exec-uxn-again 14.0M → 8.3M。残りの書込は §9.1 の順序で必要なもの（操作ごとの DIRTY=1/0 を含む）。

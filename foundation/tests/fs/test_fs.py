@@ -305,6 +305,35 @@ class FileTests(FsTestBase):
         self.assertEqual(fs.get("/t"), b"onetwo")
         self.assertEqual(fs.remount(), 0)
 
+    def test_append_writes_the_old_tail_once(self):
+        """An append that needs a new block writes the old tail block once,
+        with its link and its data (§4, §9.1: the new block is initialised
+        and allocated before that write). Writes over earlier blocks still
+        land, and the volume passes the mount check."""
+        fs = self.fs
+        fs.boot_disk()
+
+        def pattern(salt, n):
+            return bytes((i * 7 + (i >> 8) + salt) & 0xFF for i in range(n))
+        base = pattern(5, 600)  # blocks 0 and 1, the tail partly used
+        fs.put("/t", base)
+        a = fs.open("/t", WRITE | APPEND)
+        before = fs.lib.host_writes(ROOT_MNT)
+        fs.write(a, pattern(9, 500))
+        # DIRTY=1, bitmap, new block, old tail (link + data), inode, DIRTY=0.
+        self.assertEqual(fs.lib.host_writes(ROOT_MNT) - before, 6)
+        fs.lib.host_gone(a)
+        expect = base + pattern(9, 500)
+        self.assertEqual(fs.get("/t"), expect)
+        h = fs.open("/t", READ | WRITE)
+        fs.ok(h, ST_SEEK, 0, 0, 100)
+        fs.write(h, pattern(13, 1500))  # blocks 0, 1 (old tail), 2, and new 3
+        fs.lib.host_gone(h)
+        expect = expect[:100] + pattern(13, 1500)
+        self.assertEqual(fs.get("/t"), expect)
+        self.assertEqual(fs.remount(), 0)
+        self.assertEqual(fs.get("/t"), expect)
+
     def test_open_flags(self):
         fs = self.fs
         fs.boot_disk()

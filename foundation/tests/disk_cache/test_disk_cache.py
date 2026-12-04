@@ -20,7 +20,10 @@ class DiskCacheTests(unittest.TestCase):
             raise unittest.SkipTest('no host C compiler (set CC)')
         cls.temp = tempfile.TemporaryDirectory(prefix='disk-cache-')
         cls.exe = Path(cls.temp.name) / ('cache.exe' if os.name == 'nt' else 'cache')
-        subprocess.run([cc, '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',
+        # The scenarios count reads against four windows of 128 sectors on
+        # 1024-sector media; the LRU logic does not depend on the count, and
+        # Tang Console builds the service with four (boot/build.py).
+        subprocess.run([cc, '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-DDISK_CACHE_WINDOWS=4u',
                         '-I', str(ROOT / 'foundation/include'),
                         '-I', str(ROOT / 'foundation/services/disk'),
                         str(Path(__file__).with_name('host.c')),
