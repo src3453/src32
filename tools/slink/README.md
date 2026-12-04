@@ -53,6 +53,10 @@ python tools/slink/slinkinput.py
 
 公開するポート（端末 5760、AUX 5761、ファイル 5762、入力 5763）は 127.0.0.1 だけです。ファイルと入力のポートは起動ごとのトークン（`~/.cpt32/slinkd.token`）を要求します。
 
+## GUI
+
+[`tools/slink-gui`](../slink-gui/README.md) は `slinkd` を内蔵し、起動と設定、端末、AUX、ファイル、入力、ログをブラウザの画面で扱います。
+
 ## テスト
 
 ```powershell

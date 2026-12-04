@@ -163,8 +163,14 @@ class Server:
         self.name = name
         self.events = events
         self.sock = socket.socket()
-        self.sock.bind(('127.0.0.1', port))
-        self.sock.listen()
+        try:
+            if os.name != 'nt':  # a restart must not wait for TIME_WAIT
+                self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self.sock.bind(('127.0.0.1', port))
+            self.sock.listen()
+        except BaseException:
+            self.sock.close()
+            raise
         self.port = self.sock.getsockname()[1]
         self.clients = []
         threading.Thread(target=self._accept, daemon=True).start()
@@ -208,6 +214,20 @@ class Daemon:
         self.events = queue.Queue(maxsize=1024)
         self.stop = threading.Event()
         self.line = open_line(args.port, args.baud)
+        try:
+            self._setup()
+        except BaseException:
+            # A program that embeds the daemon lives on: give the line and the
+            # ports back.
+            for name in ('term', 'aux', 'api', 'input', 'segment', 'log_file'):
+                resource = getattr(self, name, None)
+                if resource:
+                    resource.close()
+            self.line.close()
+            raise
+
+    def _setup(self):
+        args = self.args
         cnet = bool(args.peer or args.multicast)
         self.session = slink.HostSession(want=args.slink or cnet)
         self.session.on_terminal = self._terminal
