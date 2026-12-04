@@ -9,7 +9,7 @@ host directories or FS2 images:
         --peer 127.0.0.1:32032 --net 1 --export share=C:/cpt32/share \\
         --export disk=build/foundation.fs2,ro
 
-Foundation mounts an export with ``netfs mount .65282 share s``. The module
+Foundation mounts an export with ``netfs mount .FF02 share s``. The module
 also has ``CfpClient``, a small Python client used by the tests.
 """
 import argparse
@@ -1185,8 +1185,8 @@ def main(argv=None):
     parser.add_argument('--multicast', help='multicast group of the segment (GROUP:PORT)')
     parser.add_argument('--peer', action='append', default=[], help='unicast peer (HOST:PORT), repeatable')
     parser.add_argument('--segment-id', type=lambda t: int(t, 0), default=0)
-    parser.add_argument('--net', type=l3p.parse_node, default=0, help='network number of the segment (decimal, or hex with a trailing H)')
-    parser.add_argument('--node', type=l3p.parse_node, default=CFP_NODE, help='node number: decimal, or hex with a trailing H (default 65282)')
+    parser.add_argument('--net', type=l3p.parse_node, default=0, help='network number of the segment (hex, or decimal with a leading !)')
+    parser.add_argument('--node', type=l3p.parse_node, default=CFP_NODE, help='node number: hex, or decimal with a leading ! (default FF02)')
     parser.add_argument('--export', action='append', default=[], help='NAME=PATH[,ro]; repeatable')
     parser.add_argument('--allow', action='append', default=[], help='permitted CNET address; repeatable')
     parser.add_argument('--allow-any', action='store_true')

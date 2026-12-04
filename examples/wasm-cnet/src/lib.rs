@@ -839,14 +839,19 @@ impl CnetCard {
 
 // --- Debug-GUI panel ----------------------------------------------------------
 
-fn parse_hex16(text: &[u8]) -> Option<u16> {
-    if text.is_empty() || text.len() > 4 {
+/// A node number in the spec_NET §2 notation: hex, or decimal with a leading `!`.
+fn parse_node(text: &[u8]) -> Option<u16> {
+    let (digits, radix) = match text {
+        [b'!', rest @ ..] => (rest, 10),
+        _ => (text, 16),
+    };
+    if digits.is_empty() {
         return None;
     }
     let mut value = 0u16;
-    for &byte in text {
-        let digit = (byte as char).to_digit(16)?;
-        value = value << 4 | digit as u16;
+    for &byte in digits {
+        let digit = (byte as char).to_digit(radix)? as u16;
+        value = value.checked_mul(radix as u16)?.checked_add(digit)?;
     }
     Some(value)
 }
@@ -965,7 +970,7 @@ impl CnetCard {
             if handle.open {
                 any = true;
                 ui_text!(
-                    "  handle {index:2}: socket {:02X}  rx queue {}/{QUEUE_DEPTH}  dropped {}",
+                    "  handle {index:2}: socket {}  rx queue {}/{QUEUE_DEPTH}  dropped {}",
                     handle.socket,
                     handle.count,
                     handle.dropped
@@ -999,12 +1004,12 @@ impl CnetCard {
         self.hint_len = len;
         if ui::input_text(
             ID_NODE_HINT,
-            "Node hint (hex, Enter to apply)",
-            &mut self.hint_text[..4],
+            "Node hint (hex or !dec, Enter to apply)",
+            &mut self.hint_text[..6],
             &mut self.hint_len,
         ) {
             let submitted = &self.hint_text[..self.hint_len];
-            match parse_hex16(submitted) {
+            match parse_node(submitted) {
                 Some(node) if node <= 0xFEFF => {
                     self.node_hint = node;
                     self.hint_error = false;
@@ -1017,7 +1022,7 @@ impl CnetCard {
             }
         }
         if self.hint_error {
-            ui::text_colored(RED, "Node hint must be 1..FEFF in hex (empty = random)");
+            ui::text_colored(RED, "Node hint must be 1..FEFF (!1..!65279; empty = random)");
         }
 
         if ui::button(ID_REACQUIRE, "Re-acquire address") {

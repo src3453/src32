@@ -456,19 +456,23 @@ class EncryptionTests(Base):
 
 
 class NotationTests(unittest.TestCase):
-    """doc/spec_NET.md §2: decimal by default, one trailing H makes it all hex."""
+    """doc/spec_NET.md §2: NET.NODE in hex, decimal with a leading !, SOCK decimal."""
 
-    def test_decimal_and_hex(self):
-        self.assertEqual(l3p.parse_endpoint('65535.65535:255'), (65535, 65535, 255))
-        self.assertEqual(l3p.parse_endpoint('FFFF.FFFF:FFH'), (65535, 65535, 255))
-        self.assertEqual(l3p.parse_endpoint('ffff.ffffh'), (65535, 65535, None))
-        self.assertEqual(l3p.parse_endpoint('.18'), (0, 18, None))
-        self.assertEqual(l3p.parse_endpoint('12H'), (0, 18, None))
-        self.assertEqual(l3p.parse_addr('1.20H'), (1, 32))
-        self.assertEqual(l3p.format_addr(1, 65282), '1.65282')
+    def test_hex_and_decimal(self):
+        self.assertEqual(l3p.parse_endpoint('0001.ABCD:255'), (1, 0xABCD, 255))
+        self.assertEqual(l3p.parse_endpoint('ffff.ffff'), (65535, 65535, None))
+        self.assertEqual(l3p.parse_endpoint('!65535.65535:255'), (65535, 65535, 255))
+        self.assertEqual(l3p.parse_endpoint('.12:100'), (0, 18, 100))
+        self.assertEqual(l3p.parse_endpoint('12'), (0, 18, None))
+        self.assertEqual(l3p.parse_endpoint('!.18'), (0, 18, None))
+        self.assertEqual(l3p.parse_addr('!1.32'), (1, 32))
+        self.assertEqual(l3p.parse_node('FF01'), 65281)
+        self.assertEqual(l3p.parse_node('!65282'), 65282)
+        self.assertEqual(l3p.format_addr(1, 65282), '0001.FF02')
 
-    def test_mixing_and_range_are_errors(self):
-        for bad in ('FFFF.1', '1.A', '65536.1', '1.2:256', '1.2:100H', 'FFFFH.1H', '', 'H', '1.2:'):
+    def test_bad_notations_are_errors(self):
+        for bad in ('10000.1', '!1.A', '!65536.1', '1.2:256', '1.2:A', '1.2:!5', '1.!2', '.!2', '!!1',
+                    '1.20H', '#18', '', '!', '1.2:'):
             with self.assertRaises(ValueError, msg=bad):
                 l3p.parse_endpoint(bad)
 

@@ -98,23 +98,23 @@ def _number(text, base, limit):
 
 
 def split_notation(text):
-    """(body, base) for the spec_NET §2 notation: decimal by default, all
-    hexadecimal when the whole string ends in H/h. The two never mix."""
-    if text[-1:] in ('H', 'h'):
-        return text[:-1], 16
-    return text, 10
+    """(body, base of NET and NODE) for the spec_NET §2 notation:
+    hexadecimal by default, decimal with a leading '!'."""
+    if text[:1] == '!':
+        return text[1:], 10
+    return text, 16
 
 
 def parse_node(text):
-    """A bare node number: decimal, or hex with a trailing H."""
+    """A bare node or network number: hex, or decimal with a leading '!'."""
     body, base = split_notation(text)
     return _number(body, base, 0xFFFF)
 
 
 def parse_endpoint(text):
-    """CNET NET.NODE[:SOCK] (spec_NET §2). NET and NODE are 0-65535, SOCK
-    0-255 (decimal, or all hex with a trailing H). .NODE and NODE mean NET 0.
-    Returns (net, node, sock or None)."""
+    """CNET NET.NODE[:SOCK] (spec_NET §2). NET and NODE are 0-FFFF in hex (or
+    decimal with a leading '!'), SOCK is always decimal 0-255. .NODE and NODE
+    mean NET 0. Returns (net, node, sock or None)."""
     try:
         body, base = split_notation(text)
         addr, sep, sock = body.partition(':')
@@ -122,7 +122,7 @@ def parse_endpoint(text):
         if not dot:
             net, node = '', addr
         return (_number(net, base, 0xFFFF) if net else 0, _number(node, base, 0xFFFF),
-                _number(sock, base, 0xFF) if sep else None)
+                _number(sock, 10, 0xFF) if sep else None)
     except ValueError:
         raise ValueError(f'{text}: bad CNET address') from None
 
@@ -136,7 +136,7 @@ def parse_addr(text):
 
 
 def format_addr(net, node):
-    return f'{net}.{node}'
+    return f'{net:04X}.{node:04X}'
 
 
 def log(*args):

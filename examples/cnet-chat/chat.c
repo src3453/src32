@@ -1,7 +1,7 @@
 /* chat ADDR[:SOCK] -- a two-window CNET chat for Foundation (libcnet).
  *
  * Every line typed is sent as one datagram (PROTO 0x80) to socket SOCK
- * (default 77, decimal like the address) at ADDR, and we listen on the same socket number; datagrams
+ * (default 77, always decimal) at ADDR, and we listen on the same socket number; datagrams
  * arriving there are printed above the input line with the sender's address. Esc quits. Run it in two emulators, each
  * pointing at the other's node (examples/cnet-chat/run_demo.py). */
 #include <foundation/libcnet.h>
@@ -60,8 +60,8 @@ static int32_t chat(void) {
     uint32_t argc = fnd_argc();
     if (argc != 2u || cnet_parse_endpoint(fnd_argv(1), &peer, &socket) != FND_OK ||
         socket == FND_CNET_ECHO_SOCKET) {
-        out("usage: chat ADDR[:SOCK]   (ADDR = NET.NODE, or .NODE / NODE on this network, in hex;\n"
-            "                           SOCK in hex, default 77)\n");
+        out("usage: chat ADDR[:SOCK]   (ADDR = NET.NODE, or .NODE / NODE on this network, in\n"
+            "                           hex, !decimal; SOCK in decimal, default 77)\n");
         return FND_E_BAD_ARG;
     }
     fnd_handle h;

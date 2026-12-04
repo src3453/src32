@@ -594,9 +594,9 @@ def main(argv=None):
     parser.add_argument('--multicast', help='multicast group of the segment (GROUP:PORT)')
     parser.add_argument('--peer', action='append', default=[], help='unicast peer (HOST:PORT), repeatable')
     parser.add_argument('--segment-id', type=lambda t: int(t, 0), default=0)
-    parser.add_argument('--net', type=l3p.parse_node, default=0, help='network number of the segment (decimal, or hex with a trailing H)')
+    parser.add_argument('--net', type=l3p.parse_node, default=0, help='network number of the segment (hex, or decimal with a leading !)')
     parser.add_argument('--node', type=l3p.parse_node, default=BRIDGE_NODE,
-                        help='bridge node number: decimal, or hex with a trailing H (default 65281)')
+                        help='bridge node number: hex, or decimal with a leading ! (default FF01)')
     parser.add_argument('--allow', action='append', default=[],
                         help='permitted target: HOST, HOST:PORT, wildcards allowed; repeatable')
     parser.add_argument('--allow-any', action='store_true', help='permit every target')

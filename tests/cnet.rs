@@ -592,7 +592,7 @@ fn cnet_panel_shows_address_traffic_and_applies_runtime_settings() {
     let text = panel_text(&panel(&mut bus, 0));
     // 3 datagrams of 8 + 16 + 5 bytes.
     assert!(text.contains("TX: 3 frames, 87 bytes"), "{text}");
-    assert!(text.contains("handle  0: socket 41"), "{text}");
+    assert!(text.contains("handle  0: socket 65"), "{text}");
     let text = panel_text(&panel(&mut bus, 1));
     assert!(text.contains("RX: 3 frames, 87 bytes"), "{text}");
 
@@ -613,6 +613,10 @@ fn cnet_panel_shows_address_traffic_and_applies_runtime_settings() {
     // The node hint box writes NODE_HINT; invalid input shows an error.
     let hint = widget_id(&items, "Node hint");
     bus.expansion_card_ui_event(0, hint, ExpansionUiEvent::Text("12ab".into()));
+    let _ = panel(&mut bus, 0);
+    assert_eq!(card(&mut bus, 0).r16(NODE_HINT), 0x12AB);
+    // A leading "!" makes the number decimal (spec_NET §2).
+    bus.expansion_card_ui_event(0, hint, ExpansionUiEvent::Text("!4779".into()));
     let _ = panel(&mut bus, 0);
     assert_eq!(card(&mut bus, 0).r16(NODE_HINT), 0x12AB);
     bus.expansion_card_ui_event(0, hint, ExpansionUiEvent::Text("zz".into()));

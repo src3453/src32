@@ -66,7 +66,7 @@ int32_t cnet_recvfrom(fnd_handle h, void *buf, uint32_t cap, uint32_t flags, cne
 }
 
 /* One number in `base` (10 or 16) with at most `max` value. Digits outside the
- * base (so A-F in a decimal string) are errors: the two notations never mix. */
+ * base (A-F in a decimal string, a stray '!' or a suffix) are errors. */
 static int32_t number_value(const char *text, uint32_t base, uint32_t max, uint32_t *out) {
     uint32_t value = 0, digits = 0;
     for (; *text; ++text, ++digits) {
@@ -85,19 +85,19 @@ static int32_t number_value(const char *text, uint32_t base, uint32_t max, uint3
     return FND_OK;
 }
 
-/* Copies text into buf (cap bytes), dropping a trailing H/h. *base is 16 when
- * the suffix was there, else 10. */
-static int32_t strip_hex_suffix(const char *text, char *buf, uint32_t cap, uint32_t *base) {
+/* Copies text into buf (cap bytes), dropping a leading '!'. *base (of NET and
+ * NODE) is 10 when the prefix was there, else 16. */
+static int32_t copy_body(const char *text, char *buf, uint32_t cap, uint32_t *base) {
+    *base = 16u;
+    if (*text == '!') {
+        *base = 10u;
+        ++text;
+    }
     uint32_t n = 0;
     while (text[n]) {
         if (n + 1u >= cap) return FND_E_BAD_ARG;
         buf[n] = text[n];
         ++n;
-    }
-    *base = 10u;
-    if (n && (buf[n - 1u] == 'H' || buf[n - 1u] == 'h')) {
-        *base = 16u;
-        --n;
     }
     buf[n] = 0;
     return FND_OK;
@@ -125,7 +125,7 @@ int32_t cnet_parse_addr(const char *text, uint32_t *addr) {
     if (!text || !addr) return FND_E_BAD_ARG;
     char buf[24];
     uint32_t base;
-    if (strip_hex_suffix(text, buf, sizeof buf, &base) != FND_OK) return FND_E_BAD_ARG;
+    if (copy_body(text, buf, sizeof buf, &base) != FND_OK) return FND_E_BAD_ARG;
     return parse_addr_body(buf, base, addr);
 }
 
@@ -133,14 +133,14 @@ int32_t cnet_parse_endpoint(const char *text, uint32_t *addr, uint32_t *socket) 
     if (!text || !addr || !socket) return FND_E_BAD_ARG;
     char buf[24];
     uint32_t base, a, s = *socket;
-    if (strip_hex_suffix(text, buf, sizeof buf, &base) != FND_OK) return FND_E_BAD_ARG;
+    if (copy_body(text, buf, sizeof buf, &base) != FND_OK) return FND_E_BAD_ARG;
     char *colon = buf;
     while (*colon && *colon != ':') ++colon;
     char *sock_text = *colon == ':' ? colon + 1 : 0;
     *colon = 0;
     if (parse_addr_body(buf, base, &a) != FND_OK) return FND_E_BAD_ARG;
-    /* One suffix covers the whole string, so SOCK uses the same base. 0..255. */
-    if (sock_text && number_value(sock_text, base, 0xFFu, &s) != FND_OK) return FND_E_BAD_ARG;
+    /* SOCK is always decimal, 0..255. */
+    if (sock_text && number_value(sock_text, 10u, 0xFFu, &s) != FND_OK) return FND_E_BAD_ARG;
     *addr = a;
     *socket = s;
     return FND_OK;
@@ -157,19 +157,22 @@ static uint32_t put_decimal(uint32_t value, char *out) {
     return len;
 }
 
-/* Decimal "NET.NODE" (at most 11 characters plus the terminator). */
-void cnet_format_addr(uint32_t addr, char *out) {
-    uint32_t len = put_decimal(addr >> 16, out);
-    out[len++] = '.';
-    len += put_decimal(addr & 0xFFFFu, out + len);
-    out[len] = 0;
+static void put_hex4(uint32_t value, char *out) {
+    for (uint32_t i = 0; i < 4u; ++i) out[i] = "0123456789ABCDEF"[(value >> (12u - 4u * i)) & 0xFu];
 }
 
-/* Decimal "NET.NODE:SOCK" (at most 15 characters plus the terminator). */
+/* "NET.NODE", four hexadecimal digits each. */
+void cnet_format_addr(uint32_t addr, char *out) {
+    put_hex4(addr >> 16, out);
+    out[4] = '.';
+    put_hex4(addr & 0xFFFFu, out + 5);
+    out[9] = 0;
+}
+
+/* "NET.NODE:SOCK", SOCK in decimal (at most 13 characters plus the terminator). */
 void cnet_format_endpoint(uint32_t addr, uint32_t socket, char *out) {
     cnet_format_addr(addr, out);
-    uint32_t len = 0;
-    while (out[len]) ++len;
+    uint32_t len = 9u;
     out[len++] = ':';
     len += put_decimal(socket & 0xFFu, out + len);
     out[len] = 0;
