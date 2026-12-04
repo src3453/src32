@@ -559,7 +559,7 @@ class ShellTests(unittest.TestCase):
         # shift the later pids.
         pipe = [r'    4      0 BLOCK    1 +[1-9][0-9]*K pipe', r'    5      0 BLOCK    1 +[1-9][0-9]*K netfs',
                 r'    6      0 BLOCK    1 +[1-9][0-9]*K guisrv',
-                r'    7      0 BLOCK    1 +[1-9][0-9]*K slinkfsd']
+                r'    7      0 BLOCK    2 +[1-9][0-9]*K slinkfsd']
         shift = len(pipe)
         patterns = [r'    1      0 BLOCK    1 +[1-9][0-9]*K console',
                     r'    2      0 BLOCK    1 +[1-9][0-9]*K disk',

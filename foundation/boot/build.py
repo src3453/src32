@@ -67,6 +67,7 @@ import wax  # noqa: E402
 STACK = 0x4000
 FS_STACK = 0x8000
 FND_PRIO_SERVICE = 1
+FND_PRIO_APP = 2
 FND_CAP_DISK = 0x4  # include/foundation/ipc.h
 FND_CAP_SVC = 0x8
 KERNEL_LOAD = 0x00010000
@@ -385,7 +386,8 @@ def main(argv=None):
                                "-I", str(gui_font.write_header(out / "guisrv/gui_font.h").parent),
                                heap=0x200000)) if not fpga else None,
         # slinkfsd (doc/spec_SLINK.md §10): files for a SLINK host; opening dev.slinkfs needs CAP_SVC.
-        dict(name="slinkfsd", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
+        # Application priority: a transfer keeps it busy, which would starve the shell at SERVICE.
+        dict(name="slinkfsd", priority=FND_PRIO_APP, caps=FND_CAP_SVC,
              image=pool.submit(static, [services / "slinkfsd/main.c", FOUNDATION / "lib/fnd/name.c"],
                                out / "slinkfsd.wax", args, "-I", str(FOUNDATION / "lib/fnd"))),
         dict(name="init", priority=FND_PRIO_SERVICE, caps=0,
