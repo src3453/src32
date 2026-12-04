@@ -1,0 +1,9 @@
+[package]
+name = "src32-asm"
+version = "0.1.0"
+edition = "2024"
+description = "SRC32 assembler and WAX v2 writer (no_std port of tools/asm and tools/wax)"
+publish = false
+
+[lib]
+path = "src/lib.rs"

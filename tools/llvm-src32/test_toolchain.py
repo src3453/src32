@@ -271,7 +271,16 @@ entry:
   %all6 = and i1 %all5, %c7
   %all7 = and i1 %all6, %c8
   %all8 = and i1 %all7, %c9
-  %all = and i1 %all8, %c10
+  %all9 = and i1 %all8, %c10
+  %r3 = call i3 @llvm.bitreverse.i3(i3 1)
+  %c11a = icmp eq i3 %r3, -4
+  %r32 = call i32 @llvm.bitreverse.i32(i32 3)
+  %c11b = icmp eq i32 %r32, -1073741824
+  %r64 = call i64 @llvm.bitreverse.i64(i64 1)
+  %c11c = icmp eq i64 %r64, -9223372036854775808
+  %c11ab = and i1 %c11a, %c11b
+  %c11 = and i1 %c11ab, %c11c
+  %all = and i1 %all9, %c11
   br i1 %all, label %ok, label %bad
 ok:
   ret i32 42

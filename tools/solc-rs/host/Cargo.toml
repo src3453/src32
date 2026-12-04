@@ -1,0 +1,20 @@
+[package]
+name = "solc-host"
+version = "0.1.0"
+edition = "2024"
+description = "Host builds of the Rust solc and asm"
+publish = false
+
+[[bin]]
+name = "solc"
+path = "src/solc.rs"
+
+[[bin]]
+name = "asm"
+path = "src/asm.rs"
+
+[dependencies]
+solc-core = { path = "../core" }
+src32-asm = { path = "../asm" }
+
+[workspace]

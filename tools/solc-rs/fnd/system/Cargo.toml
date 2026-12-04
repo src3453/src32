@@ -1,0 +1,12 @@
+[package]
+name = "solc-fnd-system"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+fnd = { path = "../../../../sdk/rust/fnd", features = ["global-allocator"] }
+src32-asm = { path = "../../asm" }

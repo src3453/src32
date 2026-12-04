@@ -1788,6 +1788,24 @@ class _Function:
                     c.emit("OR R3, R3, R4")
                 self.store(inst, 3, output_word)
             return
+        if kind == "bitreverse":
+            if wide and bits != 64:
+                self.fail(f"unsupported bitreverse width {bits}")
+            for output_word in range(2 if wide else 1):
+                self.load(values[0], 1, 1 - output_word if wide else 0)
+                c.move(3, 0)
+                c.imm(6, 32 if wide else bits)
+                c.imm(9, 1)
+                loop = c.fresh("bitreverse_loop")
+                c.label(loop)
+                c.emit("SLL R3, R3, R9")
+                c.emit("AND R4, R1, R9")
+                c.emit("OR R3, R3, R4")
+                c.emit("SRL R1, R1, R9")
+                c.add_const(6, 6, -1)
+                c.emit(f"BNE R6, R0, {loop}")
+                self.store(inst, 3, output_word)
+            return
         if kind not in ("ctpop", "ctlz", "cttz"):
             self.fail(f"unsupported integer intrinsic @{name}")
         c.move(5, 0)
@@ -2108,7 +2126,7 @@ class _Function:
         if name.split(".")[1] in ("fabs", "copysign", "sqrt", "fma", "fmuladd"):
             self.float_intrinsic(inst, name, values)
             return
-        if name.split(".")[1] in ("smin", "smax", "umin", "umax", "abs", "bswap", "ctpop", "ctlz", "cttz", "fshl", "fshr"):
+        if name.split(".")[1] in ("smin", "smax", "umin", "umax", "abs", "bswap", "bitreverse", "ctpop", "ctlz", "cttz", "fshl", "fshr"):
             self.integer_intrinsic(inst, name, values)
             return
         if name.startswith(("llvm.lifetime.", "llvm.dbg.")) or name == "llvm.experimental.noalias.scope.decl":
