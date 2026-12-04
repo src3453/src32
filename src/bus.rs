@@ -155,6 +155,11 @@ pub(crate) enum DmaMark {
         /// Bus operations completed by all channels (`Dmac::total_steps`);
         /// only one channel is busy whenever the loop may be skipped.
         steps: u64,
+        /// `Idc::dma_stage_mark`: equal marks with progress in between mean
+        /// the iteration stayed inside one staged sector. (A sector boundary
+        /// inside the iteration usually also shows in the BMC request latch;
+        /// this does not rely on it.)
+        idc: (u32, bool, bool),
     },
 }
 
@@ -216,7 +221,7 @@ pub struct Bus {
     /// Bytes mapped at each `MEMORY_WINDOW_BASES` window (0 = unmapped),
     /// shared with the BMC's MAIN_RAM_SIZE/VRAM_SIZE/PCMRAM_SIZE registers.
     memory_sizes: Rc<Cell<[u32; 3]>>,
-    /// BUSY mask of DMAC channels without an IDC endpoint (shared with the
+    /// BUSY mask of DMAC channels, IDC transfers included (shared with the
     /// DMAC; 0 without one).
     dma_busy: Rc<Cell<u8>>,
     /// `Dmac::any_busy_cell`: while clear no DMA master requests the bus.
@@ -354,9 +359,9 @@ impl Bus {
             })
     }
 
-    /// DMA state compared at spin-loop heads. Transfers with an IDC endpoint
-    /// alone count as `Idle`: they keep the quiet-window rule (`quiet_cycles`
-    /// is 0 while they request the bus).
+    /// DMA state compared at spin-loop heads. IDC transfers count too: their
+    /// beats run in bulk within one staged sector (`Dmac::bulk_reach`), and
+    /// the IDC stage mark keeps a sector boundary out of a matched iteration.
     #[inline]
     pub(crate) fn dma_mark(&self) -> DmaMark {
         if self.dma_busy.get() == 0 {
@@ -374,6 +379,10 @@ impl Bus {
             bmc: *bmc.borrow(),
             dmac,
             steps,
+            idc: self
+                .idc
+                .as_ref()
+                .map_or((0, false, false), |idc| idc.borrow().dma_stage_mark()),
         }
     }
 
@@ -396,15 +405,18 @@ impl Bus {
                     bmc: bmc0,
                     dmac: dmac0,
                     steps: steps0,
+                    idc: idc0,
                 },
                 DmaMark::Active {
                     bmc: bmc1,
                     dmac: dmac1,
                     steps: steps1,
+                    idc: idc1,
                 },
             ) => {
                 bmc0 == bmc1
                     && dmac0 == dmac1
+                    && idc0 == idc1
                     && (steps0 == steps1 || self.dma_spin_channel().is_some())
             }
             _ => false,
@@ -456,7 +468,7 @@ impl Bus {
             .as_ref()
             .expect("spin channel implies a DMAC")
             .borrow()
-            .spin_reach(channel, want, |addr, len| self.dma_memory_span(addr, len));
+            .bulk_reach(channel, want, |addr, len| self.dma_memory_span(addr, len));
         let iterations = u128::from(reach.steps / delta).min(max);
         if iterations == 0 {
             return 0;
@@ -464,6 +476,10 @@ impl Bus {
         let Some((lo, hi)) = reach.dst else {
             return 0;
         };
+        // An IDC WRITE only reads memory, which the matched loop left as it was.
+        if lo == IDC_DATA_ADDRESS && hi == IDC_DATA_ADDRESS {
+            return iterations;
+        }
         // Pipeline L1: a DMA write invalidates the line index the loop may be
         // fetching from, which changes hit/miss counts mid-iteration.
         if self.dma_hazard(lo, hi) || (self.l1_cache.is_some() && lo < 0x0100_0000) {
@@ -506,9 +522,99 @@ impl Bus {
             let op = dmac.next_op(channel).expect("channel stays busy");
             let value = self
                 .execute_dma_op(op, channel)
-                .expect("spin_reach covers only mapped memory");
+                .expect("bulk_reach covers only mapped memory and staged IDC bytes");
             dmac.complete_op(channel, if op.write { op.value } else { value });
         }
+    }
+
+    /// Advance a halted CPU's devices through at most `max` cycles in one
+    /// call, equivalent to that many `tick_devices` without CPU bus requests
+    /// and without IRQ changes. Returns the cycles advanced; 0 means the next
+    /// cycle needs an ordinary tick (an event, several busy channels, the
+    /// last byte of a staged IDC sector or of a transfer).
+    ///
+    /// Like 86Box/DOSBox, a disk command then costs host time per event
+    /// (sector deadline, block of beats) instead of per emulated cycle: the
+    /// seek latency and sector waits are skipped to their deadline, and the
+    /// beats of one staged sector run back to back with the same per-cycle
+    /// order (one operation per cycle while the only busy channel requests).
+    ///
+    /// `strict` is false for relaxed runs, whose idle ticks are deferred
+    /// (`tick_relaxed_devices`) and leave the BMC request latch alone.
+    pub(crate) fn advance_halted(&mut self, max: u64, strict: bool) -> u64 {
+        if max == 0 {
+            return 0;
+        }
+        if !self.has_pending_dma() {
+            let skip = self
+                .cycles_until_next_event()
+                .map_or(max, |until_irq| max.min(until_irq));
+            if skip != 0 {
+                self.advance_system_cycles(skip);
+                // Each skipped strict tick latches "no request" in the BMC.
+                if let (true, Some(bmc), Some(_)) = (strict, &self.bmc, &self.dmac) {
+                    bmc.borrow_mut().grant(0);
+                }
+            }
+            return skip;
+        }
+        self.flush_relaxed_devices();
+        let requests = self
+            .dmac
+            .as_ref()
+            .map_or(0, |dmac| dmac.borrow().request_mask());
+        if requests == 0 {
+            // Waiting for an IDC deadline (seek latency, next sector, commit).
+            let skip = self.quiet_cycles().min(max);
+            if skip != 0 {
+                self.advance_quiet_cycles(skip);
+                if let (Some(bmc), Some(_)) = (&self.bmc, &self.dmac) {
+                    bmc.borrow_mut().grant(0);
+                }
+            }
+            return skip;
+        }
+        let (Some(bmc), Some(dmac)) = (self.bmc.clone(), self.dmac.clone()) else {
+            return 0;
+        };
+        let Some(channel) = dmac.borrow().spin_channel() else {
+            return 0;
+        };
+        if requests != 1 << (channel + 2) {
+            return 0;
+        }
+        let mut limit = max;
+        if let Some(idc) = &self.idc {
+            // No abort request or deadline the IDC tick could act on.
+            limit = limit.min(
+                idc.borrow()
+                    .cycles_without_event()
+                    .min(u128::from(u64::MAX)) as u64,
+            );
+        }
+        if let Some(until) = self.cycles_until_next_event() {
+            limit = limit.min(until.saturating_sub(1));
+        }
+        if limit == 0 {
+            return 0;
+        }
+        let steps = dmac
+            .borrow()
+            .bulk_reach(channel, limit, |addr, len| self.dma_memory_span(addr, len))
+            .steps
+            .min(limit);
+        if steps == 0 {
+            return 0;
+        }
+        if let Some(idc) = &self.idc {
+            idc.borrow_mut().advance_idle_cycles(steps);
+        }
+        self.advance_system_cycles(steps);
+        self.run_dma_steps(channel, steps);
+        let mut bmc = bmc.borrow_mut();
+        bmc.grant(requests);
+        bmc.release();
+        steps
     }
 
     pub(crate) fn attach_l1_cache(&mut self, cache: Rc<RefCell<crate::cpu_cache::L1Cache>>) {
@@ -745,7 +851,7 @@ impl Bus {
     pub fn tick_devices(&mut self) {
         self.advance_system_cycles(1);
         if self.tick_idle_dma_devices()
-            || (self.dma_busy.get() != 0 && self.tick_memory_dma_devices())
+            || (self.dma_any_busy.get() && self.tick_memory_dma_devices())
         {
             return;
         }
@@ -788,15 +894,13 @@ impl Bus {
         true
     }
 
-    /// Rest of `tick_devices` while only memory transfers are busy and the
-    /// IDC tick cannot reach a deadline or abort: there is no IDC abort
-    /// boundary, IDC failure or IRQ change before the DMA beat, so only the
-    /// IDC clock moves and the beat is serviced.
+    /// Rest of `tick_devices` while a transfer is busy and the IDC tick
+    /// cannot reach a deadline or abort: there is no IDC abort boundary
+    /// (that needs an abort request), IDC failure or IRQ change before the
+    /// DMA beat, so only the IDC clock moves and the beat is serviced. Covers
+    /// memory transfers and the beats of a staged IDC sector.
     fn tick_memory_dma_devices(&mut self) -> bool {
-        let Some(dmac) = &self.dmac else {
-            return false;
-        };
-        if !dmac.borrow().busy_without_idc_endpoint() {
+        if self.dmac.is_none() {
             return false;
         }
         if let Some(idc) = &self.idc {
@@ -975,6 +1079,11 @@ impl Bus {
                 dmac.uses_idc_endpoint(channel),
             )
         };
+        let idc_irq_before = idc_channel
+            && self
+                .idc
+                .as_ref()
+                .is_some_and(|idc| idc.borrow().irq_asserted());
         let result = match op {
             Some(op) => self.execute_dma_op(op, channel),
             None => None,
@@ -994,17 +1103,18 @@ impl Bus {
             }
         };
         bmc.borrow_mut().release();
-        // A completed Main RAM/VRAM/PCMRAM beat of a channel without an IDC
-        // endpoint changes no IRQ source except the DMAC's own. (IDC data and
-        // expansion-card beats may, and so may the memory beat that finishes
-        // an IDC command.)
-        let memory_beat = op.is_some_and(|op| {
-            completed
-                && op.address != IDC_DATA_ADDRESS
-                && !Self::is_expansion_address(op.address)
-                && !idc_channel
-        });
-        if !memory_beat || dmac.borrow().irq_pending() != irq_before {
+        // A completed Main RAM/VRAM/PCMRAM or IDC DATA beat changes no IRQ
+        // source except the DMAC's and, for a channel with an IDC endpoint,
+        // the IDC's (which finishes its command from the beat that moves the
+        // last byte). Expansion-card beats and failures may change others.
+        let quiet_beat = op.is_some_and(|op| completed && !Self::is_expansion_address(op.address));
+        let idc_irq_changed = idc_channel
+            && self
+                .idc
+                .as_ref()
+                .is_some_and(|idc| idc.borrow().irq_asserted())
+                != idc_irq_before;
+        if !quiet_beat || idc_irq_changed || dmac.borrow().irq_pending() != irq_before {
             self.refresh_device_irqs();
         }
         Some(selected)

@@ -129,14 +129,11 @@ pub struct Dmac {
     /// Completed bus operations (phases) per channel, including key skips.
     /// The spin fast-forward measures DMA progress per loop iteration with it.
     steps: [u64; CHANNEL_COUNT],
-    /// BUSY bit of every channel without an IDC endpoint (memory transfers),
-    /// shared with the Bus so it can tell cheaply whether a CPU access may
-    /// race one. IDC transfers keep the ordinary per-cycle handling.
+    /// BUSY bit of every channel, IDC transfers included, shared with the
+    /// Bus so it can tell cheaply whether a CPU access may race a transfer.
     busy: Rc<Cell<u8>>,
     /// Any channel is busy (shared with the Bus); `request_mask` is 0 while clear.
     any_busy: Rc<Cell<bool>>,
-    /// Some channel with an IDC endpoint is busy.
-    idc_busy: bool,
     /// Bumped by every accepted START (shared with the Bus).
     epoch: Rc<Cell<u32>>,
 }
@@ -175,7 +172,6 @@ impl Dmac {
             steps: [0; CHANNEL_COUNT],
             busy: Rc::new(Cell::new(0)),
             any_busy: Rc::new(Cell::new(false)),
-            idc_busy: false,
             epoch: Rc::new(Cell::new(0)),
         }
     }
@@ -195,31 +191,19 @@ impl Dmac {
     }
 
     fn update_busy(&mut self) {
-        let mut memory = 0u8;
-        let mut idc = false;
+        let mut busy = 0u8;
         for (index, channel) in self.channels.iter().enumerate() {
-            if channel.status & STATUS_BUSY == 0 {
-                continue;
-            }
-            if is_idc_address(channel.src) || is_idc_address(channel.dst) {
-                idc = true;
-            } else {
-                memory |= 1 << index;
+            if channel.status & STATUS_BUSY != 0 {
+                busy |= 1 << index;
             }
         }
-        self.busy.set(memory);
-        self.any_busy.set(memory != 0 || idc);
-        self.idc_busy = idc;
+        self.busy.set(busy);
+        self.any_busy.set(busy != 0);
     }
 
     pub(crate) fn uses_idc_endpoint(&self, index: usize) -> bool {
         let channel = &self.channels[index];
         is_idc_address(channel.src) || is_idc_address(channel.dst)
-    }
-
-    /// Some channel is busy and none of the busy ones has an IDC endpoint.
-    pub(crate) fn busy_without_idc_endpoint(&self) -> bool {
-        self.busy.get() != 0 && !self.idc_busy
     }
 
     pub(crate) fn spin_state(&self) -> (DmacSpinState, u64) {
@@ -233,12 +217,12 @@ impl Dmac {
         )
     }
 
-    /// The only busy channel when the spin fast-forward may run its beats in
-    /// bulk: a transfer without an IDC endpoint, whose bus requests depend on
-    /// sector timing and abort boundaries.
+    /// The only busy channel, IDC transfers included, when the spin
+    /// fast-forward or a halted CPU may run its beats in bulk without bus
+    /// arbitration against another channel (`bulk_reach` bounds them).
     pub(crate) fn spin_channel(&self) -> Option<usize> {
         let busy = self.busy.get();
-        if !self.enabled || self.idc_busy || busy.count_ones() != 1 {
+        if !self.enabled || busy.count_ones() != 1 {
             return None;
         }
         let index = busy.trailing_zeros() as usize;
@@ -321,6 +305,58 @@ impl Dmac {
             steps,
             dst: if steps == 0 { None } else { dst },
         }
+    }
+
+    /// `spin_reach` that also covers a transfer through the IDC DATA
+    /// endpoint: it stops before the operation that moves the last byte of
+    /// the staged sector, after which the IDC stops requesting (until the
+    /// next sector deadline or commit) and may finish its command.
+    pub(crate) fn bulk_reach(
+        &self,
+        index: usize,
+        max_steps: u64,
+        in_memory: impl Fn(u32, u32) -> bool,
+    ) -> DmaReach {
+        const NONE: DmaReach = DmaReach {
+            steps: 0,
+            dst: None,
+        };
+        if !self.uses_idc_endpoint(index) {
+            return self.spin_reach(index, max_steps, in_memory);
+        }
+        let channel = &self.channels[index];
+        let Some(idc) = &self.idc else {
+            return NONE;
+        };
+        let from_idc = channel.src == IDC_DATA_ADDRESS;
+        if channel.is_blit()
+            || channel.width() != Some(1)
+            || from_idc == (channel.dst == IDC_DATA_ADDRESS)
+        {
+            return NONE;
+        }
+        let staged = u64::from(idc.borrow().dma_staged_bytes(index));
+        // Operations left in the staged sector: a READ beat is DATA read then
+        // RAM write; a WRITE beat is RAM read then DATA write (which consumes
+        // the staged byte).
+        let left = match (from_idc, channel.phase) {
+            (_, Phase::Read) => 2 * staged,
+            (true, Phase::Write) => 2 * staged + 1,
+            (false, Phase::Write) => (2 * staged).saturating_sub(1),
+            (_, Phase::ReadDst) => return NONE,
+        };
+        let sector_steps = left.saturating_sub(1);
+        if sector_steps == 0 {
+            return NONE;
+        }
+        let mut reach = self.spin_reach(index, max_steps.min(sector_steps), |address, len| {
+            (address == IDC_DATA_ADDRESS && len == 1) || in_memory(address, len)
+        });
+        reach.steps = reach.steps.min(sector_steps);
+        if reach.steps == 0 {
+            reach.dst = None;
+        }
+        reach
     }
 
     pub(crate) fn attach_idc(&mut self, idc: Rc<RefCell<Idc>>) {

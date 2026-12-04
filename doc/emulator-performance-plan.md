@@ -311,3 +311,24 @@ Foundation 上でロード・ストアの多いプロセスがビジーのとき
 checksum（`BENCH_EMU 9974D800`）は前後で一致。合成ループ（`cargo run --release --bin cpu_user_bench -- 4000000 9`、半分がメモリアクセス）は変更後 cached-relaxed で S 35.6 MHz／U+V 32.3 MHz。同じホストでも負荷により ±15% 程度揺れるので、前後比較は同じ時間帯に交互に測る。
 
 まだ 48 MHz には届かない。残りの主な固定費は、毎サイクルのレジスタブロック書き込み（`sync_register_block`）、IRQ 出力の再取得、`execute_normal` の分岐、RAM の世代問い合わせ（dyn 呼び出し）。書き込み済み GPR と PC だけを書き戻す差分同期も試したが、効果は 1〜2% で見送った。
+
+## IDC ディスク転送の一括処理（2026-12-04）
+
+86Box（`hdc_ide.c` の `ide_set_callback` による締切予約、`sff_bus_master_dma` → `dma_bm_write` の PRD 単位の一括コピー）、DOSBox-X（`PIC_AddEvent` による遅延コマンド、セクタ単位の処理）、QEMU（`dma_blk_io` の scatter-gather と完了コールバック）は、どれもサイクルごとに進めず「締切を予約して、満了時にまとめて処理する」。CPT32 は §6 の転送時間とビート単位の DMA 調停をゲストに見せる契約なので、データを一度に出すことはせず、同じ順序の操作をまとめて実行する形で取り入れた（`doc/spec_CPU.md` §1.4）。
+
+1. **HALT 中（Foundation の主経路）**: 以前は IDC コマンドが active な間（シーク遅延 10 ms を含む）、HALT した CPU も毎サイクル `tick_devices` を回していた。`Bus::advance_halted` が、DMA 要求がなければ IDC の締切（`cycles_without_event`）まで、1 チャネルだけが要求していれば 1 サイクル 1 操作のビートを、ステージ済みセクタの最終バイトと転送の最終操作の手前まで連続実行する。
+2. **ポーリング中（BIOS／sol の `idc_read`）**: スピン早送りの DMA 一括実行（2026-11-22）を IDC チャネルにも広げた。`Dmac::bulk_reach` がステージ済みセクタ内に限り、`DmaMark` が IDC のセクタ進行も比べる。BUSY マスクに IDC チャネルを含めたので、IDC 転送中の REMAIN も peek 不可（ポーリングで読み飛ばさない）になる。
+3. **per-cycle 経路**: IDC DATA ビートでも、DMAC と IDC の IRQ が変わらないときは IRQ を再計算しない。IDC tick が何もしないサイクルは、IDC チャネルでも abort 境界と IDC tick を省く。
+
+計測（Windows、release）:
+
+| 対象 | 変更前 | 変更後 |
+|---|---:|---:|
+| Foundation `bench_disk`（3000 フレーム、cached-relaxed、ホスト時間） | 18.2 s | 5.9 s |
+| 同（pipeline） | 30.0 s | 18.6 s |
+| `idc_bench` HDD 2048 sectors（Cached、中央値） | 336 ms | 31.6 ms |
+| 同（Scalar） | 259 ms | 44.3 ms |
+| 同（Pipelined） | 571 ms | 581 ms（L1 の snoop で Main RAM 宛ては飛ばせない。ばらつきの範囲） |
+| Foundation シェルテスト 33 件 | 約 227 s | 158 s |
+
+`bench_disk` の出力（ゲストの 48 MHz tick 数）は変更前後で cached-relaxed／pipeline ともバイト単位で一致した。ディスクイメージは実行ごとに書き換わるので、比較のたびに元のイメージをコピーし直すこと。

@@ -2183,19 +2183,10 @@ impl Cpu {
                     self.sync_register_block();
                 }
             }
-            if !self.running && !self.bus.has_pending_dma() {
-                let remaining = end_cycles - self.cycles;
-                if remaining != 0 {
-                    let remaining = remaining.min(u128::from(u64::MAX)) as u64;
-                    let skip = self
-                        .bus
-                        .cycles_until_next_event()
-                        .map_or(remaining, |until_irq| remaining.min(until_irq));
-                    if skip != 0 {
-                        self.bus.advance_system_cycles(skip);
-                        self.cycles = self.cycles.saturating_add(u128::from(skip));
-                    }
-                }
+            if !self.running {
+                let remaining = (end_cycles - self.cycles).min(u128::from(u64::MAX)) as u64;
+                let skip = self.bus.advance_halted(remaining, !self.relaxed_run);
+                self.cycles = self.cycles.saturating_add(u128::from(skip));
             }
         }
         self.bus.flush_relaxed_devices();

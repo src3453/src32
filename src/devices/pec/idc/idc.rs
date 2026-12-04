@@ -866,6 +866,34 @@ impl Idc {
         }
     }
 
+    /// DATA bytes channel `channel` can still move through the sector
+    /// currently staged for it before the IDC must act (load the next sector
+    /// at its deadline, commit a written one). 0 while the channel waits.
+    /// Within these bytes the IDC requests the bus every cycle and its `tick`
+    /// changes nothing.
+    pub(crate) fn dma_staged_bytes(&self, channel: usize) -> u32 {
+        if !self.dma_request_ready(channel) {
+            return 0;
+        }
+        self.active
+            .as_ref()
+            .map_or(0, |active| (SECTOR_SIZE - active.cursor) as u32)
+    }
+
+    /// Sector progress compared at spin-loop heads: the completed sector
+    /// count and whether the channel may move DATA bytes. Equal marks around
+    /// a loop iteration with DMA progress mean the iteration stayed inside
+    /// one staged sector.
+    pub(crate) fn dma_stage_mark(&self) -> (u32, bool, bool) {
+        self.active.as_ref().map_or((0, false, false), |active| {
+            let ready = match active.direction {
+                DmaDirection::DeviceToMemory => active.read_ready,
+                DmaDirection::MemoryToDevice => active.cursor < SECTOR_SIZE,
+            };
+            (active.completed_sectors, ready, active.abort_requested)
+        })
+    }
+
     pub(crate) fn dma_read_data(&mut self, channel: usize) -> Option<u8> {
         if !self.dma_request_ready(channel) {
             return None;
