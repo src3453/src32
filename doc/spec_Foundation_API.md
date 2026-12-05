@@ -479,6 +479,29 @@ C API は `<foundation/sgc.h>` の `fnd_sgc_get_status`、`fnd_sgc_set_output`�
 - `cpt_sgc_cancel`（未送信を捨てて FIFO clear）、`cpt_sgc_reset`、`cpt_sgc_set_output`、`cpt_sgc_status` は対応するデバイス操作です。cancel／reset と raw の後は現在色が不明になり、次の描画で SET_COLOR を送り直します。
 - テストは `foundation/tests/libsgc`（ホスト側のモデルでコマンド列と FIFO 満杯・バッファ満杯を検証、Foundation 上で WAL を呼んで画素を確認）。`chip8` が利用者の例です。
 
+#### libstb（WAL `stb` 1.0、`/lib/stb.1.wal`）
+
+[stb](https://github.com/nothings/stb) のライブラリをまとめた WAL です。ヘッダーは `<foundation/libstb.h>`、実装は `foundation/lib/stb`（上流の版は `vendor/UPSTREAM.md`、無改変）。`fnd` を import し（ヒープに使う）、利用側は `--import-wal` で `fnd` と `stb` の両方を指定します。stb のヘッダーを直接 include せず、`*_IMPLEMENTATION` は定義しません。libc を持たないプログラムは `-I foundation/include/stb-nolibc` も指定します（stb のヘッダーが `<stdlib.h>` を include するため）。
+
+| 収録 | 用途 |
+|---|---|
+| stb_image / stb_image_write | PNG・JPEG・BMP・TGA・GIF・PSD・HDR・PNM などの読み込みと PNG・BMP・TGA・JPEG・HDR の書き出し、deflate |
+| stb_truetype / stb_rect_pack | TrueType フォントの描画・SDF・アトラス作成、矩形詰め込み |
+| stb_image_resize2 | 画像の拡大縮小（`stbir_resize*` の 4 関数のみ） |
+| stb_sprintf | `float` も扱える `stbsp_snprintf` など |
+| stb_perlin / stb_easy_font / stb_dxt | ノイズ、簡易ベクタ文字、DXT／BC 圧縮 |
+| stb_vorbis | Ogg Vorbis のデコード（メモリ上のデータ、pushdata） |
+
+名前と型は上流と同じです。違いは次のとおりです。
+
+- stdio とコールバックはありません。ファイルは fnd で読み、`*_from_memory`／`*_to_mem` を使います。画像の書き出しは `stbi_write_png_to_mem` と `cpt_stbi_write_{bmp,tga,jpg,hdr}_to_mem` です。`stbi_io_callbacks`、`*_to_func`、`stbsp_vsprintfcb`、stbir の拡張 API（`STBIR_RESIZE`）は export しません。
+- 戻されたメモリはライブラリのヒープ（fnd のヒープに独自のヘッダーを付けたもの）なので、`stbi_image_free`／`stbtt_FreeBitmap`／`cpt_stb_free` で解放します（`fnd_mem_free` は使えません）。`STBI_MALLOC` などの差し替えはできません。
+- `float`／`char` の引数や `float`／構造体の戻り値を持つ関数は、call ABI 1 を越えられないため `cpt_<名前>` で export し、ヘッダーが上流の名前を inline 関数に割り当てます。関数ポインタは取れません。
+- FPU がないので浮動小数点は SoftFloat です。フォント描画・拡大縮小・Vorbis デコードは遅く、Vorbis の実時間再生は期待できません。
+- 利用側の stack は大きめにします（テストは `--user-stack-size 0x10000`）。WAL は約 1.9 MiB あり、起動のたびに読み込まれます（exec の上限は 3 MiB）。
+
+`stb_image_resize2` は静的な関数ポインタ表を持ち、WAL には置けないため、`gen_resize.py` がビルド時に「実行時に代入する」コピーを作ります。`stb.exports`、`wrappers.c`、`<foundation/libstb_abi.h>` は `gen_abi.py` の生成物です（手で直さない）。テストは `python3 -m unittest discover -s foundation/tests/stb`。
+
 ### 9.4 PeC 乱数・UART `/dev/trng`・`/dev/prng`・`/dev/uart0`
 
 `foundation/kernel/pec.c` のカーネルドライバです。fs は予約サービス

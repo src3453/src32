@@ -404,6 +404,8 @@ src32_testbench /absolute/path/target/foundation-wax/test.wax 42 --cpu pipeline 
 `liblzma.wal` は `/lib/lzma.1.wal` として既定のディスクイメージに含まれます（`boot/build.py` が `-O` の指定に従って作ります）。
 `libsgc`（SGC の2Dコマンド構築と FIFO 投入、[API §9.3](../doc/spec_Foundation_API.md#93-sgc-2d-コマンド-fifo-devsgc)）は `/lib/sgc.1.wal` として同様に含まれ、`fnd` WAL を import します。`chip8` と `uxn` が利用しています。
 
+`libstb`（画像の読み書きと拡大縮小、TrueType、Ogg Vorbis ほか、[API の libstb](../doc/spec_Foundation_API.md)）は `/lib/stb.1.wal` として同様に含まれ、`fnd` WAL を import します。ソースと上流の版は [`lib/stb`](lib/stb) にあります。
+
 ### 圧縮ライブラリ共通 API「conde」
 
 圧縮ライブラリ（lzma、rle、今後追加するもの）は conde（compression-decompression）に従います。規約は [`include/foundation/conde.h`](include/foundation/conde.h) に書いてあります。関数は `cpt_<algo>_compress`／`cpt_<algo>_decompress`／`cpt_<algo>_compress_bound` の形に揃え、戻り値は `CONDE_*`、`*dst_size` は容量を入力して実長を返し、作業領域は呼出側が渡します（不要なアルゴリズムは NULL／0 でよい）。WAL 間では関数ポインタを渡せないため、共通化は名前・シグネチャ・コードで行います。

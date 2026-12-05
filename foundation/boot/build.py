@@ -29,7 +29,7 @@ is what a CPU without Extension V runs; otherwise it uses virtual memory when
 CPUID reports V (doc/foundation_vm_plan.md).
 
 Outputs:
-  root/           /bin/*.wax (the shell and the commands), /lib/fnd.1.wal, /lib/lzma.1.wal, /lib/rle.1.wal, /lib/code.1.wal, /lib/crypt.1.wal, /lib/sgc.1.wal, /lib/gui.1.wal, /lib/cnet.1.wal and /lib/l3p.1.wal
+  root/           /bin/*.wax (the shell and the commands), /lib/fnd.1.wal, /lib/lzma.1.wal, /lib/rle.1.wal, /lib/code.1.wal, /lib/crypt.1.wal, /lib/sgc.1.wal, /lib/gui.1.wal, /lib/cnet.1.wal, /lib/l3p.1.wal, /lib/pika.1.wal and /lib/stb.1.wal
   foundation.wax  kernel + module-only FNDBOOT as a block at 0x200000; the host
                   loads it directly (§11 without stage1) and fs mounts IDC slot 0 as "/"
   kernel.bin      kernel raw image for 0x00010000, entered by stage1
@@ -109,7 +109,7 @@ L3P_COMMANDS = {"telnet", "ssh", "netfs"}
 # Commands that import /lib/pika.1.wal (libpika) as well as fnd.
 PIKA_COMMANDS = {"pika"}
 # Optional WALs under /lib (fnd is always built). Selected with --libs.
-LIBS = ["lzma", "rle", "code", "crypt", "sgc", "gui", "cnet", "l3p", "pika"]
+LIBS = ["lzma", "rle", "code", "crypt", "sgc", "gui", "cnet", "l3p", "pika", "stb"]
 RLE_DIR = FOUNDATION / "lib/rle"
 CODE_DIR = FOUNDATION / "lib/code"
 CRYPT_DIR = FOUNDATION / "lib/crypt"
@@ -425,6 +425,12 @@ def main(argv=None):
     pika_spec.loader.exec_module(pika_build)
     pika_job = pool.submit(pika_build.build, out / "pika", fnd, args.clang, args.optimization,
                            run=cached_run) if "pika" in libs else None
+    # /lib/stb.1.wal: the stb libraries (lib/stb, WAL "stb" 1.0), which imports fnd.
+    stb_spec = importlib.util.spec_from_file_location("stb_build", FOUNDATION / "lib/stb/build.py")
+    stb_build = importlib.util.module_from_spec(stb_spec)
+    stb_spec.loader.exec_module(stb_build)
+    stb_job = pool.submit(stb_build.build, out / "stb", fnd, args.clang, args.optimization,
+                          run=cached_run) if "stb" in libs else None
     program_jobs = [pool.submit(program, [FOUNDATION / "shell/shell.c"], root / "bin/shell.wax", args,
                                 "foundation.shell", fnd)]
     # The commands that import libsgc go last, so the others start while it builds.
@@ -442,7 +448,7 @@ def main(argv=None):
                                         stack=0x20000 if name in PIKA_COMMANDS else STACK))
     for name, job in (("lzma", lzma_job), ("sgc", sgc_job), ("rle", rle_job), ("code", code_job),
                       ("crypt", crypt_job), ("gui", gui_job), ("cnet", cnet_job), ("l3p", l3p_job),
-                      ("pika", pika_job)):
+                      ("pika", pika_job), ("stb", stb_job)):
         if job is not None:
             shutil.copyfile(job.result(), root / f"lib/{name}.1.wal")
     for job in program_jobs:

@@ -54,7 +54,7 @@ python tools/doomgeneric/run.py --doomgeneric-source target/doomgeneric --newlib
 doom -iwad /doom.wad -mb 4 -fnd-light
 ```
 
-- **ディスク**: UART ロードの RAM ディスク（最大 16 MiB）に収めるため、`run.py` は doom に不要な `/bin` のプログラム（tinybasic、chip8、hex、sgubplay、wavplay、bmpview）と `/lib/lzma.1.wal` を取り除きます。`--root-drive microsd` ではこの削減をしません。
+- **ディスク**: UART ロードの RAM ディスク（最大 16 MiB）に収めるため、`run.py` は doom に不要な `/bin` のプログラム（tinybasic、chip8、hex、sgubplay、wavplay、bmpview）と `/lib/lzma.1.wal`、`/lib/stb.1.wal` を取り除きます。`--root-drive microsd` ではこの削減をしません。
 - **メモリ**: Main RAM は 16 MiB（起動直後の空きは約 9.9 MiB）です。ゾーンは `-mb 4`（4 MiB）にします。5 MiB を超える WAD は RAM に載せず、`/doom.wad` を開いたまま必要な lump だけ `lseek` + `read` で読みます（`w_file_foundation.c`、しきい値 `WAD_RAM_LIMIT`）。
 - **映像**: Tang のビットマップ VDP は INDEX8 だけなので、`FB_SET_FORMAT` の RGB888 が `FND_E_NO_MEDIA` で拒否されたら、エンジンのパレット番号をそのまま `/dev/fb0` に書き、256 色の CLUT をパレットの変化時だけ更新します。上下 20 行は番号 0（黒）です。`/dev/fb0` は最初のフレームで開きます。開いている間はビットマップがコンソールを隠し、初期化中のコンソール出力がビットマップの先頭行に混ざるためです。
 - **入力**: Tang には物理キーボードがなく、UART の端末入力だけです。端末にはキーの離す操作がないので、押された時刻から 200 ms 押したままとして扱い、端末のオートリピートで延長します。矢印キー＝移動／旋回、`f`＝射撃、スペース＝使用、`z`＝走る、`x`＝横移動の修飾、Enter／Esc／Tab、英数字、`,` `.` `-` `=` はそのまま渡します。
