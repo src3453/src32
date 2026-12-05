@@ -1,6 +1,7 @@
 import { notice, openSocket, request, token } from './api.js';
 import { refresh, setupFiles } from './files.js';
 import { setupInput } from './input.js';
+import { showTraffic } from './lamps.js';
 import { Stream } from './terminal.js';
 import './style.css';
 
@@ -118,7 +119,7 @@ function watch() {
   const socket = openSocket('/ws/events');
   let first = true;
   socket.addEventListener('message', (event) => {
-    const { status: next, logs } = JSON.parse(event.data);
+    const { status: next, logs, traffic } = JSON.parse(event.data);
     if (first) {
       first = false;
       lines = [];
@@ -129,6 +130,7 @@ function watch() {
       drawLog();
     }
     apply(next);
+    showTraffic(traffic, next);
   });
   socket.addEventListener('close', () => {
     apply({ running: false, error: 'サーバーに接続できません' });

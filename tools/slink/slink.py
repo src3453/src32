@@ -93,7 +93,8 @@ class Link:
 
     Callbacks: ``on_up(role, channels)``, ``on_down(reason)``,
     ``on_data(chan, payload)``, ``on_log(payload)``, ``on_text(bytes)`` (bytes
-    that are not frames: the peer left SLINK mode) and ``on_garbage(bytes)``.
+    that are not frames: the peer left SLINK mode), ``on_garbage(bytes)`` and
+    ``on_frame('tx' or 'rx', chan)`` for every frame, to watch the traffic.
     """
 
     def __init__(self, role=ROLE_HOST, channels=0xFF, rxbuf=0xFFFF, clock=time.monotonic):
@@ -102,7 +103,7 @@ class Link:
         self.rxbuf = rxbuf
         self.clock = clock
         self.on_up = self.on_down = self.on_data = self.on_log = None
-        self.on_text = self.on_garbage = self.on_bye = None
+        self.on_text = self.on_garbage = self.on_bye = self.on_frame = None
         self.session = 0
         self.state = 'down'
         self.out = bytearray()
@@ -187,6 +188,8 @@ class Link:
     def _emit(self, kind, chan, seq=0, payload=b''):
         ack = 0 if kind == HELLO else self.expected
         self.out += encode_frame(kind, chan, seq, ack, payload)
+        if self.on_frame:
+            self.on_frame('tx', chan)
         self.last_sent = self.clock()
 
     def _eligible(self, chan):
@@ -274,6 +277,8 @@ class Link:
             return
         kind, chan, seq, ack, payload = frame
         self.last_received = self.clock()
+        if self.on_frame:
+            self.on_frame('rx', chan)
         if kind == HELLO and self.role != ROLE_HOST:
             self._on_hello(payload)
         elif kind == HELLO_ACK and self.role == ROLE_HOST:
