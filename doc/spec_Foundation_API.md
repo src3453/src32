@@ -460,13 +460,17 @@ close（強制終了を含む）は従来通り全chを消音・停止します�
 | `0x1204` | `SGC_SPRITE_INIT` | `a0` = 枚数（1〜256。範囲外は BAD_ARG） | `a0` = パターン領域の大きさ（byte、905,216）。SAT を置き、全エントリを無効にして SAT_BASE と SPRITE_COUNT を設定する。VRAM が 1 MiB 未満なら NO_MEDIA |
 | `0x1205` | `SGC_SAT_WRITE` | `a0` = 先頭エントリ、データ = 16 byte × 件数（`ST_WRITE` と違い全件を書く。長さが 16 の倍数でない、`先頭 + 件数 > 枚数`、`SPRITE_INIT` 前は BAD_ARG） | — |
 | `0x1206` | `SGC_PATTERN_WRITE` | `a0` = パターン領域内のオフセット（byte）、データ = パターン（領域の外にはみ出す、長さ 0、`SPRITE_INIT` 前は BAD_ARG） | — |
-| `0x1207` | `SGC_SET_RESOLUTION` | `a0` = 0（320×240）か 1（640×480）。他は BAD_ARG | SGC の `RESOLUTION` を設定する。描画面は透明に戻る（SAT とパターンは残る） |
+| `0x1207` | `SGC_SET_RESOLUTION` | `a0` = 0（320×240）か 1（640×480）。他は BAD_ARG | SGC の `RESOLUTION` を設定する。描画面は透明に戻る（SAT とパターンは残る）。ダブルバッファは解除する |
+| `0x1208` | `SGC_SET_DOUBLE_BUFFER` | `a0` = 0（解除）か 1（有効）。他は BAD_ARG | — |
+| `0x1209` | `SGC_FLIP` | `a1` = タイムアウト（tick、`FND_FOREVER` 可） | FIFO が空になってから表示面と描画面を入れ替える。0 で BUSY なら WOULD_BLOCK、時間切れは TIMEOUT |
+
+**ダブルバッファ**。有効の間、FIFO のコマンドは表示していない面に描き、`SGC_FLIP` でその面を表示します。面の番地はドライバが決めます（[CGE 仕様 §10.1](spec_CGE.md)）。`SGC_SET_DOUBLE_BUFFER` は BUSY（FIFO に語が残っている）の間は BUSY エラーで、有効化と解除はどちらの面も透明にします（解除済みの解除は何もしません）。2枚目の面が VRAM に収まらない場合は NO_MEDIA（320×240 は 8 MiB で足り、640×480 は `0x9DC000` 以上が必要）、`DISPLAY_BASE` のないデバイスは UNSUPPORTED です。有効でないときの `SGC_FLIP` は BAD_ARG です。flip 後の描画面には前の frame が残るので、`SCREEN_FILL` などで描き直してください（`SCREEN_FILL` は不透明色です）。スプライトはダブルバッファの対象外です。`SGC_RESET`、`SGC_SET_RESOLUTION`、open、close は解除します。VBlank のラッチはないので、`FB_WAIT_VSYNC` の直後に flip してください。2つの操作は WRITE が必要です。
 
 スプライトのプール（VRAM `0x22000〜0xFFFFF`）は、先頭の 4096 byte が SAT（256 エントリ分、枚数によらず固定）、その後ろ（`0x23000〜`）がパターン領域です。**SAT のエントリの pattern offset（`+0x06`）と `SGC_PATTERN_WRITE` の `a0` は、パターン領域の先頭からのオフセット**です。`SGC_SAT_WRITE` は、有効なエントリ（flags の bit0）について幅・高さが 1〜64 で、パターン（`ceil(幅×高さ/2)` byte）が領域に収まるかを確かめ、満たさなければ全体を書かずに BAD_ARG を返します（無効なエントリは検査せず、オフセットだけを直す）。ドライバが VRAM の絶対オフセットへ直し、予約 byte（`+0x0F`）は 0 にします。一度に送れるデータは 4096 byte（SAT は 256 エントリまで）です。4 つとも WRITE が必要です（READ だけなら ACCESS）。soft reset（open、`SGC_RESET`、最後の close）で枚数は 0 に戻ります。
 
 `fnd_sgc_status` は big-endian u32 の `{id, control, status, fifo_used, fifo_free, output_gp}`。権限不足は ACCESS、応答容量不足は LIMIT、未知の操作は UNSUPPORTED。
 
-C API は `<foundation/sgc.h>` の `fnd_sgc_get_status`、`fnd_sgc_set_output`、`fnd_sgc_reset`、`fnd_sgc_fifo_clear`、`fnd_sgc_sprite_init`、`fnd_sgc_sat_write`、`fnd_sgc_pattern_write`、`fnd_sgc_set_resolution`、`fnd_sgc_submit`（空きの分だけ投入し、word 数を返す。空きが全くなければ WOULD_BLOCK）とコマンド定数。既存 `fnd_call` を使う header helper で、WAL ABI は追加しません。`fnd_write` は短い書き込みを IO にするので、`/dev/sgc` には `fnd_sgc_submit` を使ってください。
+C API は `<foundation/sgc.h>` の `fnd_sgc_get_status`、`fnd_sgc_set_output`、`fnd_sgc_reset`、`fnd_sgc_fifo_clear`、`fnd_sgc_sprite_init`、`fnd_sgc_sat_write`、`fnd_sgc_pattern_write`、`fnd_sgc_set_resolution`、`fnd_sgc_set_double_buffer`、`fnd_sgc_flip`、`fnd_sgc_submit`（空きの分だけ投入し、word 数を返す。空きが全くなければ WOULD_BLOCK）とコマンド定数。既存 `fnd_call` を使う header helper で、WAL ABI は追加しません。`fnd_write` は短い書き込みを IO にするので、`/dev/sgc` には `fnd_sgc_submit` を使ってください。
 
 #### libsgc（WAL `sgc` 1.0、`/lib/sgc.1.wal`）
 
@@ -654,10 +658,14 @@ UID 0、mode `0x0024`。READ のみで開け（WRITE は BAD_ARG）、同時に 
 | `0x1603` | `VPU_WAIT_IDLE` | `a1` = タイムアウト（tick、`FND_FOREVER` 可） | BUSY が解けたら返る。0 で BUSY なら WOULD_BLOCK |
 | `0x1604` | `VPU_SET_RESOLUTION` | `a0` = 0（320×240）か 1（640×480）。他は BAD_ARG | `RESOLUTION` を設定し、ターゲットを `Low`／`High` へ置き直す。面は消える |
 | `0x1605` | `VPU_WRITE_PART` | データ = アップロードコマンドの一部（4〜4096 bytes） | `a0` = 受け付けた byte 数、`a1` = 残りの語数 |
+| `0x1606` | `VPU_SET_DOUBLE_BUFFER` | `a0` = 0（解除）か 1（有効）。他は BAD_ARG | — |
+| `0x1607` | `VPU_FLIP` | `a1` = タイムアウト（tick、`FND_FOREVER` 可） | VPU が idle になってから表示面と描画面を入れ替える。0 で BUSY なら WOULD_BLOCK、時間切れは TIMEOUT |
+
+**ダブルバッファ**。有効の間、描画コマンドは表示していない色面に描き、`VPU_FLIP` でその面を表示します。Z 面は1枚を共用します。面の番地はドライバが決めます（[CGE 仕様 §10.1](spec_CGE.md)）。`VPU_SET_DOUBLE_BUFFER` は VPU が BUSY か `VPU_WRITE_PART` の途中なら BUSY エラーです。有効化は1枚目の面を表示し、2枚目の色面（透明）と Z 面（1.0）を消します。解除は1枚目の面を表示して描画先にします（内容は消しません）。2枚目の面が VRAM に収まらない場合は NO_MEDIA（320×240 は 8 MiB で足り、640×480 は `0x8B0000` 以上が必要）、`DISPLAY_BASE` のないデバイスは UNSUPPORTED です。有効でないときの `VPU_FLIP` は BAD_ARG です。flip 後の描画面には前の frame が残るので `CLEAR` してください。`VPU_RESET`、`VPU_SET_RESOLUTION`、open、close は解除します。VBlank のラッチはないので、`FB_WAIT_VSYNC` の直後に flip してください。2つの操作は WRITE が必要です。
 
 STATUS の bit は `0x01` BUSY、`0x02` FIFO_FULL、`0x04` DONE、`0x08` COMMAND_ERROR、`0x10` TARGET_ERROR、`0x20` FIFO_OVERFLOW です（`<foundation/vpu.h>` の `FND_VPU_STATUS_*`）。DONE とエラーは W1C です。
 
-C API は `<foundation/vpu.h>` の `fnd_vpu_get_status`、`fnd_vpu_set_output`、`fnd_vpu_reset`、`fnd_vpu_wait_idle`、`fnd_vpu_set_resolution`、`fnd_vpu_submit`（コマンド境界で分けて投入し、語数を返す。1個も入らなければ WOULD_BLOCK）、`fnd_vpu_upload`（`VPU_WRITE_PART` で大きなアップロードコマンド1個を送り切る）とコマンド定数です。`fnd_write` は短い書き込みを IO にするので、`/dev/vpu` には `fnd_vpu_submit` を使ってください。
+C API は `<foundation/vpu.h>` の `fnd_vpu_get_status`、`fnd_vpu_set_output`、`fnd_vpu_reset`、`fnd_vpu_wait_idle`、`fnd_vpu_set_resolution`、`fnd_vpu_set_double_buffer`、`fnd_vpu_flip`、`fnd_vpu_submit`（コマンド境界で分けて投入し、語数を返す。1個も入らなければ WOULD_BLOCK）、`fnd_vpu_upload`（`VPU_WRITE_PART` で大きなアップロードコマンド1個を送り切る）とコマンド定数です。`fnd_write` は短い書き込みを IO にするので、`/dev/vpu` には `fnd_vpu_submit` を使ってください。
 
 ## 10. 構造体
 

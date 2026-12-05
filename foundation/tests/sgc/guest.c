@@ -68,6 +68,30 @@ int main(void) {
     }
     CHECK(fnd_sgc_set_resolution(h, 2) == FND_E_BAD_ARG);
     CHECK(fnd_sgc_get_status(h, 0, &st) == FND_OK && st.status == 0);
+    /* Double buffering: argument checks, then 'd' leaves the new rectangle hidden and 'f' shows it. */
+    CHECK(fnd_sgc_flip(h, 0) == FND_E_BAD_ARG);
+    CHECK(fnd_sgc_set_double_buffer(h, 2) == FND_E_BAD_ARG);
+    CHECK(fnd_sgc_set_resolution(h, 1) == FND_OK);
+    CHECK(fnd_sgc_set_double_buffer(h, 1) == FND_E_NO_MEDIA); /* second High plane needs more than 8 MiB */
+    CHECK(fnd_sgc_set_resolution(h, 0) == FND_OK);
+    CHECK(fnd_sgc_set_double_buffer(h, 1) == FND_OK);
+    CHECK(fnd_sgc_flip(h, 10) == FND_OK);
+    CHECK(fnd_sgc_flip(h, 10) == FND_OK);
+    CHECK(fnd_sgc_set_double_buffer(h, 0) == FND_OK);
+    CHECK(fnd_sgc_flip(h, 0) == FND_E_BAD_ARG);
+    CHECK(fnd_sgc_get_status(h, 0, &st) == FND_OK && st.status == 0);
+    if (arg[0] == 'd' || arg[0] == 'f') {
+        /* First frame: a rectangle at (20,30), flipped to the screen. Second: one at (60,30). */
+        uint32_t one[] = {FND_SGC_OP_SET_COLOR | 1u, FND_SGC_OP_RECT, 20, 30, 30, 36};
+        uint32_t two[] = {FND_SGC_OP_SET_COLOR | 1u, FND_SGC_OP_RECT, 60, 30, 70, 36};
+        CHECK(fnd_sgc_set_double_buffer(h, 1) == FND_OK);
+        CHECK(fnd_sgc_submit(h, one, 6, &done) == FND_OK && done == 6);
+        CHECK(fnd_sgc_flip(h, 60) == FND_OK); /* parks until a VDP frame drains the FIFO */
+        CHECK(fnd_sgc_submit(h, two, 6, &done) == FND_OK && done == 6);
+        fnd_sys_sleep(5);
+        if (arg[0] == 'f') CHECK(fnd_sgc_flip(h, 60) == FND_OK);
+        for (;;) fnd_sys_sleep(10);
+    }
     if (arg[0] == 's' || arg[0] == 'h') {
         if (arg[0] == 'h') {
             CHECK(fnd_sgc_set_resolution(h, 1) == FND_OK);

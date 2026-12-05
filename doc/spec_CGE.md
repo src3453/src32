@@ -285,7 +285,7 @@ VPU の出力 GP の既定は 7（最前面）です。`High` では VPU の描�
 
 ### 9.3 ちらつき
 
-エンジンは今のところダブルバッファを使いません。VPU の描画は VSync の直後に始め、描画中の画面が見えることを許容します。VPU と SGC には描画先とは別の `DISPLAY_BASE` レジスタがあり（[VPU 仕様 §5.3](spec_VPU.md)、[SGC 仕様 §6](spec_SGC.md)）、2 枚の面を切り替えられます。ユーザープロセスから使うにはドライバの対応が必要です（§15）。
+エンジンは今のところダブルバッファを使いません。VPU の描画は VSync の直後に始め、描画中の画面が見えることを許容します。VPU と SGC には描画先とは別の `DISPLAY_BASE` レジスタがあり（[VPU 仕様 §5.3](spec_VPU.md)、[SGC 仕様 §6](spec_SGC.md)）、2 枚の面を切り替えられます。ユーザープロセスは `/dev/vpu`、`/dev/sgc` の切り替え操作を使います（§10.1）。
 
 ## 10. VRAM とデバイス資源の配置
 
@@ -306,6 +306,10 @@ VPU の出力 GP の既定は 7（最前面）です。`High` では VPU の描�
 | `0x400000〜0x52BFFF` | 1200 KiB | VPU 色ターゲット（RGBA8888。`Low` は先頭 300 KiB） |
 | `0x52C000〜0x657FFF` | 1200 KiB | VPU Z ターゲット（binary32。`Low` は先頭 300 KiB） |
 | `0x658000〜0x783FFF` | 1200 KiB | SGC の描画面（RGBA8888、`SURFACE_BASE` の reset 値） |
+| `0x784000〜0x8AFFFF` | 1200 KiB | VPU の2枚目の色面（`High` のダブルバッファ） |
+| `0x8B0000〜0x9DBFFF` | 1200 KiB | SGC の2枚目の描画面（`High` のダブルバッファ） |
+
+`Low` のダブルバッファの2枚目は、`High` 用の確保領域の中に置きます（VPU は `0x44B000`、SGC は `0x6A3000`）。`High` の2枚目は 8 MiB に収まらず、VPU には 9 MiB、SGC には 10 MiB 以上の VRAM が必要です。ドライバの操作は [Foundation API 仕様 §9.3、§9.9](spec_Foundation_API.md) です。
 
 VPU のターゲットと SGC の描画面はデバイスの reset 値（[VPU 仕様 §5.1](spec_VPU.md)、[SGC 仕様 §6](spec_SGC.md)）で、`Low` と `High` で番地は変わりません。VRAM の最低容量 8 MiB の後半にあるので、先頭 4 MiB の領域とは重なりません。
 
@@ -623,7 +627,7 @@ Python、Clang、Cargo（`rust-src`）が必要です。環境変数 `PYTHON`、
 | FPGA（Tang）での入力 | PeC のイベント FIFO がないので、`/dev/input` は NO_MEDIA。FPGA に FIFO を入れるか、状態レジスタだけでドライバを作るかを決める |
 | console とドライバの間のキーの受け渡し | カーネルの待ち行列を console が読む方式を、実装時に [Foundation](spec_Foundation.md) に定める |
 | ビットマップ GP のスクロール | ハードウェア拡張の候補。入れば §8.2 の全画面 DMA が不要になる |
-| VPU の色ターゲットの切り替え | `DISPLAY_BASE` で切り替えられる。`/dev/vpu`、`/dev/sgc` に切り替えの操作と 2 枚目の面の番地を追加するか決める |
+| ダブルバッファ | `/dev/vpu`、`/dev/sgc` にはある（[Foundation API 仕様](spec_Foundation_API.md)）。エンジンで使うか決める |
 | VRAM の割り当て | §10.1 は「エンジンが画面を占有している間」の固定配置。複数のプロセスが画面を分け合う場合の割り当て器はカーネルに要る |
 | 音楽の再生 | `sgubplay` の C の再生処理をリンクするか、Rust に移すか（フェーズ 2） |
 | ベアメタルでのパック | IDC ディスクから読むか、`.bin` に連結するか |

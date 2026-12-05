@@ -70,6 +70,14 @@ class SgcTests(unittest.TestCase):
         self.run_guest('sgccheck l\\n', frames=200, running=True,
                        pixels=[(25, 32, 0xFFFFFF), (19, 32, 0), (30, 32, 0), (25, 36, 0), (0, 0, 0)])
 
+    def test_hidden_plane_is_not_shown(self):
+        self.run_guest('sgccheck d\\n', frames=200, running=True,
+                       pixels=[(25, 32, 0xFFFFFF), (65, 32, 0)])
+
+    def test_flip_shows_the_hidden_plane(self):
+        self.run_guest('sgccheck f\\n', frames=200, running=True,
+                       pixels=[(65, 32, 0xFFFFFF), (25, 32, 0)])
+
     def test_sprite_reaches_the_display(self):
         # 8x8 sprite of texel 1 (CLUT entry 1 = white) at (50,60), then the same at 640x480, scale 2, at (100,120).
         self.run_guest('sgccheck s\\n', frames=200, running=True,

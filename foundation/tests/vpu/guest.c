@@ -72,6 +72,32 @@ int main(void) {
     CHECK(fnd_vpu_wait_idle(h, 10) == FND_OK);
     CHECK(fnd_vpu_get_status(h, 0, &st) == FND_OK && !(st.status & 0x38u));
 
+    /* Double buffering: the triangle stays on screen while the hidden buffer is drawn. */
+    CHECK(fnd_vpu_flip(h, 0) == FND_E_BAD_ARG); /* not enabled */
+    CHECK(fnd_vpu_set_double_buffer(h, 2) == FND_E_BAD_ARG);
+    if (arg[0] == 'd' || arg[0] == 'f') {
+        /* A rectangle-like blue triangle over (0,0) (100,0) (0,100). */
+        uint32_t blue[] = {FND_VPU_OP_DRAW_FLAT_TRIANGLE | 11u,
+                           0u, 0u, 0u, 100u, 0u, 0u, 0u, 100u, 0u, 0x000000FFu, 255u};
+        CHECK(fnd_vpu_set_double_buffer(h, 1) == FND_OK);
+        CHECK(fnd_vpu_submit(h, blue, 12, &done) == FND_OK && done == 12);
+        if (arg[0] == 'f') CHECK(fnd_vpu_flip(h, 10) == FND_OK);
+        for (;;) fnd_sys_sleep(10);
+    }
+    CHECK(fnd_vpu_set_double_buffer(h, 1) == FND_OK);
+    CHECK(fnd_vpu_flip(h, 10) == FND_OK);
+    CHECK(fnd_vpu_flip(h, 10) == FND_OK);
+    CHECK(fnd_vpu_set_double_buffer(h, 0) == FND_OK);
+    CHECK(fnd_vpu_flip(h, 0) == FND_E_BAD_ARG);
+    CHECK(fnd_vpu_set_double_buffer(h, 1) == FND_OK);
+    CHECK(fnd_vpu_reset(h) == FND_OK); /* RESET ends double buffering */
+    CHECK(fnd_vpu_flip(h, 0) == FND_E_BAD_ARG);
+    CHECK(fnd_vpu_set_resolution(h, 1) == FND_OK); /* no room for a second High buffer in 8 MiB */
+    CHECK(fnd_vpu_set_double_buffer(h, 1) == FND_E_NO_MEDIA);
+    CHECK(fnd_vpu_set_resolution(h, 0) == FND_OK);
+    CHECK(fnd_vpu_get_status(h, 0, &st) == FND_OK && !(st.status & 0x38u));
+    CHECK(fnd_vpu_submit(h, tri, 12, &done) == FND_OK && done == 12);
+
     fnd_con_write("vpu passed\n");
     if (arg[0] == 't') {
         for (;;) fnd_sys_sleep(10); /* keep the stream open: close resets the VPU plane */

@@ -11,6 +11,8 @@
 #define FND_SGC_SAT_WRITE 0x1205u
 #define FND_SGC_PATTERN_WRITE 0x1206u
 #define FND_SGC_SET_RESOLUTION 0x1207u
+#define FND_SGC_SET_DOUBLE_BUFFER 0x1208u
+#define FND_SGC_FLIP 0x1209u
 
 #define FND_SGC_STATUS_BUSY 0x01u
 #define FND_SGC_STATUS_INVALID_CONFIG 0x02u
@@ -98,5 +100,19 @@ static inline fnd_status fnd_sgc_pattern_write(fnd_handle h, uint32_t offset, co
 static inline fnd_status fnd_sgc_set_resolution(fnd_handle h, uint32_t high) {
     uint32_t args[4] = {high, 0, 0, 0};
     return fnd_call(h, FND_SGC_SET_RESOLUTION, args, 0, 0, 0, 0, 0);
+}
+/* Double buffering (§9.3). While enabled the FIFO draws into a hidden plane and
+ * fnd_sgc_flip shows it. Both calls that change the mode clear both planes.
+ * FND_E_BUSY while commands are queued. RESET and SET_RESOLUTION turn it off. */
+static inline fnd_status fnd_sgc_set_double_buffer(fnd_handle h, uint32_t enable) {
+    uint32_t args[4] = {enable, 0, 0, 0};
+    return fnd_call(h, FND_SGC_SET_DOUBLE_BUFFER, args, 0, 0, 0, 0, 0);
+}
+/* Waits until the FIFO is drained (timeout in ticks; FND_FOREVER allowed, 0 never
+ * waits and gives WOULD_BLOCK), then swaps the shown and the drawn plane. With
+ * libsgc call cpt_sgc_flush_wait first. The new hidden plane holds an old frame. */
+static inline fnd_status fnd_sgc_flip(fnd_handle h, uint32_t timeout) {
+    uint32_t args[4] = {0, timeout, 0, 0};
+    return fnd_call(h, FND_SGC_FLIP, args, 0, 0, 0, 0, 0);
 }
 #endif

@@ -20,6 +20,13 @@
 #define SGC_ID 0x53474331u
 #define RESOLUTION 0x1Cu
 #define STATUS_MASK 0x1Eu /* sticky bits; BUSY is derived */
+#define SURFACE_BASE 0x2Cu
+#define DISPLAY_BASE 0x30u
+/* Planes (doc/spec_CGE.md 10.1): the reset-time surface, and a second one for
+ * double buffering. High's second plane needs more than 8 MiB of VRAM. */
+#define FRONT_PLANE 0x658000u
+static const uint32_t back_plane[2] = {0x6A3000u, 0x8B0000u};
+static const uint32_t plane_bytes[2] = {320u * 240u * 4u, 640u * 480u * 4u};
 /* Sprite pool (doc/spec_CGE.md 10.1, 12.3): the SAT, then the patterns. Pattern offsets
  * from user space are relative to PATTERN_BASE. */
 #define VRAM_ABS 0x10000000u
@@ -31,6 +38,8 @@
 
 static uint32_t opened, rights, sprites;
 static uint32_t saved_control, saved_sat, saved_count, saved_gp;
+/* Double buffering: front is the plane on screen (0 = FRONT_PLANE). */
+static uint32_t doubled, front;
 
 /* RESET restores gp 1 and clears the command plane, then the stream state is
  * the one fb-less clients expect: enabled, no sprites, empty FIFO. */
@@ -38,6 +47,53 @@ static void reset_enabled(void) {
     REG(CONTROL) = CONTROL_RESET;
     REG(CONTROL) = CONTROL_ENABLE;
     sprites = 0;
+    doubled = front = 0; /* RESET restores both base registers */
+}
+
+static uint32_t plane(uint32_t index) {
+    return index ? back_plane[REG(RESOLUTION) & 1u] : FRONT_PLANE;
+}
+
+/* Draws into plane draw, shows plane show, and clears both: the device clears
+ * both surfaces on a RESOLUTION change, so leave the mode and come back. */
+static void select_cleared(uint32_t draw, uint32_t show) {
+    uint32_t mode = REG(RESOLUTION) & 1u;
+    uint32_t draw_base = plane(draw), show_base = plane(show);
+    REG(SURFACE_BASE) = draw_base;
+    REG(DISPLAY_BASE) = show_base;
+    REG(RESOLUTION) = mode ^ 1u;
+    REG(RESOLUTION) = mode;
+}
+
+static void single_buffer(void) {
+    if (!doubled) return;
+    doubled = front = 0;
+    select_cleared(0, 0);
+}
+
+static int32_t set_double_buffer(uint32_t enable) {
+    uint32_t mode = REG(RESOLUTION) & 1u;
+    if (REG(STATUS) & FND_SGC_STATUS_BUSY) return FND_E_BUSY;
+    if (!enable) {
+        single_buffer();
+        return FND_OK;
+    }
+    if (bmc_vram_bytes() < back_plane[mode] + plane_bytes[mode]) return FND_E_NO_MEDIA;
+    /* A device without DISPLAY_BASE reads back 0. */
+    if (REG(DISPLAY_BASE) == 0u) return FND_E_UNSUPPORTED;
+    doubled = 1;
+    front = 0;
+    select_cleared(1, 0);
+    return FND_OK;
+}
+
+static int32_t flip(void) {
+    if (!doubled) return FND_E_BAD_ARG;
+    if (REG(STATUS) & FND_SGC_STATUS_BUSY) return FND_E_WOULD_BLOCK;
+    front ^= 1u;
+    REG(DISPLAY_BASE) = plane(front);
+    REG(SURFACE_BASE) = plane(front ^ 1u);
+    return FND_OK;
 }
 
 int32_t sgc_open(uint32_t flags) {
@@ -67,6 +123,7 @@ void sgc_close(void) {
     }
     opened = 0;
     sprites = 0;
+    doubled = front = 0;
 }
 
 int32_t sgc_call(struct fnd_proc *proc, const fnd_msg *m, fnd_msg *r, uint32_t cap) {
@@ -150,8 +207,17 @@ int32_t sgc_call(struct fnd_proc *proc, const fnd_msg *m, fnd_msg *r, uint32_t c
     case FND_SGC_SET_RESOLUTION:
         if (!(rights & FND_OPEN_WRITE)) return FND_E_ACCESS;
         if (m->a0 > 1u) return FND_E_BAD_ARG;
+        single_buffer(); /* the second plane's address depends on the mode */
         REG(RESOLUTION) = m->a0;
         return FND_OK;
+    case FND_SGC_SET_DOUBLE_BUFFER:
+        if (!(rights & FND_OPEN_WRITE)) return FND_E_ACCESS;
+        if (m->a0 > 1u) return FND_E_BAD_ARG;
+        return set_double_buffer(m->a0);
+    case FND_SGC_FLIP:
+        /* Parked and retried by the IPC layer while the FIFO is not drained. */
+        if (!(rights & FND_OPEN_WRITE)) return FND_E_ACCESS;
+        return flip();
     case FND_ST_STAT: {
         if (cap < sizeof(fnd_stat_t)) return FND_E_LIMIT;
         fnd_stat_t st = {FND_TYPE_DEVICE, 0x36u, 0, 0, 0, 0};

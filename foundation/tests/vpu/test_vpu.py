@@ -65,6 +65,16 @@ class VpuTests(unittest.TestCase):
         self.run_guest('vpucheck t\\n', frames=200, running=True,
                        pixels=[(50, 50, 0xFF0000), (100, 100, 0xFF0000), (200, 100, 0)])
 
+    def test_hidden_buffer_is_not_shown(self):
+        # 'd' draws blue into the hidden buffer: the red triangle stays on screen.
+        self.run_guest('vpucheck d\\n', frames=200, running=True,
+                       pixels=[(10, 10, 0xFF0000), (100, 100, 0xFF0000)])
+
+    def test_flip_shows_the_hidden_buffer(self):
+        # 'f' flips: the blue triangle on the cleared (transparent) second buffer.
+        self.run_guest('vpucheck f\\n', frames=200, running=True,
+                       pixels=[(10, 10, 0x0000FF), (100, 100, 0)])
+
 
 if __name__ == '__main__':
     unittest.main()

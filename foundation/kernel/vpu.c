@@ -15,6 +15,7 @@
 #define FIFO_CAPACITY 0x10u
 #define OUTPUT_GP 0x14u
 #define RESOLUTION 0x18u
+#define DISPLAY_BASE 0x1Cu
 #define FIFO_DATA 0x2Cu
 #define CONTROL_SOFT_RESET 4u
 #define VPU_ID 0x56505531u
@@ -33,7 +34,13 @@ static const struct target targets[2] = {
     {0x400000u, 0x52C000u, 640u, 480u, 640u * 4u},
 };
 
+/* Second color buffer for double buffering. Low fits inside the High color
+ * reservation; High needs VRAM above the 8 MiB minimum. */
+static const uint32_t back_color[2] = {0x44B000u, 0x784000u};
+
 static uint32_t opened, rights, saved_output;
+/* Double buffering: front is the buffer on screen (0 = targets[].color). */
+static uint32_t doubled, front, resolution;
 /* Words still owed to a command started by VPU_WRITE_PART. While nonzero, no
  * other command word may reach the FIFO. */
 static uint32_t pending;
@@ -42,17 +49,61 @@ static uint32_t target_end(const struct target *t) {
     return t->z + t->height * t->stride;
 }
 
-/* The driver owns the target registers: the client cannot send SET_TARGET. */
-static int32_t configure_targets(uint32_t resolution) {
-    const struct target *t = &targets[resolution & 1u];
+static uint32_t color_buffer(uint32_t index) {
+    return index ? back_color[resolution] : targets[resolution].color;
+}
+
+static void queue_target(uint32_t color) {
+    const struct target *t = &targets[resolution];
+    uint32_t words[7] = {
+        FND_VPU_OP_SET_TARGET | 6u, color, t->z, t->width, t->height, t->stride, t->stride,
+    };
+    for (uint32_t i = 0; i < 7u; ++i) REG(FIFO_DATA) = words[i];
+}
+
+/* The driver owns the target registers: the client cannot send SET_TARGET.
+ * Draws and shows the first color buffer, which ends double buffering. */
+static int32_t configure_targets(uint32_t mode) {
+    const struct target *t = &targets[mode & 1u];
     uint32_t end = target_end(t);
     if (bmc_vram_bytes() < end) return FND_E_NO_MEDIA;
-    uint32_t words[7] = {
-        FND_VPU_OP_SET_TARGET | 6u, t->color, t->z, t->width, t->height, t->stride, t->stride,
-    };
     if (REG(FIFO_CAPACITY) - REG(FIFO_LEVEL) < 7u) return FND_E_WOULD_BLOCK;
-    REG(RESOLUTION) = resolution & 1u;
-    for (uint32_t i = 0; i < 7u; ++i) REG(FIFO_DATA) = words[i];
+    resolution = mode & 1u;
+    doubled = front = 0;
+    REG(RESOLUTION) = resolution;
+    REG(DISPLAY_BASE) = t->color;
+    queue_target(t->color);
+    return FND_OK;
+}
+
+static int32_t set_double_buffer(uint32_t enable) {
+    const struct target *t = &targets[resolution];
+    if (pending) return FND_E_BUSY;
+    if (REG(STATUS) & FND_VPU_STATUS_BUSY) return FND_E_BUSY;
+    if (!enable) return configure_targets(resolution);
+    if (bmc_vram_bytes() < back_color[resolution] + t->height * t->stride) return FND_E_NO_MEDIA;
+    /* A device without DISPLAY_BASE reads back 0. */
+    if (REG(DISPLAY_BASE) == 0u) return FND_E_UNSUPPORTED;
+    if (REG(FIFO_CAPACITY) - REG(FIFO_LEVEL) < 11u) return FND_E_BUSY;
+    doubled = 1;
+    front = 0;
+    REG(DISPLAY_BASE) = color_buffer(0);
+    queue_target(color_buffer(1));
+    /* The hidden buffer may hold another process's frame: clear it. */
+    REG(FIFO_DATA) = FND_VPU_OP_CLEAR | 3u;
+    REG(FIFO_DATA) = 3u;           /* color and depth */
+    REG(FIFO_DATA) = 0u;           /* transparent */
+    REG(FIFO_DATA) = 0x3F800000u;  /* 1.0 */
+    return FND_OK;
+}
+
+static int32_t flip(void) {
+    if (!doubled) return FND_E_BAD_ARG;
+    if (pending) return FND_E_BUSY;
+    if (REG(STATUS) & FND_VPU_STATUS_BUSY) return FND_E_WOULD_BLOCK;
+    front ^= 1u;
+    REG(DISPLAY_BASE) = color_buffer(front);
+    queue_target(color_buffer(front ^ 1u)); /* the FIFO is empty here */
     return FND_OK;
 }
 
@@ -64,6 +115,8 @@ int32_t vpu_open(uint32_t flags) {
     if ((flags & FND_OPEN_WRITE) && bmc_vram_bytes() < target_end(&targets[0])) return FND_E_NO_MEDIA;
     opened = 1;
     pending = 0;
+    doubled = front = 0;
+    resolution = 0;
     rights = flags;
     saved_output = REG(OUTPUT_GP);
     if (flags & FND_OPEN_WRITE) {
@@ -83,6 +136,7 @@ void vpu_close(void) {
         REG(OUTPUT_GP) = saved_output;
     }
     pending = 0;
+    doubled = front = 0;
     opened = 0;
 }
 
@@ -160,6 +214,14 @@ int32_t vpu_call(struct fnd_proc *proc, const fnd_msg *m, fnd_msg *r, uint32_t c
         /* Changing RESOLUTION clears the color and depth planes (spec_VPU §8). */
         return configure_targets(m->a0);
     }
+    case FND_VPU_SET_DOUBLE_BUFFER:
+        if (!(rights & FND_OPEN_WRITE)) return FND_E_ACCESS;
+        if (m->a0 > 1u) return FND_E_BAD_ARG;
+        return set_double_buffer(m->a0);
+    case FND_VPU_FLIP:
+        /* Parked and retried like WAIT_IDLE while the VPU is busy. */
+        if (!(rights & FND_OPEN_WRITE)) return FND_E_ACCESS;
+        return flip();
     case FND_ST_STAT: {
         if (cap < sizeof(fnd_stat_t)) return FND_E_LIMIT;
         fnd_stat_t st = {FND_TYPE_DEVICE, 0x36u, 0, 0, 0, 0};
