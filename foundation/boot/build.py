@@ -3,9 +3,9 @@
     python foundation/boot/build.py OUT [--clang PATH] [-O0|-O1|-O2] [--stop-ticks N]
                                         [--root DIR] [--bin-dir DIR ...] [--disk-blocks N]
 
-The programs (doc/spec_Foundation.md §5.2). Every one is a relocatable WAX v3
-(driver --pie, doc/spec_WAX_v3.md §3.1), which the kernel loads into any free
-RAM, so none of them has an address of its own:
+The programs (doc/spec_Foundation.md §5.2). Every one is a WAX v4 (driver
+--wax4, doc/spec_WAX_v4.md), which is position independent: the kernel loads it
+into any free RAM, so none of them has an address of its own:
 
     init       starts /bin/shell.wax (services/init)
     console    the console service (services/console)
@@ -15,8 +15,8 @@ RAM, so none of them has an address of its own:
     shell      /bin/shell.wax (doc/spec_Foundation_shell.md)
     /bin/*     the standard commands (bin/, §10.3 of the shell spec)
 
-libfnd is the WAL "fnd" 1.3 (/lib/fnd.1.wal, exports in lib/fnd/fnd.exports),
-and the shell and the commands are WAX v3 that import it; fnd_proc_exec
+libfnd is the WAL "fnd" 1.4 (/lib/fnd.1.wal, exports in lib/fnd/fnd.exports),
+and the shell and the commands are WAX v4 that import it; fnd_proc_exec
 reads it from /lib when it starts them (§9.5). init and the services are
 FNDBOOT modules (§11) with libfnd linked in, since the kernel starts them
 before there is an fs.
@@ -134,18 +134,18 @@ def driver(sources, output, args, *extra):
 
 
 def layout(stack=STACK, heap=0):
-    return ["--pie", "--user-stack-size", hex(stack), *(["--heap-hint", hex(heap)] if heap else [])]
+    return ["--user-stack-size", hex(stack), *(["--heap-hint", hex(heap)] if heap else [])]
 
 
 def static(sources, output, args, *extra, stack=STACK, heap=0):
-    """A WAX v3 with libfnd linked in (no imports)."""
-    return driver([*sources, *LIBFND], output, args, "--wax3", "--page-align", *layout(stack, heap), *extra)
+    """A WAX v4 with libfnd linked in (no imports)."""
+    return driver([*sources, *LIBFND], output, args, "--wax4", *layout(stack, heap), *extra)
 
 
 def program(sources, output, args, image_id, fnd, *libs, heap=0, stack=STACK):
-    """A WAX v3 that imports the WAL fnd, and any other WALs in libs."""
+    """A WAX v4 that imports the WAL fnd, and any other WALs in libs."""
     imports = [arg for lib in (fnd, *libs) for arg in ("--import-wal", lib)]
-    return driver(sources, output, args, "--wax3", "--page-align", "--image-id", image_id, *imports,
+    return driver(sources, output, args, "--wax4", "--image-id", image_id, *imports,
                   *layout(stack, heap))
 
 
@@ -306,9 +306,9 @@ def main(argv=None):
     jobs = args.jobs if args.jobs > 0 else (os.cpu_count() or 1)
     pool = ThreadPoolExecutor(max_workers=jobs)
     # Every image below is an independent driver run, except that /bin programs import the fnd WAL.
-    fnd_job = pool.submit(driver, [*LIBFND, LIBFND_PROC, LIBFND_RENAME], root / "lib/fnd.1.wal", args, "--wal",
-                          "--page-align", "--image-id", "fnd",
-                          "--abi-version", "1.3", "--exports", FOUNDATION / "lib/fnd/fnd.exports")
+    fnd_job = pool.submit(driver, [*LIBFND, LIBFND_PROC, LIBFND_RENAME], root / "lib/fnd.1.wal", args, "--wal4",
+                          "--image-id", "fnd",
+                          "--abi-version", "1.4", "--exports", FOUNDATION / "lib/fnd/fnd.exports")
     # /lib/lzma.1.wal: the LZMA SDK adapter (lib/lzma, WAL "lzma" 1.0). Self-contained: it needs
     # no libfnd and no heap, so it adds nothing to the fs heap; programs that import it pass an arena.
     lzma_spec = importlib.util.spec_from_file_location("lzma_build", LZMA_DIR / "build.py")

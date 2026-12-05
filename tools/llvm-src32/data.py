@@ -245,7 +245,7 @@ class _Global:
 
 class DataImage:
     """Two-pass global allocation followed by concrete relocation serialization."""
-    def __init__(self, module, base: int = 0):
+    def __init__(self, module, base: int = 0, skip=()):
         self.module = module
         self.layout = Layout(module)
         self.base = base
@@ -259,9 +259,12 @@ class DataImage:
                 if re.match(r"^(?:[a-z_]+\s+)*(?:alias|ifunc)\b", body):
                     raise CompileError("global aliases and indirect functions are unsupported")
         for value in module.global_variables:
-            self._read_global(value)
+            if value.name not in skip:
+                self._read_global(value)
 
     def _read_global(self, value):
+        if value.linkage.name == "external_weak" and value.is_declaration:
+            return  # WAX v4 weak import; the backend binds or nulls it
         if value.linkage.name not in {"external", "internal", "private", "common"}:
             raise CompileError(f"unsupported linkage {value.linkage.name} for @{value.name}")
         if value.storage_class.name != "default":

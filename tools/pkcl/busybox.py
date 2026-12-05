@@ -30,7 +30,7 @@ ROOT = HERE.parents[1]
 DRIVER = ROOT / "tools/llvm-src32/driver.py"
 PKCL = ROOT / "foundation/lib/pkcl"
 # Slot 5 of the user slots (spec_Foundation.md §5.2) with a 64 KiB user stack.
-LAYOUT = ["--origin", "0x800000", "--stack-top", "0xC00000", "--user-stack-size", "0x20000"]
+LAYOUT = ["--user-stack-size", "0x20000"]
 
 
 def run(command, cwd=None, log=None, check=True):
@@ -183,7 +183,7 @@ def link(args, irs, out: Path):
     command = [sys.executable, str(DRIVER), *map(str, irs), *map(str, sources), *map(str, extra), args.optimization,
                "-I", str(ROOT / "foundation/include"), "-I", str(ROOT / "sdk/cpt32/include"),
                "-I", str(ROOT / "foundation/include/pkcl-posix"), "-D", "PKCL_LIBC",
-               *driver_args(args), "-j", str(args.jobs), "--entry", "pkcl_start", "--wax3", "--page-align",
+               *driver_args(args), "-j", str(args.jobs), "--entry", "pkcl_start", "--wax4",
                "--image-id", "busybox", "--import-wal", str(args.fnd_wal), *LAYOUT, "-o", str(out / "busybox.wax")]
     result = run(command, check=False)
     print((result.stdout + result.stderr).strip()[-1500:])

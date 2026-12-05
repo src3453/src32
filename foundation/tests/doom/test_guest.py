@@ -29,8 +29,8 @@ class DoomGuestTests(unittest.TestCase):
         guest = cls.work / 'limits.wax'
         command = [sys.executable, str(ROOT / 'tools/llvm-src32/driver.py'),
                    str(Path(__file__).with_name('limits.c')), '-I', str(ROOT / 'foundation/include'),
-                   '-I', str(ROOT / 'sdk/cpt32/include'), '--entry', 'main', '-O1', '--wax3',
-                   '--pie', '--page-align', '--heap-hint', '0x400000', '--import-wal',
+                   '-I', str(ROOT / 'sdk/cpt32/include'), '--entry', 'main', '-O1', '--wax4',
+                   '--heap-hint', '0x400000', '--import-wal',
                    str(cls.build / 'boot/root/lib/fnd.1.wal'), '-o', str(guest)]
         if os.environ.get('CLANG'):
             command += ['--clang', os.environ['CLANG']]

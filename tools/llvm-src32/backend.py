@@ -5,6 +5,8 @@ are assigned to R13..R27 by a linear scan when they fit (see
 `_Function.allocate_registers`).  Only the private stack ABI described here is
 used: caller arguments are successive big-endian words at SP, FP points at the
 saved FP/LR pair, and scalar results are returned in R1 (low), R2 (high).
+WAX v4 call ABI 2 (abi2.py, doc/spec_WAX_v4.md §11) uses the same stack
+layout with R30 = module DATA base, PC-relative code and function descriptors.
 Between functions of one module R13..R27 are callee-saved: a function saves
 the ones it uses in its frame and restores them before returning.
 This is also the argument and result layout of WAX v3 call ABI 1
@@ -18,6 +20,7 @@ from dataclasses import dataclass
 
 from llvmlite import binding as llvm
 
+import abi2
 import fp
 from data import CompileError, DataImage, Layout, parse_type, split_top, symbol
 from irview import ModuleView
@@ -37,6 +40,9 @@ _SETJMP_NAMES = ("setjmp", "_setjmp", "__builtin_setjmp", "longjmp", "_longjmp",
 _SUPERVISOR_INTRINSICS = ("cpt32_halt", "cpt32_mfsr", "cpt32_mtsr",
                           "cpt32_run_user", "cpt32_return_to_kernel", "cpt32_ctx_resume")
 _KERNEL_CONTEXT = "__llvm_src32_kernel_context"
+# WAX v4: a runtime library that wants the startup information (to run FINI
+# when the program exits) defines or exports this; the startup code calls it.
+_RUNTIME_START = "fnd_runtime_start"
 # Trap frame passed to syscall_dispatch: word 0 = CAUSE, word n = Rn
 # (word 28 is unused and reads 0). 128 bytes, plus 8 bytes for the argument.
 _TRAP_FRAME = 128
@@ -102,7 +108,8 @@ class _Fixup:
 
 
 class _Code:
-    def __init__(self, origin, pic=False):
+    def __init__(self, origin, pic=False, relocatable=False):
+        self.relocatable = relocatable  # call ABI 2: lengths settle in abi2.finish
         self.lines = [f".ORG 0x{origin:08X}"]
         self.pc = origin
         self.labels = {}
@@ -135,6 +142,8 @@ class _Code:
                 return
             self.emit(f"LDIH R{reg}, 0x{value >> 16:04X}")
             self.emit(f"LDIL R{reg}, 0x{value & 65535:04X}")
+        elif self.relocatable:
+            self.pseudo("addr", reg, value)
         else:
             self.fixups.append(_Fixup(len(self.lines), reg, value))
             self.emit(f"LDIH R{reg}, 0")
@@ -143,7 +152,14 @@ class _Code:
                 # resolve() makes this ADD R30 when the value is an address.
                 self.emit(f"ADD R{reg}, R{reg}, R0")
 
+    def pseudo(self, kind, register, expression):
+        self.lines.append(abi2.Pseudo(kind, register, expression, abi2.LONG[kind]))
+        self.pc += 4 * abi2.LONG[kind]
+
     def jump(self, label):
+        if self.relocatable:
+            self.pseudo("jump", None, label)
+            return
         self.imm(12, ("label", label))
         self.emit("JR R12")
 
@@ -248,8 +264,12 @@ class _Function:
             if arg not in self.regs:
                 self.slots[arg] = self.allocate(self.storage(arg.type))
             self.fixed_bytes += self.storage(arg.type)
-        # The caller's R30 across calls to imported functions (call ABI 1).
-        self.saved_origin = self.allocate(4) if owner.imports else None
+        # The caller's R30 across calls that may change it: imported functions
+        # (call ABI 1), and under call ABI 2 also every indirect call.
+        self.saved_origin = self.allocate(4) if owner.imports or owner.abi2 else None
+        definition = str(function).split("\n")
+        definition = next((line for line in definition if line.startswith("define ")), "")
+        self.signed_return = owner.abi2 and re.search(r"\bsignext\b", definition.split("@", 1)[0]) is not None
         for block in self.blocks:
             for inst in block.instructions:
                 if not inst.is_void and inst not in self.regs:
@@ -286,7 +306,8 @@ class _Function:
             return False
         target = list(inst.operands)[-1]
         if target.value_kind != llvm.ValueKind.function:
-            return False
+            # A descriptor may lead into another module (call ABI 2).
+            return self.owner.abi2 and target.value_kind != llvm.ValueKind.inline_asm
         name = target.name
         return (name in _SETJMP_NAMES or name in _CONTEXT_CALLS
                 or self.owner.imports.get(name) == "function")
@@ -491,6 +512,9 @@ class _Function:
             self.c.mem("LD", reg, 29, self.slots[value] + 4 * word)
             return
         if value.is_function or value.is_global or value.value_kind in (llvm.ValueKind.function, llvm.ValueKind.global_variable):
+            if self.owner.abi2:
+                self.load_symbol(value, reg)
+                return
             imported = self.owner.imports.get(value.name)
             if imported == "function":
                 self.fail(f"the address of imported function @{value.name} is a module descriptor, "
@@ -504,9 +528,17 @@ class _Function:
             return
         if not value.is_constant:
             self.fail(f"cannot materialize value {value}")
-        if value.value_kind in (llvm.ValueKind.undef_value, llvm.ValueKind.poison_value):
+        if value.value_kind in (llvm.ValueKind.undef_value, llvm.ValueKind.poison_value) or (
+                self.owner.abi2 and value.value_kind == llvm.ValueKind.constant_pointer_null):
             # Choosing zero is a valid concrete refinement of undef/poison.
             self.c.imm(reg, 0)
+        elif self.owner.abi2 and value.value_kind not in (llvm.ValueKind.constant_fp, llvm.ValueKind.constant_int):
+            self.owner.need_references(str(value))
+            if bits:
+                shift = 32 if bits > 32 and word == 0 else 0
+                self.c.imm(reg, ("constant", str(value), shift))
+            else:
+                self.c.imm(reg, ("bytes", (value.type, str(value), word * 4)))
         elif bits:
             shift = 32 if bits > 32 and word == 0 else 0
             if value.value_kind == llvm.ValueKind.constant_fp:
@@ -517,6 +549,20 @@ class _Function:
                 self.c.imm(reg, ("constant", str(value), shift))
         else:
             self.c.imm(reg, ("bytes", (value.type, str(value), word * 4)))
+
+    def load_symbol(self, value, reg):
+        """The address a function or global name stands for under call ABI 2:
+        a function's is that of its descriptor (spec_WAX_v4.md §11.2)."""
+        name = value.name
+        if name in self.owner.imports:
+            self.owner.need_import(name)
+            self.c.imm(reg, ("got", name))
+        elif name in self.owner.weak_null:
+            self.c.imm(reg, 0)
+        else:
+            if name in self.owner.definitions:
+                self.owner.need_descriptor(name)
+            self.c.imm(reg, ("constant", "@" + self.quote_name(name)))
 
     @staticmethod
     def quote_name(name):
@@ -591,6 +637,8 @@ class _Function:
         for arg in self.fn.arguments:
             for w in range(self.storage(arg.type) // 4):
                 c.mem("LD", 1, 29, offset + 4 * w)
+                if self.owner.abi2 and 0 < _bits(arg.type) < 32:
+                    self.narrow(1, _bits(arg.type))  # the caller may have sign-extended it
                 self.store(arg, 1, w)
             offset += self.storage(arg.type)
         for block in self.blocks:
@@ -606,7 +654,12 @@ class _Function:
         c.mem("LD", 29, 28)
         c.add_const(28, 28, 8)
         c.emit("JR R31")
-        self.owner.extents[self.fn.name] = (start, c.pc)
+        if self.owner.abi2:
+            end = symbol(self.fn.name) + "_end"  # offsets are known after relaxation
+            c.label(end)
+            self.owner.extents[self.fn.name] = (symbol(self.fn.name), end)
+        else:
+            self.owner.extents[self.fn.name] = (start, c.pc)
 
     def edge(self, source, target):
         # All reads precede all writes, including cycles such as a<-b,b<-a.
@@ -654,6 +707,8 @@ class _Function:
                     self.load(args[0], 1, 1)
                 else:
                     self.load(args[0])
+                    if self.signed_return:
+                        self.signed(1, _bits(args[0].type))
             c.jump(self.epilogue)
         elif op == "br":
             if len(args) == 1:
@@ -767,8 +822,11 @@ class _Function:
                     self.load(argument, 1, word)
                     c.mem("ST", 1, 28, offset + word * 4)
             offset += size
-        c.imm(12, ("constant", "@" + self.quote_name(name)))
-        c.emit("JALR R12")
+        if self.owner.abi2:
+            c.pseudo("call", None, symbol(name))
+        else:
+            c.imm(12, ("constant", "@" + self.quote_name(name)))
+            c.emit("JALR R12")
         c.add_const(28, 28, total)
 
     def store_result(self, inst):
@@ -1360,7 +1418,7 @@ class _Function:
         imported = name and self.owner.imports.get(name)
         if imported == "object":
             self.fail(f"@{name} is imported as an object, not a function")
-        if name and not imported:
+        if name and not imported and name not in self.owner.weak_null:
             if name not in self.owner.definitions:
                 self.fail(f"undefined external function @{name}; freestanding modules must provide a definition")
         if not inst.is_void and self.storage(inst.type) > 8:
@@ -1386,7 +1444,7 @@ class _Function:
                 arg_bytes = _round(arg_bytes, min(8, self.layout.align(value.type)))
             offsets.append(arg_bytes)
             arg_bytes += self.storage(value.type)
-        if imported and fixed is not None:
+        if imported and fixed is not None and not self.owner.abi2:
             self.fail("variadic functions cannot cross a module boundary")
         total, copies = arg_bytes, {}
         for index, ty in byvals.items():
@@ -1406,8 +1464,25 @@ class _Function:
             else:
                 for word in range(self.storage(value.type) // 4):
                     self.load(value, 1, word)
+                    if (self.owner.abi2 and 0 < _bits(value.type) < 32 and index < len(call_args)
+                            and re.search(r"\bsignext\b", _mask_identifiers(call_args[index]))):
+                        self.signed(1, _bits(value.type))
                     c.mem("ST", 1, 28, offset + word * 4)
-        if imported:
+        if self.owner.abi2:
+            if imported and byvals:
+                self.fail("by-value aggregate arguments cannot cross a module boundary")
+            if name and name in self.owner.definitions and not imported:
+                c.pseudo("call", None, symbol(name))
+            else:
+                if imported:
+                    self.owner.need_import(name)
+                    c.imm(12, ("got", name))
+                elif name:
+                    c.imm(12, 0)  # a weak function that nothing defines
+                else:
+                    self.load(target, 12)
+                self.descriptor_call()
+        elif imported:
             if byvals:
                 self.fail("by-value aggregate arguments cannot cross a module boundary")
             # Call ABI 1 inter-module call: read both descriptor words, save
@@ -1430,6 +1505,17 @@ class _Function:
             else:
                 self.narrow(1, _bits(inst.type) or 32)
                 self.store(inst)
+
+    def descriptor_call(self):
+        """Calls the function whose descriptor R12 points at: enter with R30 =
+        its module's DATA base and restore ours (spec_WAX_v4.md §11.2)."""
+        c = self.c
+        c.mem("ST", _ORIGIN, 29, self.saved_origin)
+        c.mem("LD", 11, 12, 4)
+        c.mem("LD", 12, 12)
+        c.move(_ORIGIN, 11)
+        c.emit("JALR R12")
+        c.mem("LD", _ORIGIN, 29, self.saved_origin)
 
     def constant_operand(self, value, what, valid):
         if value.value_kind != llvm.ValueKind.constant_int:
@@ -1454,10 +1540,14 @@ class _Function:
             self.load(values[0], 3)
             c.mem("ST", 28, 3, 0)
             c.mem("ST", 29, 3, 4)
+            if self.owner.abi2:
+                c.mem("ST", _ORIGIN, 29, self.saved_origin)  # longjmp may come from another module
             c.imm(2, ("label", resume))
             c.mem("ST", 2, 3, 8)
             c.imm(1, 0)
             c.label(resume)
+            if self.owner.abi2:
+                c.mem("LD", _ORIGIN, 29, self.saved_origin)
             self.store(inst)
             return
         if len(values) != 2:
@@ -2204,13 +2294,17 @@ class _Function:
 class _Module:
     def __init__(self, module, origin, stack_top, entry, protected=False, data_origin=None,
                  pic=False, imports=None, exit_syscall=0, page_align=False, prunable=None,
-                 zero_last=False):
+                 zero_last=False, abi=1, exports=()):
+        self.abi2 = abi == 2
+        self.exports = list(exports)
+        # Call ABI 2: what needs a descriptor or an import word, in order of use.
+        self.descriptors, self.used_imports, self.weak_imports, self.weak_null = {}, {}, set(), set()
         self.module = module
         self.page_align = page_align
         self.layout = Layout(module)
-        self.image = DataImage(module)
+        self.image = DataImage(module, skip=abi2.SPECIAL_GLOBALS if self.abi2 else ())
         self.zero_last = zero_last
-        self.code = _Code(origin, pic)
+        self.code = _Code(origin, pic, relocatable=self.abi2)
         self.view = ModuleView(module)
         self.definitions = self.view.definitions
         # Runtime-library functions (the driver names them) are emitted only
@@ -2223,6 +2317,10 @@ class _Module:
         # name -> "function" or "object": symbols bound through 8-byte
         # import descriptors (doc/spec_WAX_v3.md §4.3), in slot order.
         self.imports = dict(imports or {})
+        if self.abi2:
+            for value in list(module.functions) + list(module.global_variables):
+                if value.is_declaration and value.linkage.name == "external_weak":
+                    (self.weak_imports if value.name in self.imports else self.weak_null).add(value.name)
         self.exit_syscall = exit_syscall
         self.slots = {}
         self.extents = {}
@@ -2249,6 +2347,19 @@ class _Module:
                 for inst in block.instructions:
                     pending.extend(fp.instruction_routines(inst))
         return {name: self.definitions[name] for name in self.definitions if name in live}
+
+    def need_descriptor(self, name):
+        self.descriptors.setdefault(name, True)
+
+    def need_import(self, name):
+        self.used_imports.setdefault(name, True)
+
+    def need_references(self, text):
+        for name in abi2.references(text):
+            if name in self.definitions:
+                self.need_descriptor(name)
+            elif name in self.imports:
+                self.need_import(name)
 
     def slot_label(self, name):
         return "__llvm_src32_import_" + symbol(name)
@@ -2383,8 +2494,11 @@ class _Module:
             if name in self.definitions or any(g.name == name and not g.is_declaration
                                                for g in self.module.global_variables):
                 raise CompileError(f"@{name} is both defined and imported")
-            if kind == "function" and not any(f.name == name for f in self.module.functions):
+            if (kind == "function" and name != _RUNTIME_START
+                    and not any(f.name == name for f in self.module.functions)):
                 raise CompileError(f"imported function @{name} is not declared")
+        if self.abi2:
+            return self.compile_abi2()
         if self.entry is None:
             # A library (WAL) has no startup code or process entry.
             self.emit_functions()
@@ -2525,6 +2639,89 @@ class _Module:
             raise CompileError("cpt32_ctx_resume requires a kernel_trap definition")
         return self.finish(functions)
 
+    def compile_abi2(self):
+        for handler in ("irqc_dispatch", "syscall_dispatch", "kernel_trap"):
+            if handler in self.definitions:
+                raise CompileError(f"{handler} needs supervisor mode; WAX v4 images are user programs")
+        if self.entry is not None:
+            if self.entry not in self.definitions:
+                raise CompileError(f"entry function @{self.entry} is not defined")
+            entry = self.definitions[self.entry]
+            arguments = [str(a.type) for a in entry.arguments]
+            if arguments not in ([], ["i32"], ["ptr"]):
+                raise CompileError("a WAX v4 entry takes no arguments or the startup information pointer")
+            if str(entry.global_value_type.get_function_return()) not in ("void", "i32"):
+                raise CompileError("freestanding entry must return i32 or void")
+            self.emit_start2()
+        self.emit_functions()
+        self.info2 = {}
+        return abi2.finish(self, self.info2)
+
+    def emit_start2(self):
+        """The WAX v4 entry (spec_WAX_v4.md §9, §11.3): USP, R30 and R1 = the
+        startup information are set by the OS. Runs INIT, main and FINI."""
+        c = self.code
+        c.label("__llvm_src32_start")
+        c.move(29, 0)
+        # [0..7] outgoing arguments, 8 startup information, 12 main's result,
+        # 16 list position, 20 R30.
+        c.add_const(28, 28, -24)
+        c.mem("ST", 1, 28, 8)
+        hook = _RUNTIME_START in self.imports or _RUNTIME_START in self.definitions
+        if hook:
+            # exit() in the runtime library runs FINI too.
+            c.mem("ST", 1, 28, 0)
+            if _RUNTIME_START in self.imports:
+                self.need_import(_RUNTIME_START)
+                c.imm(12, ("got", _RUNTIME_START))
+                c.mem("ST", _ORIGIN, 28, 20)
+                c.mem("LD", 11, 12, 4)
+                c.mem("LD", 12, 12)
+                c.move(_ORIGIN, 11)
+                c.emit("JALR R12")
+                c.mem("LD", _ORIGIN, 28, 20)
+            else:
+                c.pseudo("call", None, symbol(_RUNTIME_START))
+        self.emit_function_list(4)  # init
+        c.mem("LD", 1, 28, 8)
+        c.mem("ST", 1, 28, 0)
+        c.mem("ST", 0, 28, 4)
+        c.pseudo("call", None, symbol(self.entry))
+        c.mem("ST", 1, 28, 12)
+        self.emit_function_list(12)  # fini (exit() goes through the runtime hook)
+        c.mem("LD", 1, 28, 12)
+        c.emit(f"SYSCALL {self.exit_syscall}")
+        stop = c.fresh("stop")
+        c.label(stop)
+        c.jump(stop)
+
+    def emit_function_list(self, offset):
+        """Calls each function of the (count, array) pair at offset in the
+        startup information."""
+        c = self.code
+        loop, done = c.fresh("list_loop"), c.fresh("list_done")
+        c.mem("ST", 0, 28, 16)
+        c.label(loop)
+        c.mem("LD", 1, 28, 8)
+        c.mem("LD", 2, 1, offset)  # count
+        c.mem("LD", 3, 28, 16)
+        c.emit(f"BEQ R2, R3, {done}")
+        c.mem("LD", 2, 1, offset + 4)  # array of function pointers
+        c.emit("ADD R4, R3, R3")
+        c.emit("ADD R4, R4, R4")
+        c.emit("ADD R2, R2, R4")
+        c.emit("ADDI R3, R3, 1")
+        c.mem("ST", 3, 28, 16)
+        c.mem("LD", 12, 2)
+        c.mem("ST", _ORIGIN, 28, 20)
+        c.mem("LD", 11, 12, 4)
+        c.mem("LD", 12, 12)
+        c.move(_ORIGIN, 11)
+        c.emit("JALR R12")
+        c.mem("LD", _ORIGIN, 28, 20)
+        c.jump(loop)
+        c.label(done)
+
     def emit_functions(self):
         for function in self.live.values():
             linkage = function.linkage.name
@@ -2628,7 +2825,7 @@ class _Module:
 
 def compile_module(module, *, origin=0, stack_top=0x00100000, entry="main", protected=False, info=None,
                    data_origin=None, pic=False, imports=None, exit_syscall=0, page_align=False,
-                   prunable=None, zero_last=False, probe=0):
+                   prunable=None, zero_last=False, probe=0, abi=1, exports=()):
     """Lower an official llvmlite ModuleRef into standalone SRC32 assembly.
 
     The module is verified by LLVM, keeps its big-endian 32-bit target layout,
@@ -2659,6 +2856,10 @@ def compile_module(module, *, origin=0, stack_top=0x00100000, entry="main", prot
         raise CompileError("origin must be a word-aligned 32-bit address")
     if not 8 <= stack_top <= 0xFFFFFFF8 or stack_top % 8:
         raise CompileError("stack top must be an 8-byte-aligned 32-bit address")
+    if abi not in (1, 2):
+        raise CompileError("unsupported call ABI")
+    if abi == 2 and (origin or pic or data_origin is not None or not protected or probe):
+        raise CompileError("call ABI 2 images are position independent user programs and libraries")
     if pic and (origin or data_origin is not None or not protected):
         raise CompileError("position-independent code needs origin 0, a protected program "
                            "and no ROM data origin")
@@ -2673,9 +2874,13 @@ def compile_module(module, *, origin=0, stack_top=0x00100000, entry="main", prot
         raise CompileError(f"LLVM verification failed: {exc}") from exc
     try:
         compiled = _Module(module, origin, stack_top, entry, protected, data_origin, pic, imports,
-                           exit_syscall, page_align, prunable, zero_last)
+                           exit_syscall, page_align, prunable, zero_last, abi, exports)
         compiled.probe = probe
         assembly = compiled.compile()
+        if abi == 2:
+            if info is not None:
+                info.update(compiled.info2)
+            return assembly
         if info is not None:
             info["data_start"] = compiled.data_start
             info["extents"] = compiled.extents

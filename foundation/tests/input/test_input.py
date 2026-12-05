@@ -23,9 +23,9 @@ class InputTests(unittest.TestCase):
         guest = cls.work / 'inputcheck.wax'
         command = [sys.executable, str(ROOT / 'tools/llvm-src32/driver.py'), str(HERE / 'guest.c'),
                    '-I', str(ROOT / 'foundation/include'), '-I', str(ROOT / 'sdk/cpt32/include'),
-                   '-O1', '--wax3', '--page-align', '--image-id', 'test.input',
+                   '-O1', '--wax4', '--image-id', 'test.input',
                    '--import-wal', str(cls.work / 'root/lib/fnd.1.wal'),
-                   '--origin', '0x800000', '--stack-top', '0xC00000', '-o', str(guest)]
+                   '-o', str(guest)]
         if os.environ.get('CLANG'):
             command += ['--clang', os.environ['CLANG']]
         subprocess.run(command, check=True, capture_output=True, text=True, timeout=120)

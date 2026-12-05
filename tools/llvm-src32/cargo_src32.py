@@ -23,6 +23,7 @@ Options this script takes (the rest go to driver.py unchanged):
   --cargo PATH           Cargo executable (default: CARGO, then PATH)
   --emit-rust-ir PATH    also copy the post-LTO IR there
   --foundation-wal WAL   a Foundation program: shorthand for the driver options
+                         --wax4 --import-wal WAL, or for a v3 WAL
                          --wax3 --page-align --pie --import-wal WAL (WAL is the
                          built /lib/fnd.1.wal, OUT/root/lib/fnd.1.wal of
                          foundation/boot/build.py)
@@ -202,8 +203,11 @@ def run(args, driver_args: list[str]) -> int:
         if not args.foundation_wal.is_file():
             raise CargoError(f"--foundation-wal: {args.foundation_wal} not found; build Foundation first "
                              "(python foundation/boot/build.py OUT)")
-        driver_args = ["--wax3", "--page-align", "--pie", "--import-wal", str(args.foundation_wal.resolve()),
-                       *driver_args]
+        # The program has the format, and so the call ABI, of the WAL it imports.
+        with args.foundation_wal.open("rb") as wal:
+            version = int.from_bytes(wal.read(6)[4:], "big")
+        output = ["--wax4"] if version == 4 else ["--wax3", "--page-align", "--pie"]
+        driver_args = [*output, "--import-wal", str(args.foundation_wal.resolve()), *driver_args]
     if args.target_dir:
         target_dir = args.target_dir.resolve()
     else:

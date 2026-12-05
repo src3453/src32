@@ -165,7 +165,7 @@ IRQ の focused test は `python -m unittest discover -s foundation/tests/irq -v
 | `kernel/blk.c` | `blk_io`（§10.4）。IDC と DMAC ch0、IDC 割り込み（IRQ2）で要求を 1 つずつ FIFO で処理 |
 | `kernel/fb.c`, `include/foundation/fb.h` | カーネル `/dev/fb0` ドライバとC helper（API §9.1）。ビットマップとCLUT |
 | `kernel/fndboot.c` | FNDBOOT のモジュール表の検査と、同梱モジュールの起動（§11） |
-| `include/foundation/api.h`, `fnd.h`, `lib/fnd/` | libfnd（[API 仕様 §11](../doc/spec_Foundation_API.md)）のうち、今あるもの。WAL「fnd」1.3（`/lib/fnd.1.wal`）としてビルドし、export は `lib/fnd/fnd.exports`。1.1はディレクトリ列挙・作成/削除・file delete/sync、1.2は `fnd_proc_fork` を追加、1.3は環境変数（`fnd_envc`、`fnd_env`、`fnd_exec_t.envp`）を追加 |
+| `include/foundation/api.h`, `fnd.h`, `lib/fnd/` | libfnd（[API 仕様 §11](../doc/spec_Foundation_API.md)）のうち、今あるもの。WAL「fnd」1.4（`/lib/fnd.1.wal`、WAL v4）としてビルドし、export は `lib/fnd/fnd.exports`。1.4は `fnd_runtime_start`（v4 の起動情報の受け渡し）を追加、1.1はディレクトリ列挙・作成/削除・file delete/sync、1.2は `fnd_proc_fork` を追加、1.3は環境変数（`fnd_envc`、`fnd_env`、`fnd_exec_t.envp`）を追加 |
 | `services/console/` | console サービス（API 仕様 §8、PCG と PeC キーボード） |
 | `services/disk/` | disk サービス（`blk_io` を fs に IPC で渡す。プロトコルは `disk.h`） |
 | `fs/` | fs サービス（FS2 と DSFS、VFS、API 仕様 §5〜§7 のプロトコル）。次の節 |
@@ -199,7 +199,7 @@ IRQ の focused test は `python -m unittest discover -s foundation/tests/irq -v
 
 起動すると、カーネルが console、disk、fs、init を起動し、init が `/bin/shell.wax` を起動します（どれも再配置可能な WAX で、空いているアリーナに置かれます）。シェルは [シェル仕様](../doc/spec_Foundation_shell.md) 0.2 のディスパッチャで、`cd`、`set`、`exit`、`help` 以外のコマンドは `PATH`（既定 `/bin`）から `<name>.wax` を探し、`fnd_proc_exec` で起動して終了を待ちます。
 
-- **libfnd の共有**：シェルと `/bin` のコマンドは、libfnd を WAL「fnd」1.2（`/lib/fnd.1.wal`）として import する WAX v3 です。コマンドは 1 つ約 9 KiB です（静的リンクでは約 38 KiB でした）。init と各サービスは、fs より先にカーネルが起動するので、libfnd を静的にリンクした PROTECTED WAX v2 です。
+- **libfnd の共有**：シェルと `/bin` のコマンドは、libfnd を WAL「fnd」1.4（`/lib/fnd.1.wal`）として import する WAX v4 です。init と各サービスは、fs より先にカーネルが起動するので、libfnd を静的にリンクした WAX v4 です。カーネルだけが WAX v2 です（[WAX v4 §15](../doc/spec_WAX_v4.md#15-移行と未決事項)）。
 - **できること**：字句と構文（§3、§4）、変数（§5.1）、外部コマンドの解決と起動（§7。パス指定、`PATH`、大文字小文字を区別しない名前）、リダイレクトの解析と `2>&1`、行編集（§9.2）、エラーメッセージ（§11.1）、fault で終わったプロセスの報告。プロンプトは cwd と `> ` です。
 - **まだできないこと**：ワイルドカードとスクリプト（`.fsh`）は `FND_E_UNSUPPORTED` です。`cat`、`cp`、`rm`、`mv`、`mkdir`、`rmdir`、`ls`、`tree`、`hex` は `/bin` にあります（`cp` の同一ファイル検出はパス文字列の比較だけです）。Ctrl+C はシェルの専用スレッドが `CON_BREAK_WAIT` で受け取り、実行中の外部プログラムを `proc_kill` で止めます（`$?` は `FND_E_KILLED`、STDERR に `^C`）。行編集中は保留中の `CON_READ_KEY` が `FND_E_INTERRUPTED` になり、入力中の行を捨てます。組み込みコマンドの中断とスクリプトの入れ子中断は、スクリプト（KAN-19）とともに未実装です。
 - **ファイル**：`/bin` と `/lib` はブートディスク（FS2）上のファイルで、fs サービスが `/` として見せます（次の節）。`boot/build.py` が `OUT/root` に書き出し、それをディスクイメージに入れます。

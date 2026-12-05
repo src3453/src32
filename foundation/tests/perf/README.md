@@ -22,7 +22,7 @@ Tang Console FPGA で Foundation の通常の U-mode プロセスを測るには
 
 ```powershell
 python tools/llvm-src32/driver.py --clang 'C:/Program Files/LLVM/bin/clang.exe' `
-    --wax3 --pie --os foundation --page-align -O1 `
+    --wax4 --os foundation -O1 `
     -I sdk/cpt32/include -I foundation/include `
     foundation/tests/perf/bench_cpu.c -o build/bench-cpu/bench_cpu.wax
 python foundation/boot/build.py target/foundation-cpu-perf `
@@ -75,7 +75,7 @@ CPUモデル、コンパイラ、最適化、反復数、優先度が同じ条�
 cargo build --release --bin src32_testbench
 python foundation/boot/build.py target/perf-emu --clang CLANG
 python tools/llvm-src32/driver.py --clang CLANG foundation/tests/perf/bench_emu.c \
-    -I sdk/cpt32/include -I foundation/include -O1 --wax3 --page-align --pie \
+    -I sdk/cpt32/include -I foundation/include -O1 --wax4 \
     --import-wal target/perf-emu/root/lib/fnd.1.wal -o build/bench-emu/bench_emu.wax
 python foundation/boot/build.py target/perf-emu --clang CLANG --stop-ticks 100000 --bin-dir build/bench-emu
 # disk.img (foundation.img のコピー) と config.yaml を置いたディレクトリで:

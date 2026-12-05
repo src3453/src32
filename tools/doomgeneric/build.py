@@ -60,7 +60,7 @@ def main(argv=None):
                "-D", "CMAP256", "-D", "DOOMGENERIC_RESX=320", "-D", "DOOMGENERIC_RESY=200",
                "--newlib-source", str(args.newlib_source.resolve()), "--newlib-profile", "posix",
                "--newlib-cache", str((args.cache or args.out / "newlib-cache").resolve()),
-               "--entry", "pkcl_start", "--wax3", "--pie", "--page-align", "--image-id", "doom",
+               "--entry", "pkcl_start", "--wax4", "--image-id", "doom",
                "--user-stack-size", "0x20000", "--heap-hint", "0x1800000",
                "--import-wal", str(args.fnd_wal.resolve()), "-o", str(args.out / "doom.wax")]
     if args.clang:

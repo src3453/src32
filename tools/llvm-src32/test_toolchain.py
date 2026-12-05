@@ -1310,7 +1310,7 @@ int main(void) {
             'unsigned lib_f(unsigned);\nunsigned (*volatile f)(unsigned);\n'
             'int main(void) { f = lib_f; return (int)f(1); }\n'))
         self.assertIn('does not match', app('int lib_f(int *);\nint main(void) { return lib_f(0); }\n'))
-        self.assertIn('need --wax3 or --wal', self.driver('app.c', '--import-wal', 'lib.wal', '-o', 'x.wax',
+        self.assertIn('need --wax3, --wal', self.driver('app.c', '--import-wal', 'lib.wal', '-o', 'x.wax',
                                                          success=False).stderr)
 
     def test_kernel_trap_panics_before_first_resume(self):

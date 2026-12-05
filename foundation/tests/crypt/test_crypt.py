@@ -227,8 +227,8 @@ class GuestTests(unittest.TestCase):
             run([sys.executable, LIB / "build.py", out, "--clang", CLANG, "--optimization=-O2"])
             driver = [sys.executable, ROOT / "tools/llvm-src32/driver.py", "--clang", CLANG]
             run([*driver, HERE / "app.c", "-I", ROOT / "foundation/include", "-O1",
-                 "--wax3", "--image-id", "crypt_test", "--import-wal", out / "libcrypt.wal",
-                 "--origin", "0xC00000", "--stack-top", "0x1000000", "--user-stack-size", "0x240000",
+                 "--wax4", "--image-id", "crypt_test", "--import-wal", out / "libcrypt.wal",
+                 "--user-stack-size", "0x240000",
                  "-o", out / "test.wax"])
             lines = ["#include <stdint.h>"]
             for name, path in {"crypt": out / "libcrypt.wal", "test": out / "test.wax"}.items():
@@ -242,8 +242,7 @@ class GuestTests(unittest.TestCase):
             sources = [ROOT / "foundation/kernel" / name for name in
                        ("sched.c", "proc.c", "mm.c", "trap.c", "ipc.c", "fb.c", "sgu.c", "sgc.c", "vpu.c", "pec.c", "input.c", "slink.c", "cnet.c", "cnet_soft.c", "blk.c", "wax.c")]
             run([*driver, HERE / "kernel.c", *sources, "-I", ROOT / "foundation/include",
-                 "-I", ROOT / "sdk/cpt32/include", "-I", out, "-O1", "--origin", "0x10000",
-                 "--stack-top", "0x100000", "-o", out / "kernel.wax"])
+                 "-I", ROOT / "sdk/cpt32/include", "-I", out, "-O1", "-o", out / "kernel.wax"])
             for cpu in ("scalar", "pipeline"):
                 self.assertIn("PASS:", run([bench.resolve(), out / "kernel.wax", "42", "--cpu", cpu,
                                              "--frames", "1200"], cwd=out, timeout=300))

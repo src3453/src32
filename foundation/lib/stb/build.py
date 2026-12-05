@@ -27,7 +27,7 @@ def build(out: Path, fnd: Path, clang: str | None = None, optimization: str = "-
                *(str(HERE / name) for name in SOURCES),
                "-I", str(generated), "-I", str(HERE / "compat"), "-I", str(HERE / "vendor"),
                "-I", str(ROOT / "foundation/include"), optimization,
-               "--wal", "--page-align", "--image-id", "stb", "--abi-version", "1.0",
+               "--wal4", "--image-id", "stb", "--abi-version", "1.0",
                "--exports", str(HERE / "stb.exports"),
                "--import-wal", str(Path(fnd).resolve()),
                "-o", str(out / "libstb.wal")]

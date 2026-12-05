@@ -115,8 +115,8 @@ class GuestTests(unittest.TestCase):
                     run([sys.executable, ROOT / "examples/lzma-wal/build.py", out, "--clang", CLANG,
                          "--optimization=" + opt])
                     run([*driver, HERE / "app.c", "-I", ROOT / "foundation/include", "-I", out, opt,
-                         "--wax3", "--image-id", "lzma_test", "--import-wal", out / "liblzma.wal",
-                         "--origin", "0xC00000", "--stack-top", "0x1000000", "--user-stack-size", "0x240000",
+                         "--wax4", "--image-id", "lzma_test", "--import-wal", out / "liblzma.wal",
+                         "--user-stack-size", "0x240000",
                          "-o", out / "test.wax"])
                     images = {"library": out / "liblzma.wal", "test": out / "test.wax", "demo": out / "lzma-demo.wax"}
                     lines = ["#include <stdint.h>"]
@@ -129,7 +129,7 @@ class GuestTests(unittest.TestCase):
                     run([*driver, HERE / "kernel.c", *(ROOT / "foundation/kernel" / name for name in
                          ("sched.c", "proc.c", "mm.c", "trap.c", "ipc.c", "fb.c", "sgu.c", "sgc.c", "vpu.c", "pec.c", "input.c", "slink.c", "cnet.c", "cnet_soft.c", "blk.c", "wax.c")),
                          "-I", ROOT / "foundation/include", "-I", ROOT / "sdk/cpt32/include", "-I", out,
-                         "-O1", "--origin", "0x10000", "--stack-top", "0x100000", "-o", out / "kernel.wax"])
+                         "-O1", "-o", out / "kernel.wax"])
                     for cpu in ("scalar", "pipeline"):
                         self.assertIn("PASS:", run([bench.resolve(), out / "kernel.wax", "42", "--cpu", cpu,
                                                    "--frames", "1200"], cwd=out, timeout=300))

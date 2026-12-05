@@ -169,7 +169,7 @@ class GuestTests(unittest.TestCase):
             run([sys.executable, ROOT / "tools/llvm-src32/driver.py", "--clang", CLANG, HERE / "guest.c",
                  "-I", ROOT / "foundation/include", "-I", ROOT / "foundation/include/stb-nolibc",
                  "-I", ROOT / "sdk/cpt32/include", "-I", work, "-I", HERE,
-                 "-O1", "--wax3", "--page-align", "--pie", "--user-stack-size", "0x10000", "--image-id", "stbtest",
+                 "-O1", "--wax4", "--user-stack-size", "0x10000", "--image-id", "stbtest",
                  "--import-wal", lib / "fnd.1.wal", "--import-wal", lib / "stb.1.wal",
                  "-o", work / "bin/stbtest.wax"])
             run([*build, "--bin-dir", work / "bin"])

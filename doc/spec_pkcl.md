@@ -50,11 +50,11 @@ pkcl は**ソースを一緒にコンパイルして静的にリンク**しま�
 ```
 python tools/llvm-src32/driver.py app.c foundation/lib/pkcl/*.c \
     -I foundation/include/pkcl -I foundation/include -I sdk/cpt32/include \
-    --entry pkcl_start --wax3 --import-wal root/lib/fnd.1.wal ...
+    --entry pkcl_start --wax4 --import-wal root/lib/fnd.1.wal ...
 ```
 
 - libc なしなら `-I foundation/include/pkcl-nolibc` を先頭に置きます。Newlib を使うときは `--newlib-profile posix`（§9）と `-I foundation/include/pkcl-posix`、`-DPKCL_LIBC` を指定します。
-- WAL `fnd` を import する WAX v3 が基本です。静的 libfnd（WAX v2）でも動きます。
+- WAL `fnd` を import する WAX v4 が基本です。静的 libfnd（WAX v2）でも動きます。
 
 ### 3.3 起動
 

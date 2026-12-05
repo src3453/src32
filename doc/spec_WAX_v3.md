@@ -3,6 +3,7 @@
 Revision 3.1, 2026-10-25. Status: **specified; loaded by the Foundation kernel**. This document
 defines the v3 wire format and the baseline OS loader contract. MUST, MUST NOT
 and MAY are normative. [Japanese translation](ja/spec_WAX_v3.md).
+The next format is [WAX/WAL v4](spec_WAX_v4.md), which Foundation now builds with.
 
 The existing [v2 specification](spec_WAX.md), parsers, assembler output, C
 toolchain and DOS loader retain their current behavior. The Foundation kernel

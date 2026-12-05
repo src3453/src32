@@ -1,6 +1,7 @@
-/* WAX loader core: PROTECTED WAX v2 and WAX/WAL v3 (doc/spec_WAX_v3.md,
- * doc/spec_WAX.md, doc/spec_Foundation.md §5.3, §9.2). Everything here is
- * plain C11 on byte arrays; only wax_load writes outside the launch record. */
+/* WAX loader core: PROTECTED WAX v2, WAX/WAL v3 and v4 (doc/spec_WAX_v4.md,
+ * doc/spec_WAX_v3.md, doc/spec_WAX.md, doc/spec_Foundation.md §5.3, §9.2).
+ * Everything here is plain C11 on byte arrays; only wax_load writes outside
+ * the launch record (and the work area). v4 is in wax4.inc. */
 #include "wax.h"
 
 #define HEADER_V2 64u
@@ -241,6 +242,12 @@ static int add_table(struct spans *s, uint32_t offset, uint32_t count, uint32_t 
     return add_span(s, offset, count * entry_size, size);
 }
 
+struct resolver;
+static enum wax_error parse_v4(struct wax_image *im);
+static int may_provide4(const struct wax_library *lib, const char *id, uint32_t major);
+static enum wax_error place4(struct wax_launch *launch, const struct resolver *r);
+static enum wax_error load4(const struct wax_launch *launch, wax_map_fn map, void *context);
+
 /* --- v2 PROTECTED (doc/spec_WAX.md) --- */
 
 static enum wax_error parse_v2(struct wax_image *im) {
@@ -392,7 +399,10 @@ static enum wax_error parse_v3(struct wax_image *im) {
             return WAX_E_FORMAT;
     }
     const char *own_id = str(im, im->image_id);
-    if (!is_id(own_id) || !is_id(str(im, word(im, 108))))
+    im->os_id = str(im, word(im, 108));
+    im->os_major = word(im, 112);
+    im->os_min_minor = word(im, 116);
+    if (!is_id(own_id) || !is_id(im->os_id))
         return WAX_E_FORMAT;
 
     /* Blocks (§3). */
@@ -538,6 +548,8 @@ static enum wax_error parse(struct wax_image *im, const void *data, uint32_t siz
         return parse_v2(im);
     if (im->version == 3u)
         return parse_v3(im);
+    if (im->version == 4u)
+        return parse_v4(im);
     return WAX_E_UNSUPPORTED;
 }
 
@@ -546,6 +558,17 @@ static enum wax_error parse(struct wax_image *im, const void *data, uint32_t siz
  * reads. */
 enum wax_error wax_inspect(const void *data, uint32_t size, struct wax_info *info) {
     const uint8_t *d = data;
+    if (d && size >= 8u && d[0] == 'W' && d[1] == 'A' && d[2] == 'X' && d[3] == 0 && rd16(d + 4) == 4u) {
+        struct wax_image im;
+        enum wax_error error = parse(&im, data, size);
+        if (error != WAX_OK)
+            return error;
+        info->base = info->low = info->high = 0;
+        info->relocatable = 1;
+        info->stack_size = im.stack_size;
+        info->heap_hint = im.heap_hint;
+        return WAX_OK;
+    }
     if (!d || size < HEADER_V2 || d[0] != 'W' || d[1] != 'A' || d[2] != 'X' || d[3] != 0)
         return WAX_E_FORMAT;
     uint32_t version = rd16(d + 4), base, stack_top, stack_size, blocks, count, entry_size, flags = rd16(d + 10);
@@ -601,16 +624,20 @@ enum wax_error wax_base_addr(const void *data, uint32_t size, uint32_t *base) {
         *base = rd32(d + 24);
         return WAX_OK;
     }
+    if (version == 4u) {
+        *base = 0;
+        return WAX_OK;
+    }
     return WAX_E_UNSUPPORTED;
 }
 
 /* --- launch planning (§4.1, §5, §7) --- */
 
-/* Every v3 image names the same OS ABI, at a minor the OS supports. The
- * call ABI is already 1 (parse_v3). */
+/* Every v3 and v4 image names the same OS ABI, at a minor the OS supports.
+ * The call ABI follows from the version (parse). */
 static int abi_ok(const struct wax_image *im, const struct wax_target *target) {
-    return str_eq(str(im, word(im, 108)), target->os_id) && word(im, 112) == target->os_major &&
-           word(im, 116) <= target->os_minor;
+    return str_eq(im->os_id, target->os_id) && im->os_major == target->os_major &&
+           im->os_min_minor <= target->os_minor;
 }
 
 static enum wax_error fail(struct wax_launch *launch, enum wax_error error, uint32_t image,
@@ -650,8 +677,8 @@ static int may_provide(const struct wax_library *lib, const char *id, uint32_t m
     return 0;
 }
 
-/* Provider selection: among the libraries that validate as a WAL with this
- * image_id and abi_major, the highest abi_minor; the first one listed wins a
+/* Provider selection: among the libraries that validate as a WAL of the
+ * executable's version with this image_id and abi_major, the highest abi_minor; the first one listed wins a
  * tie. The choice does not depend on min_minor, so combining minor
  * requirements by maximum is a check against the chosen instance. */
 static enum wax_error resolve(struct resolver *r, uint32_t index) {
@@ -677,18 +704,23 @@ static enum wax_error resolve(struct resolver *r, uint32_t index) {
             if (launch->count == WAX_MAX_IMAGES)
                 return fail(launch, WAX_E_RESOURCE_LIMIT, index, d, id);
             struct wax_image *chosen = &launch->image[j];
-            int found = 0;
+            uint32_t version = launch->image[0].version; /* one call ABI per graph */
+            int found = 0, other_abi = 0;
             for (uint32_t c = 0; c < r->lib_count; ++c) {
                 struct wax_image candidate;
-                if (!may_provide(&r->libs[c], id, major) ||
+                if (version == 4u && may_provide(&r->libs[c], id, major))
+                    other_abi = 1;
+                if (!(version == 4u ? may_provide4 : may_provide)(&r->libs[c], id, major) ||
                     parse(&candidate, r->libs[c].data, r->libs[c].size) != WAX_OK ||
-                    candidate.version != 3u || candidate.type != TYPE_WAL ||
+                    candidate.version != version || candidate.type != TYPE_WAL ||
                     candidate.abi_major != major || !str_eq(str(&candidate, candidate.image_id), id))
                     continue;
                 if (!found || candidate.abi_minor > chosen->abi_minor)
                     *chosen = candidate;
                 found = 1;
             }
+            if (!found && other_abi)
+                return fail(launch, WAX_E_ABI_MISMATCH, index, d, id);
             if (!found || chosen->abi_minor < minor)
                 return fail(launch, WAX_E_DEPENDENCY_MISSING, index, d, id);
             if (!abi_ok(chosen, r->target))
@@ -730,11 +762,18 @@ static enum wax_error check_imports(struct wax_launch *launch) {
             const struct wax_image *provider = &launch->image[im->dep_image[word(im, e)]];
             const char *name = str(im, word(im, e + 4));
             uint32_t x = find_export(provider, name), kind = word(im, e + 8);
-            if (!x)
+            /* Where signature and size sit in the two versions' entries. */
+            int v4 = im->version == 4u;
+            uint32_t signature = e + (v4 ? 16u : 20u), len = e + (v4 ? 12u : 16u);
+            if (!x) {
+                if (v4 && (word(im, e + 20) & 1u))
+                    continue; /* weak */
                 return fail(launch, WAX_E_SYMBOL_MISSING, i, k, name);
+            }
             if (word(provider, x + 4) != kind ||
-                (kind == KIND_FUNCTION ? !str_eq(str(im, word(im, e + 20)), str(provider, word(provider, x + 16)))
-                                       : word(im, e + 16) != word(provider, x + 12)))
+                (kind == KIND_FUNCTION
+                     ? !str_eq(str(im, word(im, signature)), str(provider, word(provider, x + (v4 ? 20u : 16u))))
+                     : word(im, len) != word(provider, x + (v4 ? 16u : 12u))))
                 return fail(launch, WAX_E_SYMBOL_MISMATCH, i, k, name);
         }
     }
@@ -848,12 +887,14 @@ enum wax_error wax_plan(struct wax_launch *launch, const void *data, uint32_t si
         return error;
     if (exe->type != TYPE_WAX)
         return WAX_E_FORMAT;
-    if (exe->version == 3u && !abi_ok(exe, target))
+    if (exe->version >= 3u && !abi_ok(exe, target))
         return WAX_E_ABI_MISMATCH;
     exe->origin = exe->base;
     launch->delta = 0;
     launch->heap_hint = exe->heap_hint;
-    if (exe->relocatable && target->load_base) {
+    launch->startup = 0;
+    launch->work = target->work_size >= WAX_LZMA_WORK ? target->work : 0;
+    if (exe->version != 4u && exe->relocatable && target->load_base) {
         /* §3.1: the stack moves with the image. */
         if (target->load_base < exe->stack_size || (target->load_base & 3u) ||
             exe->span > CPU_RESERVED - target->load_base)
@@ -867,9 +908,15 @@ enum wax_error wax_plan(struct wax_launch *launch, const void *data, uint32_t si
     r.lib_count = lib_count;
     r.target = target;
     r.ordered = 0;
-    if ((error = resolve(&r, 0)) != WAX_OK || (error = check_imports(launch)) != WAX_OK ||
-        (error = place(launch, &r)) != WAX_OK || (error = plan_regions(launch)) != WAX_OK)
+    if ((error = resolve(&r, 0)) != WAX_OK || (error = check_imports(launch)) != WAX_OK)
         return error;
+    for (uint32_t i = 0; i < r.ordered; ++i)
+        launch->order[i] = r.order[i];
+    if (exe->version == 4u)
+        return place4(launch, &r);
+    if ((error = place(launch, &r)) != WAX_OK || (error = plan_regions(launch)) != WAX_OK)
+        return error;
+    launch->ugp = exe->origin;
     launch->entry = exe->origin + exe->entry_offset;
     launch->stack_top = exe->stack_top + launch->delta;
     launch->stack_size = exe->stack_size;
@@ -881,8 +928,14 @@ enum wax_error wax_rebase(struct wax_launch *launch, uint32_t shift) {
         if (launch->image[i].align > 1u && (shift & (launch->image[i].align - 1u)))
             return WAX_E_FORMAT;
     }
-    for (uint32_t i = 0; i < launch->count; ++i)
+    for (uint32_t i = 0; i < launch->count; ++i) {
         launch->image[i].origin += shift;
+        launch->image[i].text_at += shift;
+        launch->image[i].data_at += shift;
+    }
+    launch->ugp += shift;
+    if (launch->startup)
+        launch->startup += shift;
     for (uint32_t i = 0; i < launch->region_count; ++i) {
         launch->region[i].start += shift;
         launch->region[i].end += shift;
@@ -964,6 +1017,19 @@ static void put32(wax_map_fn map, void *context, uint32_t address, uint32_t valu
     put_bytes(map, context, address, bytes, 4u);
 }
 
+static void put_fill(wax_map_fn map, void *context, uint32_t address, uint8_t value, uint32_t n) {
+    while (n) {
+        uint32_t run;
+        volatile uint8_t *dst = map(context, address, &run);
+        if (run > n)
+            run = n;
+        for (uint32_t i = 0; i < run; ++i)
+            dst[i] = value;
+        address += run;
+        n -= run;
+    }
+}
+
 static uint32_t get32(wax_map_fn map, void *context, uint32_t address) {
     uint32_t run;
     return rd32(map(context, address, &run)); /* aligned: a run is at least 4 bytes */
@@ -1013,7 +1079,9 @@ static void relocate(const struct wax_launch *launch, wax_map_fn map, void *cont
     }
 }
 
-void wax_load_mapped(const struct wax_launch *launch, wax_map_fn map, void *context) {
+enum wax_error wax_load_mapped(const struct wax_launch *launch, wax_map_fn map, void *context) {
+    if (launch->image[0].version == 4u)
+        return load4(launch, map, context);
     for (uint32_t i = 0; i < launch->count; ++i) {
         const struct wax_image *im = &launch->image[i];
         for (uint32_t k = 0; k < im->block_count; ++k) {
@@ -1038,8 +1106,11 @@ void wax_load_mapped(const struct wax_launch *launch, wax_map_fn map, void *cont
             put32(map, context, slot + 4u, provider->origin);
         }
     }
+    return WAX_OK;
 }
 
-void wax_load(const struct wax_launch *launch, uintptr_t bias) {
-    wax_load_mapped(launch, bias_map, (void *)bias);
+enum wax_error wax_load(const struct wax_launch *launch, uintptr_t bias) {
+    return wax_load_mapped(launch, bias_map, (void *)bias);
 }
+
+#include "wax4.inc"

@@ -14,7 +14,7 @@ def build(out, clang=None, optimization="-O2", *, run=None):
     command = [sys.executable, str(ROOT / "tools/llvm-src32/driver.py"),
                str(HERE / "code.c"),
                "-I", str(ROOT / "foundation/include"), optimization,
-               "--wal", "--image-id", "code", "--abi-version", "1.0",
+               "--wal4", "--image-id", "code", "--abi-version", "1.0",
                "--exports", str(HERE / "code.exports"), "-o", str(out / "libcode.wal")]
     if clang:
         command += ["--clang", clang]

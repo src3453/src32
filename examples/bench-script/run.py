@@ -122,8 +122,8 @@ def build(args) -> dict:
     bench = work / "bench.wax"
     run([sys.executable, str(ROOT / "tools/llvm-src32/driver.py"), str(HERE / "bench.c"),
          "-I", str(ROOT / "sdk/cpt32/include"), "-I", str(ROOT / "foundation/include"),
-         "-I", str(ROOT / "foundation/lib/fnd"), "-O1", "--wax3", "--page-align", "--image-id", "bench",
-         "--import-wal", str(fnd), "--pie", "--user-stack-size", "0x4000", *clang, "-o", str(bench)])
+         "-I", str(ROOT / "foundation/lib/fnd"), "-O1", "--wax4", "--image-id", "bench",
+         "--import-wal", str(fnd), "--user-stack-size", "0x4000", *clang, "-o", str(bench)])
     return {
         "image": boot / "foundation.wax",
         "disk": (boot / "foundation.img").read_bytes(),

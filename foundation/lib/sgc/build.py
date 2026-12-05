@@ -14,7 +14,7 @@ def build(out, fnd, clang=None, optimization="-O2", *, run=None):
     out.mkdir(parents=True, exist_ok=True)
     command = [sys.executable, str(ROOT / "tools/llvm-src32/driver.py"), str(HERE / "sgc.c"),
                "-I", str(ROOT / "foundation/include"), "-I", str(ROOT / "sdk/cpt32/include"),
-               optimization, "--wal", "--page-align", "--image-id", "sgc", "--abi-version", "1.0",
+               optimization, "--wal4", "--image-id", "sgc", "--abi-version", "1.0",
                "--exports", str(HERE / "sgc.exports"), "--import-wal", str(fnd),
                "-o", str(out / "libsgc.wal")]
     if clang:

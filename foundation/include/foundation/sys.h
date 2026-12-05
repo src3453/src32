@@ -13,9 +13,36 @@
     fnd_sys_info(FND_SYSINFO_CPU_PERF, (buffer), FND_SYSINFO_CPU_PERF_BYTES)
 #define fnd_sys_yield() ((int32_t)CPT32_SYSCALL0(FND_SYS_YIELD))
 #define fnd_sys_sleep(ticks) ((int32_t)CPT32_SYSCALL1(FND_SYS_SLEEP, (ticks)))
+#define fnd_sys_thread_exit(code) ((void)CPT32_SYSCALL1(FND_SYS_THREAD_EXIT, (uint32_t)(code)))
+#if defined(__SRC32_CALL_ABI__) && __SRC32_CALL_ABI__ == 2
+/* Call ABI 2 (doc/spec_WAX_v4.md §11.3): a function pointer is the address of
+ * a descriptor, but the kernel starts a thread at a code address. The thread
+ * starts in this relay, which calls entry with arg: both are left in the 8
+ * bytes at sp, and the relay's own stack argument lies in the 8 below them. */
+struct fnd_thread_start {
+    void (*entry)(uint32_t arg);
+    uint32_t arg;
+};
+static __attribute__((noinline, used)) void fnd_thread_relay(const struct fnd_thread_start *start) {
+    start->entry(start->arg);
+    for (;;)
+        fnd_sys_thread_exit(0);
+}
+static inline int32_t fnd_thread_create2(void (*entry)(uint32_t), void *sp, uint32_t arg) {
+    struct fnd_thread_start *start = (struct fnd_thread_start *)sp;
+    uint32_t *frame = (uint32_t *)sp - 2;
+    start->entry = entry;
+    start->arg = arg;
+    frame[0] = (uint32_t)(uintptr_t)start;
+    uint32_t code = *(const volatile uint32_t *)(uintptr_t)&fnd_thread_relay; /* descriptor word 0 */
+    return (int32_t)CPT32_SYSCALL3(FND_SYS_THREAD_CREATE, code, (uint32_t)(uintptr_t)frame, 0u);
+}
+#define fnd_sys_thread_create(entry, sp, arg) \
+    fnd_thread_create2((void (*)(uint32_t))(uintptr_t)(entry), (sp), (arg))
+#else
 #define fnd_sys_thread_create(entry, sp, arg)                                         \
     ((int32_t)CPT32_SYSCALL3(FND_SYS_THREAD_CREATE, (uint32_t)(uintptr_t)(entry), (uint32_t)(uintptr_t)(sp), (arg)))
-#define fnd_sys_thread_exit(code) ((void)CPT32_SYSCALL1(FND_SYS_THREAD_EXIT, (uint32_t)(code)))
+#endif
 #define fnd_sys_proc_exit(code) ((void)CPT32_SYSCALL1(FND_SYS_PROC_EXIT, (uint32_t)(code)))
 #define fnd_sys_time_get(selector) ((int32_t)CPT32_SYSCALL1(FND_SYS_TIME_GET, (selector)))
 #define fnd_sys_ipc_call(ch, req, rep)                                                \

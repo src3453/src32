@@ -16,9 +16,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **バイナリ（`src/bin/`）**: `cpt32`（GUI、`src/main.rs`）、`src32_testbench`（ヘッドレス実行。`--frames`、`--expect-mem-u8`、`--type FRAME=TEXT` のキー入力、`--dump-pcg` の画面ダンプなど。Python 側のゲストテストはほぼ全部これを使う）、`cpt32-tool`、`music_editor`、各種ベンチ。
 - **ゲストの作り方は 3 系統**:
   - sol（スタック言語）: `tools/solc/solc.py compile X.sol -o X.a` → `tools/asm/asm.py X.a -o X.bin|.wax`。標準ライブラリは `sol/solstd`、`sol/cpt32`。
-  - C/C++: `tools/llvm-src32/driver.py`（Clang で LLVM IR → llvmlite で SRC32 アセンブリ）。`--protected`（ユーザーモード WAX v2）、`--wal`／`--wax3`／`--import-wal`（WAX/WAL v3）。C ライブラリは `sdk/cpt32`。
+  - C/C++: `tools/llvm-src32/driver.py`（Clang で LLVM IR → llvmlite で SRC32 アセンブリ）。`--wax4`／`--wal4`／`--import-wal`（WAX/WAL v4、Foundation の標準）、`--wax3`／`--wal`（v3）、`--protected`（ユーザーモード WAX v2）。C ライブラリは `sdk/cpt32`。
   - Rust（`no_std`）: `tools/llvm-src32/cargo_src32.py`（Cargo の `-Zbuild-std` と fat LTO で LLVM IR → `driver.py`）。ベアメタルは `sdk/rust/cpt32`、Foundation は `sdk/rust/fnd`（`--foundation-wal`）。rustc の LLVM メジャー版は llvmlite と一致が必要。ガイドは `sdk/rust/README.md`。
-- **実行形式**: raw `.bin`、WAX v2（`doc/spec_WAX.md`）、WAX/WAL v3（`doc/spec_WAX_v3.md`、位置独立ライブラリと import）。
+- **実行形式**: raw `.bin`、WAX v2（`doc/spec_WAX.md`）、WAX/WAL v3（`doc/spec_WAX_v3.md`、位置独立ライブラリと import）、WAX/WAL v4（`doc/spec_WAX_v4.md`、TEXT/DATA 分離・call ABI 2。関数ポインタは記述子のアドレス）。
 - **BIOS**（`bios/`, `doc/spec_BIOS.md`）: `config.yaml` に `bios` があると BIOS が起動し、渡した RAM プログラムは実行されません。ゲストを直接動かすときは BIOS のない config の directory から実行します。
 
 ## Foundation（`foundation/`）
@@ -26,7 +26,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 CPT32 用 OS。契約は `doc/spec_Foundation.md`（カーネル ABI）、`doc/spec_Foundation_API.md`（サービスのプロトコルと libfnd）、`doc/spec_Foundation_shell.md`、`doc/spec_FS2.md`。開発順序は `doc/foundation_os_plan.md`。現状と暫定部分の一覧は `foundation/README.md` にあり、暫定部分は横に新しい仕組みを足さず置き換えます。
 
 - 起動経路: ディスク起動は BIOS → `boot/stage1.a`（510 byte 以内）→ FNDBOOT（`boot/fndboot.py` が作るモジュール表付きイメージ）→ カーネル。直接ロードの `foundation.wax` も同じモジュール表のコードを通ります。カーネルは console（slot 1）、fs（slot 3）、init（slot 0）を起動し、init が `/bin/shell.wax`（slot 4）を起動します。
-- シェルはディスパッチャで、組み込みは `cd`/`set`/`exit`/`help` だけ。他のコマンドは `foundation/bin` の `/bin/<name>.wax`（slot 5）で、シェルとコマンドは WAL「fnd」1.0（`/lib/fnd.1.wal`、export は `lib/fnd/fnd.exports`）を import する WAX v3。init と各サービスは libfnd を静的リンクした WAX v2。
+- シェルはディスパッチャで、組み込みは `cd`/`set`/`exit`/`help` だけ。他のコマンドは `foundation/bin` の `/bin/<name>.wax`（slot 5）で、シェルとコマンドは WAL「fnd」1.4（`/lib/fnd.1.wal`、export は `lib/fnd/fnd.exports`）を import する WAX v4。init と各サービスは libfnd を静的リンクした WAX v4。カーネルだけが WAX v2。
 - `services/bootfs` は埋め込みの `/bin`・`/lib` を返す暫定の読み取り専用 fs で、本物の fs サービス（FS2 ドライバ）で置き換える予定。
 - ビルドと実行: `python foundation/boot/build.py`、`python foundation/run.py [--disk] [--build-only] [--clang PATH] [-j N]`（リポジトリルートで）。
 - llvm-src32 の生成コードはバイト単位ループが非常に遅い（約 25 命令/byte）。カーネルのコピー・ゼロ埋めはワード単位で書きます。

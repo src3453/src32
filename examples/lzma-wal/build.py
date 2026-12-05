@@ -1,4 +1,4 @@
-"""Build liblzma.wal and its Foundation WAX v3 consumer; stage an FS2 overlay."""
+"""Build liblzma.wal and its Foundation WAX v4 consumer; stage an FS2 overlay."""
 import argparse
 import importlib.util
 from pathlib import Path
@@ -17,9 +17,8 @@ def build(out, clang=None, optimization="-O2"):
     spec.loader.exec_module(library_build)
     library = library_build.build(out, clang, optimization)
     command = [sys.executable, str(ROOT / "tools/llvm-src32/driver.py"), str(HERE / "main.c"),
-               "-I", str(ROOT / "foundation/include"), optimization, "--wax3",
+               "-I", str(ROOT / "foundation/include"), optimization, "--wax4",
                "--image-id", "lzma_demo", "--import-wal", str(library),
-               "--origin", "0x800000", "--stack-top", "0xC00000",
                "--user-stack-size", "0x240000", "-o", str(out / "lzma-demo.wax")]
     if clang:
         command += ["--clang", clang]

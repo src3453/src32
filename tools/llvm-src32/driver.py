@@ -94,6 +94,15 @@ def parser() -> argparse.ArgumentParser:
                     help="bind undefined symbols to this library's exports (repeatable)")
     v3.add_argument("--os", choices=sorted(V3_OSES), default="foundation",
                     help="OS syscall ABI of the image (default foundation)")
+    v4 = p.add_argument_group("WAX v4 (doc/spec_WAX_v4.md, call ABI 2; position independent). --user-stack-size, "
+                              "--heap-hint, --image-id, --abi-version, --exports, --import-wal and --os apply too")
+    kind4 = v4.add_mutually_exclusive_group()
+    kind4.add_argument("--wax4", action="store_true", help="emit a WAX v4 executable (.wax)")
+    kind4.add_argument("--wal4", action="store_true", help="emit a WAX v4 library (.wal) exporting --exports")
+    v4.add_argument("--compress", choices=("none", "rle", "lzma"), default="none",
+                    help="compress TEXT and DATA with a conde codec where it saves space (default none)")
+    v4.add_argument("--app-name", help="METADATA app.name")
+    v4.add_argument("--app-version", help="METADATA app.version")
     p.add_argument("--save-temps", type=Path, metavar="DIR")
     p.add_argument("--depfile", type=Path, metavar="PATH", help="write Make-style dependencies after successful compilation")
     p.add_argument("--clang", help="Clang executable path; otherwise use CLANG or PATH")
@@ -181,6 +190,9 @@ def compile_c(clang: str, source: Path, output: Path, args, defines=(), runtime=
         for include in SOFTFLOAT_INCLUDES:
             command.extend(["-I", str(SOFTFLOAT / include)])
         defines = (*defines, *SOFTFLOAT_DEFINES)
+    if getattr(args, "wax4", False) or getattr(args, "wal4", False):
+        # <foundation/sys.h> passes code addresses to the OS through a trampoline.
+        command.append("-D__SRC32_CALL_ABI__=2")
     command.extend(f"-D{name}" for name in defines)
     if depfile is not None:
         command.extend(["-MD", "-MF", str(depfile.resolve()), "-MT", "src32_dependency_target"])
@@ -282,8 +294,15 @@ def run(args) -> Path:
         raise DriverError("--pie applies to --wax3 only")
     if args.pie and args.origin:
         raise DriverError("--pie links at a fixed internal address; drop --origin")
-    if args.heap_hint and not args.pie:
-        raise DriverError("--heap-hint needs --pie")
+    v4 = args.wax4 or args.wal4
+    if v4 and (args.wax3 or args.wal or args.pie or args.protected or args.data_origin is not None
+               or args.origin or args.page_align):
+        raise DriverError("--wax4/--wal4 images are position independent user images; drop --wax3, --wal, "
+                          "--pie, --protected, --data-origin, --origin and --page-align")
+    if not v4 and (args.compress != "none" or args.app_name or args.app_version):
+        raise DriverError("--compress and --app-name/--app-version need --wax4 or --wal4")
+    if args.heap_hint and not (args.pie or args.wax4):
+        raise DriverError("--heap-hint needs --pie or --wax4")
     if args.heap_hint % 8:
         raise DriverError("--heap-hint must be a multiple of 8")
     if args.pie:
@@ -307,7 +326,19 @@ def run(args) -> Path:
     if not args.newlib_source and args.newlib_heap_size != 65536:
         raise DriverError("--newlib-heap-size requires --newlib-source")
     v3 = args.wax3 or args.wal
-    if v3:
+    if v4:
+        if args.wal4 and args.exports is None:
+            raise DriverError("--wal4 needs --exports")
+        if args.wax4 and args.exports is not None:
+            raise DriverError("--exports applies to --wal4 only")
+        if not args.user_stack_size or args.user_stack_size % 8:
+            raise DriverError("--user-stack-size must be a nonzero multiple of 8")
+        from v3 import version
+        try:
+            args.abi = version(args.abi_version)
+        except ValueError as exc:
+            raise DriverError(f"--abi-version: {exc}") from None
+    elif v3:
         if args.protected or args.data_origin is not None:
             raise DriverError("--wax3 and --wal are protected images; drop --protected/--data-origin")
         if args.wal and (args.exports is None or args.origin):
@@ -323,14 +354,15 @@ def run(args) -> Path:
         except ValueError as exc:
             raise DriverError(f"--abi-version: {exc}") from None
     elif args.import_wal or args.exports or args.image_id:
-        raise DriverError("--import-wal, --exports and --image-id need --wax3 or --wal")
-    suffix = ".wal" if args.wal else ".wax"
+        raise DriverError("--import-wal, --exports and --image-id need --wax3, --wal, --wax4 or --wal4")
+    suffix = ".wal" if args.wal or args.wal4 else ".wax"
     output = args.output or args.inputs[0].with_suffix(".ll" if args.emit_llvm else ".a" if args.S else suffix)
-    if v3 and not (args.emit_llvm or args.S) and output.suffix.lower() != suffix:
-        raise DriverError(f"{'--wal' if args.wal else '--wax3'} writes a {suffix} file")
+    if (v3 or v4) and not (args.emit_llvm or args.S) and output.suffix.lower() != suffix:
+        flag = "--wal4" if args.wal4 else "--wax4" if args.wax4 else "--wal" if args.wal else "--wax3"
+        raise DriverError(f"{flag} writes a {suffix} file")
     if args.protected and not (args.emit_llvm or args.S) and output.suffix.lower() != ".wax":
         raise DriverError("--protected needs .wax output: raw .bin cannot carry permissions")
-    if not (args.emit_llvm or args.S or v3) and output.suffix.lower() not in (".wax", ".bin"):
+    if not (args.emit_llvm or args.S or v3 or v4) and output.suffix.lower() not in (".wax", ".bin"):
         raise DriverError("binary output must have a .wax or .bin extension; use -S for assembly")
     if output.resolve() in {source.resolve() for source in args.inputs}:
         raise DriverError("output must not overwrite an input file")
@@ -480,6 +512,8 @@ def run(args) -> Path:
             return output
         from backend import compile_module
         layout_info = {}
+        if v4:
+            return build_v4(args, linked, Layout(linked), prunable, output, work, emit_dependencies)
         if v3:
             import v3 as v3_module
             wax3 = load_python(ROOT.parent / "wax" / "wax3.py", "_llvm_src32_wax3")
@@ -550,6 +584,59 @@ def run(args) -> Path:
                     raise DriverError(f"cannot pack WAX: {exc}") from exc
             output.write_bytes(binary)
         emit_dependencies()
+    return output
+
+
+def build_v4(args, linked, layout, prunable, output, work, emit_dependencies):
+    """WAX/WAL v4: lowers the linked module with call ABI 2 and packs it."""
+    import v3 as v3_module
+    import v4 as v4_module
+    from backend import compile_module
+    wax4 = load_python(ROOT.parent / "wax" / "wax4.py", "_llvm_src32_wax4")
+    image_id = v3_module.check_id(args.image_id or output.stem.lower(), "image ID")
+    specs = v4_module.read_exports(args.exports) if args.wal4 else []
+    libraries = []
+    for path in args.import_wal:
+        try:
+            library = wax4.read_library(path.read_bytes())
+        except (OSError, ValueError) as exc:
+            raise DriverError(f"--import-wal {path}: {exc}") from exc
+        if library.call_abi != 2 or library.os_id != args.os \
+                or library.os_major != V3_OSES[args.os]["version"][0]:
+            raise DriverError(f"--import-wal {path}: different call ABI or OS ABI")
+        libraries.append(library)
+    imports = v4_module.resolve_imports(linked, layout, libraries, wax4, runtime_hook=args.wax4)
+    info = {}
+    assembly = compile_module(linked, entry=None if args.wal4 else args.entry, protected=True, info=info,
+                              imports=imports.kinds, exit_syscall=V3_OSES[args.os]["exit"], prunable=prunable,
+                              abi=2, exports=[spec.name for spec in specs])
+    if args.save_temps:
+        (work / "output.a").write_text(assembly, encoding="utf-8")
+    if args.S:
+        output.write_text(assembly, encoding="utf-8")
+        emit_dependencies()
+        return output
+    assembler_module = load_python(ROOT.parent / "asm" / "asm.py", "_llvm_src32_assembler")
+    assembler = assembler_module.Assembler(strip=True, sparse=True)
+    assembler.assemble(assembly, source="<llvm-src32>", base_dir=str(ROOT))
+    if assembler.far_counter:
+        raise DriverError("internal error: a branch left its range in position-independent code")
+    text = bytearray(info["text_size"])
+    for address, block in assembler.blocks:
+        text[address:address + len(block)] = block
+    options = dict(
+        image_id=image_id, abi_major=args.abi[0], abi_minor=args.abi[1], os_id=args.os,
+        os_major=V3_OSES[args.os]["version"][0], os_min_minor=V3_OSES[args.os]["version"][1],
+        compress=wax4.CODECS[args.compress], info=info, imports=imports, text=bytes(text))
+    if args.wal4:
+        options.update(kind="wal", exports=v4_module.exports_table(specs, linked, layout, info, wax4))
+    else:
+        metadata = {key: value for key, value in
+                    (("app.name", args.app_name), ("app.version", args.app_version)) if value}
+        options.update(kind="wax", entry=info["entry"], stack_size=args.user_stack_size,
+                       heap_hint=args.heap_hint, metadata=metadata)
+    output.write_bytes(v4_module.pack(wax4, **options))
+    emit_dependencies()
     return output
 
 

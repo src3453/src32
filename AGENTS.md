@@ -66,6 +66,7 @@ GitHub の Issue や PR の検索・作成・更新には、利用可能な GitH
 - sol VS Code 拡張（`tools/vscode-sol-syntax/` で実行）: `npm run compile`、`npx vsce package --no-dependencies`
 - PCG scroll: `cargo test --test vdp_pcg_scroll`
 - Foundation WAX ローダ（ホスト）: `python3 -m unittest discover -s foundation/tests/wax`。testbench での実行は `tools/llvm-src32/test_toolchain.py` の `test_foundation_wax_loader`
+- WAX v4（`doc/spec_WAX_v4.md`）: 作成ツールは `python3 -m unittest discover -s tools/wax -p "test_*.py"`、ローダは上の `foundation/tests/wax`（`test_wax4_loader.py`）、testbench の通し（圧縮 3 種）は `python3 -m unittest discover -s foundation/tests/wax4`
 - Foundation シェル（testbench、PCG 画面の比較）: `python3 -m unittest discover -s foundation/tests/shell`（`src32_testbench` と Clang が必要）
 - Foundation 仮想記憶（`mm` 層。V のある CPU では仮想記憶、`FND_MM=nommu` ではスロット）: `cd tools/llvm-src32 && python3 -m unittest test_toolchain.ToolchainTests.test_foundation_vm_kernel`。シェルのテストは `python3 -m unittest discover -s foundation/tests/shell` と `FND_MM=nommu python3 -m unittest discover -s foundation/tests/shell` の両方。カーネルがユーザーアドレスを直接参照せず `mm_copy_*` を使う契約は MEMORY.md を参照
 - Foundation CPU 統計（ホスト、カウンタ wrap と user/kernel/idle の帰属）: `python3 -m unittest discover -s foundation/tests/cpu`（ホスト C コンパイラが必要）

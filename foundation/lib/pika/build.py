@@ -5,7 +5,7 @@
 The upstream sources are vendored under vendor/pikapython (MIT). The official
 pika compiler output in api/ is turned into a WAL-safe dynamic binding by
 gen_binding.py: PikaPython's generated method tables contain code addresses,
-which a WAL data block cannot hold (doc/spec_WAX_v3.md §3.1)."""
+which a v4 WAL relocates (doc/spec_WAX_v4.md §8)."""
 from __future__ import annotations
 
 import argparse
@@ -44,7 +44,7 @@ def build(out: Path, fnd: Path, clang: str | None = None, optimization: str = "-
                "-I", str(STDLIB), "-I", str(API),
                "-I", str(ROOT / "foundation/include"), "-I", str(ROOT / "sdk/cpt32/include"),
                "-D", "PIKA_CONFIG_ENABLE", optimization,
-               "--wal", "--page-align", "--image-id", "pika", "--abi-version", "1.0",
+               "--wal4", "--image-id", "pika", "--abi-version", "1.0",
                "--exports", str(HERE / "pika.exports"),
                "--import-wal", str(Path(fnd).resolve()),
                "-o", str(out / "libpika.wal")]

@@ -8,7 +8,7 @@ Revision 0.2、2026-10-24。Status: **ドラフト（主要な設計判断は確
 
 | 項目 | 値 |
 |---|---|
-| 実行形式 | `/bin/shell.wax`。PROTECTED WAX（v2、または v3 の `os_id = foundation`） |
+| 実行形式 | `/bin/shell.wax`。WAX v4（`os_id = foundation`）。カーネルは PROTECTED の v2 と v3 も受け付ける |
 | スロット | 4（`0x00600000–0x007FFFFF`、[Foundation §5.2](spec_Foundation.md)） |
 | 優先度 | 2 APP。ケーパビリティは持たない（`caps = 0`） |
 | 実装言語 | C11（freestanding）。ファイル、コンソール、プロセスの操作は libfnd を通す |
@@ -209,7 +209,7 @@ redirect  = ( "<" | ">" | ">>" | "2>" | "2>>" ) word
 
 v1 のシェルは前面の 1 つのプロセスだけを実行します。バックグラウンド実行はありません。
 
-WAX v3 の WAL を必要とするプログラムでは、`fnd_proc_exec` と同じく、依存する WAL を `/lib/<library_id>.<abi_major>.wal` から読み、`proc_spawn` の `libs` で渡します（[Foundation §9.5](spec_Foundation.md)、[API 仕様 §11.6](spec_Foundation_API.md) の手順 4）。WAL がなければ `FND_E_DEPENDENCY` を表示します。
+WAL を必要とするプログラム（WAX v3／v4）では、`fnd_proc_exec` と同じく、依存する WAL を `/lib/<library_id>.<abi_major>.wal` から読み、`proc_spawn` の `libs` で渡します（[Foundation §9.5](spec_Foundation.md)、[API 仕様 §11.6](spec_Foundation_API.md) の手順 4）。WAL がなければ `FND_E_DEPENDENCY` を表示します。
 
 ### 7.3 子プロセスの起動ブロック
 
@@ -298,7 +298,7 @@ WAX v3 の WAL を必要とするプログラムでは、`fnd_proc_exec` と同�
 - 標準コマンドは、それぞれ 1 つの実行ファイル `/bin/<name>.wax` です。シェルは §7.1 の手順 3 で見つけ、§7.2 の手順で起動します。シェルにはリンクしません。
 - 実行形式は PROTECTED WAX で、スロット 5（`0x00800000`、[Foundation §5.2](spec_Foundation.md) のアプリ A）に置きます。優先度は APP、`caps = 0` です。
 - 引数、cwd、ストリームは §7.3 の起動ブロックから受け取ります。シェルの変数は受け取りません（§5.1）。
-- libfnd の関数で処理します。標準コマンドは、libfnd の WAL `fnd`（`/lib/fnd.1.wal`、[Foundation §9.5](spec_Foundation.md)、[WAX v3](spec_WAX_v3.md)）に依存する WAX v3 です。
+- libfnd の関数で処理します。標準コマンドは、libfnd の WAL `fnd`（`/lib/fnd.1.wal`、[Foundation §9.5](spec_Foundation.md)、[WAX v4](spec_WAX_v4.md)）に依存する WAX v4 です。
 - 標準コマンドがない、または起動できない場合は、§7.1、§7.2 のとおり `command not found` などを表示します。シェルが代わりに実行することはありません。
 
 ### 10.3 標準コマンド一覧

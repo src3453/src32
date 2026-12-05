@@ -65,10 +65,10 @@ def build(args):
     chat = OUT / "chat.wax"
     command = [sys.executable, ROOT / "tools/llvm-src32/driver.py", HERE / "chat.c",
                "-I", ROOT / "sdk/cpt32/include", "-I", ROOT / "foundation/include", "-O1",
-               "--wax3", "--page-align", "--image-id", "example.cnet_chat",
+               "--wax4", "--image-id", "example.cnet_chat",
                "--import-wal", foundation / "root/lib/fnd.1.wal",
                "--import-wal", foundation / "root/lib/cnet.1.wal",
-               "--pie", "--user-stack-size", "0x4000", "-o", chat]
+               "--user-stack-size", "0x4000", "-o", chat]
     if args.clang:
         command[2:2] = ["--clang", args.clang]
     run(command)

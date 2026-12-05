@@ -22,9 +22,9 @@ class GuestTests(unittest.TestCase):
         out = cls.work / 'devices.wax'
         command = [sys.executable, ROOT / 'tools/llvm-src32/driver.py', HERE / 'devices.c',
                    '-I', ROOT / 'foundation/include', '-I', ROOT / 'sdk/cpt32/include',
-                   '-O1', '--wax3', '--page-align', '--image-id', 'test.chip8.devices',
+                   '-O1', '--wax4', '--image-id', 'test.chip8.devices',
                    '--import-wal', cls.work / 'root/lib/fnd.1.wal',
-                   '--origin', '0x800000', '--stack-top', '0xC00000', '-o', out]
+                   '-o', out]
         if os.environ.get('CLANG'):
             command += ['--clang', os.environ['CLANG']]
         subprocess.run(list(map(str, command)), check=True, capture_output=True, text=True, timeout=120)

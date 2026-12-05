@@ -633,15 +633,17 @@ class ShellTests(unittest.TestCase):
 
 
     def test_programs_import_libfnd(self):
-        # The shell and the commands are WAX v3 that import the WAL fnd from
-        # /lib (build.py, Foundation §9.5).
+        # The shell and the commands are WAX v4 that import the WAL fnd from
+        # /lib (build.py, Foundation §9.5); every file under root is v4.
         root = self.work / 'root'
         fnd = (root / 'lib/fnd.1.wal').read_bytes()
-        self.assertEqual(fnd[4:8], b'\x00\x03\x00\x02')  # v3 WAL
+        self.assertEqual(fnd[4:8], b'\x00\x04\x00\x02')  # v4 WAL
         self.assertIn(b'needs fsck', fnd)
+        for path in [*root.glob('bin/*.wax'), *root.glob('lib/*.wal')]:
+            self.assertEqual(path.read_bytes()[4:6], b'\x00\x04', path.name)
         for name in ('shell', 'echo', 'ps'):
             image = (root / 'bin' / f'{name}.wax').read_bytes()
-            self.assertEqual(image[4:8], b'\x00\x03\x00\x01', name)  # v3 WAX
+            self.assertEqual(image[4:8], b'\x00\x04\x00\x01', name)  # v4 WAX
             self.assertIn(b'fnd_write\x00', image)  # an import
             self.assertNotIn(b'needs fsck', image)  # strerror lives in fnd
 
