@@ -332,6 +332,24 @@ WAL を必要とするプログラム（WAX v3／v4）では、`fnd_proc_exec` �
 | `ps` | `ps` | プロセス一覧を表示する（`sys_info` sel 1）。列は PID、PARENT、STATE、PRIO、MEM、NAME |
 | `top` | `top [-n count]` | 1 秒ごとの差分から user / kernel（概算）/ idle の CPU 使用率、メモリ容量、CPU 使用率順のプロセス一覧を表示する（`sys_info` sel 0, 1, 2）。引数なしでは画面を更新し、q または Ctrl+C で終了（キーは `fnd_con_pollkey` で待たずに読む）。`-n` は正の整数で、指定回数を通常出力して終了する |
 | `pika` | `pika [SCRIPT]` | PikaPython 1.14 の REPL（引数なし、`exit()` で終了）またはスクリプト実行。`/lib/pika.1.wal` を import する。詳細は [PikaPython](spec_Foundation_pikapython.md) |
+| `waxinfo` | `waxinfo [-ahlSdsrm] path...` | WAX/WAL（v2、v3、v4）の構造を readelf のように STDOUT へ表示する。オプションなしは `-hld`。詳細は下記 |
+
+`waxinfo` は次のオプションを組み合わせて使います（`-hl` のようにまとめて書けます）。各ファイルは `File: path` の行と、版・種類・arch・大きさの行から始まります。
+
+| オプション | 表示 |
+|---|---|
+| `-h` | ヘッダ。v4 は INFO（image ID と版、OS ABI、WAX の入口・スタック・heap_hint）。v2／v3 は flags、base、入口、スタック、debug |
+| `-l` | v4 のセグメント（種類、権限、memory／raw／stored の大きさ、位置、alignment、codec）。v2／v3 はブロック表 |
+| `-S` | v4 のセクション表（知らない type も番号で表示）。v2／v3 はブロック表 |
+| `-d` | 依存（`ID major.min_minor+`）。v4 は INIT／FINI の記述子の DATA 内オフセットも |
+| `-s` | export と import（種類、位置、大きさ、名前、signature、weak） |
+| `-r` | 再配置。v4 は DATA 内オフセットと kind（IMPORT は番号と記号名）、v3 は RELOCATABLE の表 |
+| `-m` | v4 の METADATA のレコード（`key = value`） |
+| `-a` | 上のすべて |
+
+- ファイル全体は読みません。ヘッダ、表、文字列だけを、必要な範囲が終わるまで先頭から読みます（セグメントの payload は読まず、圧縮も展開しません）。
+- 検査器ではありません。オフセット、件数、文字列は読んだ範囲と照合し、壊れた項目は `<bad string ...>` や `(table at ...: outside the file)` のように表示して続けます。ローダが拒否するファイルでも、読める部分は表示します。
+- magic が `WAX\0` でなければ `not a WAX file`（`FND_E_FORMAT`）、版が 2〜4 でなければ `FND_E_UNSUPPORTED`。未知のオプションと引数なしは usage を STDERR へ出して `FND_E_BAD_ARG`。複数の `path` のうち失敗したものは §11.1 の形式で報告して残りを続け、最初の失敗のコードで終了する。
 
 `hex` は CONSOLE のキー入力・画面出力を使います（STDIN/STDOUT のリダイレクト先は使いません）。表示モード・フォント・入力モードは変更しません。終了時は ANSI の色を既定値へ戻し、カーソルを表示してシェルへ戻ります。
 
