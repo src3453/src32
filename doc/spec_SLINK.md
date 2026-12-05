@@ -198,6 +198,8 @@ ACK の PAYLOAD（8 byte）:
 
 8〜255 は予約です。HELLO_ACK の CHANNELS にないチャネルのデータは、ACK を進めて捨てます。BIOS モニターは 0、2、4、Foundation は 0、1、2、6、7 と、実装した 3、5 を立てます。
 
+Foundation の 5（FILE）は、`slinkfsd` が `dev.slinkfs` を開いていれば立てます。待っていたホストには起動直後（`slinkfsd` が動く前）に HELLO_ACK を返すことがあるので、起動から 1 秒間は開く前でも立てます。その間に届いた FILE の DATA は、開くまで ACK しません（再送されます）。
+
 ## 7. CONSOLE・LOG・AUX・PERIPH
 
 ### 7.1 CONSOLE
