@@ -47,6 +47,24 @@ int main(void) {
     CHECK(fnd_vpu_submit(h, nop, 5, &done) == FND_OK && done == 5);
     CHECK(fnd_vpu_get_status(h, 0, &st) == FND_OK && !(st.status & 0x38u));
 
+    /* VPU_WRITE_PART: a 64x48 TEXTURE_UPLOAD (1540 words) in several calls. */
+    static uint32_t upload[4u + 64u * 48u / 2u];
+    uint32_t count = sizeof upload / 4u;
+    upload[0] = FND_VPU_OP_TEXTURE_UPLOAD | (count - 1u);
+    upload[1] = 1u;
+    upload[2] = 64u;
+    upload[3] = 48u;
+    CHECK(fnd_call(h, FND_VPU_WRITE_PART, 0, nop, 4, 0, 0, &rep) == FND_E_BAD_ARG);
+    CHECK(fnd_call(h, FND_VPU_WRITE_PART, 0, upload, 400, 0, 0, &rep) == FND_OK);
+    CHECK(rep.a0 == 400u && rep.a1 == count - 100u);
+    CHECK(fnd_call(h, FND_ST_WRITE, 0, nop, 4, 0, 0, &rep) == FND_E_BUSY);
+    CHECK(fnd_vpu_set_resolution(h, 0) == FND_E_BUSY);
+    CHECK(fnd_vpu_reset(h) == FND_OK); /* drops the half-sent command */
+    CHECK(fnd_vpu_submit(h, nop, 5, &done) == FND_OK && done == 5);
+    CHECK(fnd_vpu_upload(h, upload, count) == FND_OK);
+    CHECK(fnd_vpu_submit(h, nop, 5, &done) == FND_OK && done == 5);
+    CHECK(fnd_vpu_get_status(h, 0, &st) == FND_OK && !(st.status & 0x38u));
+
     /* A flat triangle covering the top-left corner: (0,0) (319,0) (0,239), red. */
     uint32_t tri[] = {FND_VPU_OP_DRAW_FLAT_TRIANGLE | 11u,
                       0u, 0u, 0u, 319u, 0u, 0u, 0u, 239u, 0u, 0x00FF0000u, 255u};

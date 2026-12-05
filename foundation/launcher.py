@@ -42,10 +42,11 @@ DESCRIPTIONS = {
     "rm": "ファイル削除", "rmdir": "空ディレクトリ削除", "top": "CPU 使用率の表示", "uname": "システム情報",
     "tinybasic": "Tiny BASIC", "chip8": "CHIP-8 エミュレータ（libsgc が必要）",
     "uxn": "Uxn/Varvara エミュレータ（libsgc が必要）", "bmpview": "BMP 画像の表示",
+    "objview": "OBJ 3D モデルの表示（libstb と libobj が必要）",
     "sgubplay": "SGUB 音楽の再生", "wavplay": "WAV の再生",
     "lzma": "LZMA 圧縮・展開（conde）", "rle": "PackBits RLE（conde）", "code": "文字コード変換",
     "crypt": "ChaCha20 / Poly1305", "sgc": "libsgc（SGC 2D 描画）", "gui": "libgui（即時モード GUI コア）",
-    "stb": "libstb（画像・フォント・Vorbis ほか）",
+    "stb": "libstb（画像・フォント・Vorbis ほか）", "obj": "libobj（OBJ/MTL の読み込み）",
 }
 
 
@@ -60,16 +61,19 @@ def load_build_module():
 class Catalog:
     """The selectable modules and what depends on what."""
 
-    def __init__(self, commands, libs, sgc_commands):
+    def __init__(self, commands, libs, sgc_commands, stb_commands=(), obj_commands=()):
         self.commands = list(commands)
         self.libs = list(libs)
         # command -> libs it imports (besides fnd, which is always built)
         self.needs = {name: ["sgc"] for name in sgc_commands}
+        for lib, names in (("stb", stb_commands), ("obj", obj_commands)):
+            for name in names:
+                self.needs.setdefault(name, []).append(lib)
 
     @classmethod
     def from_build(cls, build=None):
         build = build or load_build_module()
-        return cls(build.COMMANDS, build.LIBS, build.SGC_COMMANDS)
+        return cls(build.COMMANDS, build.LIBS, build.SGC_COMMANDS, build.STB_COMMANDS, build.OBJ_COMMANDS)
 
     def toggle(self, selected, kind, name, on):
         """Return the selection after switching one module, keeping dependencies consistent.

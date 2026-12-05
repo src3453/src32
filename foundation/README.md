@@ -408,6 +408,8 @@ src32_testbench /absolute/path/target/foundation-wax/test.wax 42 --cpu pipeline 
 
 ### 圧縮ライブラリ共通 API「conde」
 
+`libobj`（Wavefront OBJ/MTL の読み込み、[API の libobj](../doc/spec_Foundation_API.md)、[`lib/obj`](lib/obj)）は `/lib/obj.1.wal` です。OBJ ビュアー `objview` は libobj、libstb の stb_image、`/dev/vpu` を使います（[実行例](../examples/foundation-objview/README.md)）。
+
 圧縮ライブラリ（lzma、rle、今後追加するもの）は conde（compression-decompression）に従います。規約は [`include/foundation/conde.h`](include/foundation/conde.h) に書いてあります。関数は `cpt_<algo>_compress`／`cpt_<algo>_decompress`／`cpt_<algo>_compress_bound` の形に揃え、戻り値は `CONDE_*`、`*dst_size` は容量を入力して実長を返し、作業領域は呼出側が渡します（不要なアルゴリズムは NULL／0 でよい）。WAL 間では関数ポインタを渡せないため、共通化は名前・シグネチャ・コードで行います。
 
 `librle.wal`（`lib/rle`、image ID `rle`、ABI 1.0）は PackBits 形式の RLE で、`/lib/rle.1.wal` として既定のディスクに入ります。heap・libfnd・作業領域を使わず、4 byte 単位でラン検出・コピー・埋め込みを行います。テストは `python3 -m unittest foundation.tests.rle.test_rle`（Clang と `src32_testbench` が必要。後者がなければ Foundation 上のテストは skip）です。

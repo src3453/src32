@@ -479,6 +479,16 @@ C API は `<foundation/sgc.h>` の `fnd_sgc_get_status`、`fnd_sgc_set_output`�
 - `cpt_sgc_cancel`（未送信を捨てて FIFO clear）、`cpt_sgc_reset`、`cpt_sgc_set_output`、`cpt_sgc_status` は対応するデバイス操作です。cancel／reset と raw の後は現在色が不明になり、次の描画で SET_COLOR を送り直します。
 - テストは `foundation/tests/libsgc`（ホスト側のモデルでコマンド列と FIFO 満杯・バッファ満杯を検証、Foundation 上で WAL を呼んで画素を確認）。`chip8` が利用者の例です。
 
+#### libobj（WAL `obj` 1.0、`/lib/obj.1.wal`）
+
+Wavefront OBJ／MTL の読み込みライブラリです。ヘッダーは `<foundation/libobj.h>`、実装は `foundation/lib/obj`。`fnd` を import し（ファイルとヒープに使う）、利用側は `--import-wal` で `fnd` と `obj` の両方を指定します。
+
+- `cpt_obj_load(path, max_triangles, &model, &error)` がファイルと `mtllib` を読み、`cpt_obj_free(model)` で解放します。モデルのメモリは fnd のヒープです。
+- 読むのは `v`、`vt`、`vn`、`f`（`v`、`v/t`、`v//n`、`v/t/n`、負の添字、凸多角形は扇形に分割）、`usemtl`、`mtllib` と、MTL の `newmtl`、`Kd`、`map_Kd`（最後の語をファイル名とし、MTL の場所から解決）です。他の行は無視します。座標は変換せず、画像も読みません。
+- 添字は `positions`／`texcoords`／`normals` への 0 始まりです。`t`、`n` はないか範囲外なら -1、`v` が範囲外なら FORMAT です。材質のない面は `CPT_OBJ_NO_MATERIAL` です。
+- 存在しない `mtllib` は失敗にせず、最初の 1 つを `missing_library` に残します。
+- 失敗時は `error.path` と、OBJ の行が原因なら `error.line` を返します。面がない、面の頂点の添字が不正なら FORMAT、`max_triangles`（0 は無制限）、1 面 64 頂点、ファイル 8 MiB を超えると LIMIT です。
+
 #### libstb（WAL `stb` 1.0、`/lib/stb.1.wal`）
 
 [stb](https://github.com/nothings/stb) のライブラリをまとめた WAL です。ヘッダーは `<foundation/libstb.h>`、実装は `foundation/lib/stb`（上流の版は `vendor/UPSTREAM.md`、無改変）。`fnd` を import し（ヒープに使う）、利用側は `--import-wal` で `fnd` と `stb` の両方を指定します。stb のヘッダーを直接 include せず、`*_IMPLEMENTATION` は定義しません。libc を持たないプログラムは `-I foundation/include/stb-nolibc` も指定します（stb のヘッダーが `<stdlib.h>` を include するため）。
@@ -632,7 +642,8 @@ UID 0、mode `0x0024`。READ のみで開け（WRITE は BAD_ARG）、同時に 
 - WRITE 付き open は OUTPUT_GP を保存して VPU を soft reset し、`RESOLUTION`=0 と色・Z ターゲット（§10.1 の `Low`）を設定します。最後の参照が閉じると soft reset して保存した OUTPUT_GP を戻します。READ だけの open は VPU を変更しません。
 - 色・Z ターゲットの設定はドライバの仕事です。クライアントは `SET_TARGET` を送れません（送ると BAD_ARG）。VRAM が `Low` の Z ターゲット末尾（`0x396000`）に満たない環境では open は NO_MEDIA、`VPU_SET_RESOLUTION(1)` は `0x388000` を確かめて NO_MEDIA です。
 - `ST_WRITE` は VPU のコマンド語の列（big-endian）です。長さは4の倍数で、そうでなければ BAD_ARG。**1回の呼び出しはコマンドの先頭から始まらなければならず、コマンドを呼び出しにまたがって分割できません。** 許可するのは、ペイロードにシステムアドレスを含まない `0x00` END、`0x01` SET_STATE、`0x02` SET_MATRIX、`0x04` CLEAR、`0x12` DRAW_FLAT_TRIANGLE、`0x14` DRAW_TL_TRIANGLE、`0x15` SET_LIGHT、`0x16` DRAW_TL_LIT_TRIANGLE、`0x17` TEXTURE_UPLOAD、`0x18` DRAW_TEXTURED_TRIANGLE、`0x19` DRAW_TEXTURED_LIT_TRIANGLE、`0x1A` MODEL_UPLOAD、`0x1B` DRAW_MODEL、`0x7F` NOP だけです。`0x03` SET_TARGET、`0x10` DRAW_TRIANGLES、`0x11` DRAW_INDEXED と未知の opcode、固定長の不一致、データ末尾で切れたコマンドは BAD_ARG で、`a0` にその手前までに投入した byte 数を返します。FIFO（4096 語）に入る完全なコマンドだけを投入し、1個も入らなければ WOULD_BLOCK です。短い書き込みはコマンドの境界で止まるので、呼び出し側は `a0` の語数から再開できます。
-- IPC のデータは 4096 bytes までなので、`ST_WRITE` 1回で送れる最大のコマンドは 1024 語です。それより大きい `TEXTURE_UPLOAD`／`MODEL_UPLOAD` は分割できません（この API の制限）。
+- IPC のデータは 4096 bytes までなので、`ST_WRITE` 1回で送れる最大のコマンドは 1024 語です。それより大きい `TEXTURE_UPLOAD`／`MODEL_UPLOAD` は `VPU_WRITE_PART` で分けて送ります。
+- `VPU_WRITE_PART` は WRITE が必要で、`TEXTURE_UPLOAD`（`0x17`）か `MODEL_UPLOAD`（`0x1A`）**1個**を複数回の呼び出しに分けて送ります。最初の呼び出しはコマンドの header から始め、続きの呼び出しは残りの語だけを送ります。他の opcode、コマンド長を超えるデータは BAD_ARG です（送りかけの状態は変わりません）。FIFO の空きの分だけ受け付けて `a0` に byte 数を返し、空きがなければ WOULD_BLOCK です。コマンドが完成するまで `ST_WRITE` と `VPU_SET_RESOLUTION` は BUSY です。`VPU_RESET` と close は送りかけのコマンドを捨てます。
 - `ST_STAT` は DEVICE、mode `0x0036`、size 0（READ だけなら READ_ONLY）。`ST_SYNC` は即時成功で、描画完了を保証しません。`ST_READ`、`ST_SEEK`、`ST_TRUNCATE` は UNSUPPORTED。
 
 | op | 名前 | 要求 | 応答 |
@@ -642,10 +653,11 @@ UID 0、mode `0x0024`。READ のみで開け（WRITE は BAD_ARG）、同時に 
 | `0x1602` | `VPU_RESET` | — | soft reset し、`RESOLUTION`=0 とターゲットを設定し直す |
 | `0x1603` | `VPU_WAIT_IDLE` | `a1` = タイムアウト（tick、`FND_FOREVER` 可） | BUSY が解けたら返る。0 で BUSY なら WOULD_BLOCK |
 | `0x1604` | `VPU_SET_RESOLUTION` | `a0` = 0（320×240）か 1（640×480）。他は BAD_ARG | `RESOLUTION` を設定し、ターゲットを `Low`／`High` へ置き直す。面は消える |
+| `0x1605` | `VPU_WRITE_PART` | データ = アップロードコマンドの一部（4〜4096 bytes） | `a0` = 受け付けた byte 数、`a1` = 残りの語数 |
 
 STATUS の bit は `0x01` BUSY、`0x02` FIFO_FULL、`0x04` DONE、`0x08` COMMAND_ERROR、`0x10` TARGET_ERROR、`0x20` FIFO_OVERFLOW です（`<foundation/vpu.h>` の `FND_VPU_STATUS_*`）。DONE とエラーは W1C です。
 
-C API は `<foundation/vpu.h>` の `fnd_vpu_get_status`、`fnd_vpu_set_output`、`fnd_vpu_reset`、`fnd_vpu_wait_idle`、`fnd_vpu_set_resolution`、`fnd_vpu_submit`（コマンド境界で分けて投入し、語数を返す。1個も入らなければ WOULD_BLOCK）とコマンド定数です。`fnd_write` は短い書き込みを IO にするので、`/dev/vpu` には `fnd_vpu_submit` を使ってください。
+C API は `<foundation/vpu.h>` の `fnd_vpu_get_status`、`fnd_vpu_set_output`、`fnd_vpu_reset`、`fnd_vpu_wait_idle`、`fnd_vpu_set_resolution`、`fnd_vpu_submit`（コマンド境界で分けて投入し、語数を返す。1個も入らなければ WOULD_BLOCK）、`fnd_vpu_upload`（`VPU_WRITE_PART` で大きなアップロードコマンド1個を送り切る）とコマンド定数です。`fnd_write` は短い書き込みを IO にするので、`/dev/vpu` には `fnd_vpu_submit` を使ってください。
 
 ## 10. 構造体
 

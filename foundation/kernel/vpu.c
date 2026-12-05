@@ -22,8 +22,8 @@
 #define STATUS_MASK FND_VPU_STATUS_STICKY
 #define MAX_COMMAND_WORDS (3u + 1024u * 1024u / 2u)
 
-/* VRAM targets (doc/spec_CGE.md 10.1). Low and High never overlap the
- * RGB555 bitmap or the sprite pool. */
+/* VRAM targets (doc/spec_CGE.md 10.1): the VPU's reset defaults, above every
+ * bitmap, font and sprite region. Low and High share their bases. */
 struct target {
     uint32_t color, z, width, height, stride;
 };
@@ -34,6 +34,9 @@ static const struct target targets[2] = {
 };
 
 static uint32_t opened, rights, saved_output;
+/* Words still owed to a command started by VPU_WRITE_PART. While nonzero, no
+ * other command word may reach the FIFO. */
+static uint32_t pending;
 
 static uint32_t target_end(const struct target *t) {
     return t->z + t->height * t->stride;
@@ -60,6 +63,7 @@ int32_t vpu_open(uint32_t flags) {
     /* Check the Low target before touching any register. */
     if ((flags & FND_OPEN_WRITE) && bmc_vram_bytes() < target_end(&targets[0])) return FND_E_NO_MEDIA;
     opened = 1;
+    pending = 0;
     rights = flags;
     saved_output = REG(OUTPUT_GP);
     if (flags & FND_OPEN_WRITE) {
@@ -78,6 +82,7 @@ void vpu_close(void) {
         REG(CONTROL) = CONTROL_SOFT_RESET;
         REG(OUTPUT_GP) = saved_output;
     }
+    pending = 0;
     opened = 0;
 }
 
@@ -140,6 +145,7 @@ int32_t vpu_call(struct fnd_proc *proc, const fnd_msg *m, fnd_msg *r, uint32_t c
     case FND_VPU_RESET: {
         if (!(rights & FND_OPEN_WRITE)) return FND_E_ACCESS;
         REG(CONTROL) = CONTROL_SOFT_RESET;
+        pending = 0;
         return configure_targets(0);
     }
     case FND_VPU_WAIT_IDLE:
@@ -149,6 +155,7 @@ int32_t vpu_call(struct fnd_proc *proc, const fnd_msg *m, fnd_msg *r, uint32_t c
     case FND_VPU_SET_RESOLUTION: {
         if (!(rights & FND_OPEN_WRITE)) return FND_E_ACCESS;
         if (m->a0 > 1u) return FND_E_BAD_ARG;
+        if (pending) return FND_E_BUSY;
         if (bmc_vram_bytes() < target_end(&targets[m->a0])) return FND_E_NO_MEDIA;
         /* Changing RESOLUTION clears the color and depth planes (spec_VPU §8). */
         return configure_targets(m->a0);
@@ -167,6 +174,7 @@ int32_t vpu_call(struct fnd_proc *proc, const fnd_msg *m, fnd_msg *r, uint32_t c
         uint32_t words[FND_IPC_MAX_DATA / 4u];
         if (!(rights & FND_OPEN_WRITE)) return FND_E_ACCESS;
         if (m->len & 3u) return FND_E_BAD_ARG;
+        if (pending) return FND_E_BUSY;
         uint32_t total = m->len / 4u;
         if (!total) {
             r->a0 = 0;
@@ -201,6 +209,29 @@ int32_t vpu_call(struct fnd_proc *proc, const fnd_msg *m, fnd_msg *r, uint32_t c
         }
         r->a0 = written * 4u;
         return status;
+    }
+    case FND_VPU_WRITE_PART: {
+        /* One address-free upload command across several calls (§9.9). */
+        uint32_t words[FND_IPC_MAX_DATA / 4u];
+        if (!(rights & FND_OPEN_WRITE)) return FND_E_ACCESS;
+        if (!m->len || (m->len & 3u)) return FND_E_BAD_ARG;
+        uint32_t total = m->len / 4u;
+        mm_copy_from_user(words, proc, m->buf, m->len);
+        uint32_t left = pending;
+        if (!left) {
+            uint32_t op = words[0] >> 24;
+            if ((op != 0x17u && op != 0x1Au) || !command_length(words[0], &left) || left > MAX_COMMAND_WORDS)
+                return FND_E_BAD_ARG;
+        }
+        if (total > left) return FND_E_BAD_ARG;
+        uint32_t room = REG(FIFO_CAPACITY) - REG(FIFO_LEVEL);
+        if (!room) return FND_E_WOULD_BLOCK;
+        uint32_t n = total < room ? total : room;
+        for (uint32_t i = 0; i < n; ++i) REG(FIFO_DATA) = words[i];
+        pending = left - n;
+        r->a0 = n * 4u;
+        r->a1 = pending;
+        return FND_OK;
     }
     default:
         return FND_E_UNSUPPORTED;
