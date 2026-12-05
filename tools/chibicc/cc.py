@@ -25,7 +25,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-SOURCES = ("codegen.c", "hashmap.c", "link.c", "main.c", "parse.c", "preprocess.c",
+SOURCES = ("codegen.c", "emit.c", "hashmap.c", "link.c", "main.c", "parse.c", "preprocess.c",
            "strings.c", "tokenize.c", "type.c", "unicode.c")
 SOFTFLOAT = ROOT / "tools" / "llvm-src32" / "runtime" / "softfloat"
 SOFTFLOAT_FLAGS = ["-I", str(SOFTFLOAT / "port"), "-I", str(SOFTFLOAT / "source" / "8086"),
@@ -67,12 +67,22 @@ def build_compiler(out_dir: Path | None = None) -> Path:
     return binary
 
 
-def compile_unit(compiler: Path, source: Path, unit: str, output: Path, flags: list[str]) -> str:
+def _compile(compiler: Path, source: Path, unit: str, output: Path, flags: list[str]) -> None:
     command = [str(compiler), "-I", str(HERE / "include"), "--unit", unit, *flags, "-o", str(output), str(source)]
     result = subprocess.run(command, capture_output=True, text=True, errors="replace")
     if result.returncode:
         raise CompileError(f"{source}: compilation failed ({result.returncode}):\n{result.stderr}")
+
+
+def compile_unit(compiler: Path, source: Path, unit: str, output: Path, flags: list[str]) -> str:
+    """Writes the assembly of a source to `output` and returns it."""
+    _compile(compiler, source, unit, output, flags)
     return output.read_text(encoding="utf-8", errors="replace")
+
+
+def compile_unit_object(compiler: Path, source: Path, unit: str, output: Path, flags: list[str]) -> None:
+    """Writes the object of a source, without an assembly step."""
+    _compile(compiler, source, unit, output, ["-c", *flags])
 
 
 def startup(stack_top: int) -> str:

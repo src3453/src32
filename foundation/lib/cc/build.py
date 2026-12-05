@@ -12,6 +12,7 @@ OUT/bin/cc.wax is the compiler built for Foundation with llvm-src32.
 """
 import argparse
 import shutil
+import struct
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -68,28 +69,32 @@ def build_sdk(sdk: Path, jobs: int = 8) -> None:
 
     def build(item):
         index, (name, source, extra) = item
-        cc.compile_unit(compiler, source, f"R{index}", directory / f"{name}.a", extra)
+        cc.compile_unit_object(compiler, source, f"R{index}", directory / f"{name}.o", extra)
 
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         list(pool.map(build, enumerate(sources)))
-    for name in ("crt0.a", "syscall.a"):
-        shutil.copyfile(HERE / name, directory / name)
+    for name in ("crt0", "syscall"):
+        assemble_object(HERE / f"{name}.a", directory / f"{name}.o")
     lines = []
-    for name in [name for name, _, _ in sources] + ["syscall", "crt0"]:
-        symbols = assemble_object(directory / f"{name}.a")
-        if name != "crt0":  # the linker always takes it
-            lines.append(" ".join([f"{name}.o", *symbols]))
+    for name in [name for name, _, _ in sources] + ["syscall"]:  # the linker always takes crt0
+        lines.append(" ".join([f"{name}.o", *definitions(directory / f"{name}.o")]))
     (directory / "index").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
 
-def assemble_object(source: Path) -> list[str]:
-    """Replaces the unit `source` with its object; returns the symbols it defines."""
+def assemble_object(source: Path, output: Path) -> None:
+    """The object of a hand-written assembly unit."""
     assembler = Assembler(object_mode=True)
     assembler.assemble(source.read_text(encoding="utf-8"), source=str(source), base_dir=str(source.parent))
-    source.with_suffix(".o").write_bytes(assembler.object_file())
-    source.unlink()
-    return sorted(name for name in assembler.symbols
-                  if name.startswith("_") and not name.startswith("__solc_far_tramp_"))
+    output.write_bytes(assembler.object_file())
+
+
+def definitions(path: Path) -> list[str]:
+    """The symbols an object defines (doc/spec_Foundation_cc.md §2.1)."""
+    data = path.read_bytes()
+    code, initialized, count, externs, relocations, name_size = struct.unpack_from(">6I", data, 4)
+    names = data[len(data) - name_size:]
+    offsets = (struct.unpack_from(">I", data, 28 + code + initialized + 8 * i)[0] for i in range(count))
+    return [names[offset:names.index(b"\0", offset)].decode() for offset in offsets]
 
 
 def build_command(output: Path, wal: Path, clang=None) -> None:

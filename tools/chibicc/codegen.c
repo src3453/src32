@@ -1,7 +1,7 @@
 // SRC32 code generator for chibicc (see README.md).
 //
-// A stack machine like the upstream x86-64 generator. Output is the assembly
-// language of tools/asm/asm.py.
+// A stack machine like the upstream x86-64 generator. emit.c writes it as the
+// assembly language of tools/asm/asm.py or as an object.
 //
 // Values: a 32-bit value (int, long, pointer, float) is in R1; a 64-bit value
 // (long long, double) has its low word in R1 and its high word in R2; a struct,
@@ -23,7 +23,6 @@
 
 char *unit_name = "u";
 
-static FILE *output_file;
 static Obj *current_fn;
 static int sp_extra;      // bytes pushed below the frame at this point
 static char *return_label;
@@ -31,32 +30,9 @@ static char *return_label;
 static void gen_expr(Node *node);
 static void gen_stmt(Node *node);
 
-__attribute__((format(printf, 1, 2)))
-static void println(char *fmt, ...) {
-  va_list ap;
-  va_start(ap, fmt);
-  vfprintf(output_file, fmt, ap);
-  va_end(ap);
-  fputc('\n', output_file);
-}
-
-__attribute__((format(printf, 1, 2)))
-static void emit(char *fmt, ...) {
-  va_list ap;
-  va_start(ap, fmt);
-  fputs("    ", output_file);
-  vfprintf(output_file, fmt, ap);
-  va_end(ap);
-  fputc('\n', output_file);
-}
-
 static char *new_label(void) {
   static int id;
   return format("C%s_%d", unit_name, id++);
-}
-
-static void label(char *name) {
-  println("%s:", name);
 }
 
 // Round up `n` to the nearest multiple of `align`.
@@ -81,62 +57,59 @@ static bool is_double(Type *ty) {
 //
 
 static void move(int dst, int src) {
-  emit("ADD R%d, R%d, R0", dst, src);
+  as_r(OP_ADD, dst, src, 0);
 }
 
 static void imm(int reg, int64_t value) {
   uint32_t v = (uint32_t)value;
   int32_t s = (int32_t)v;
   if (-32768 <= s && s <= 32767) {
-    emit("ADDI R%d, R0, %d", reg, (int)s);
+    as_addi(reg, 0, s);
     return;
   }
-  emit("LDIH R%d, 0x%04X", reg, (unsigned)(v >> 16));
-  emit("LDIL R%d, 0x%04X", reg, (unsigned)(v & 0xffff));
+  as_ldi(OP_LDIH, reg, v >> 16);
+  as_ldi(OP_LDIL, reg, v & 0xffff);
 }
 
 static void load_symbol(int reg, char *name) {
-  emit("LDIH R%d, %s", reg, name);
-  emit("LDIL R%d, %s", reg, name);
+  as_symbol(OP_LDIH, reg, name);
+  as_symbol(OP_LDIL, reg, name);
 }
 
 static void add_const(int dst, int src, int value) {
   if (-32768 <= value && value <= 32767) {
-    emit("ADDI R%d, R%d, %d", dst, src, value);
+    as_addi(dst, src, value);
     return;
   }
   imm(11, value);
-  emit("ADD R%d, R%d, R11", dst, src);
+  as_r(OP_ADD, dst, src, 11);
 }
 
-static void mem(char *op, int reg, int base, int offset) {
+static void mem(int op, int reg, int base, int offset) {
   if (offset < -32768 || offset > 32767) {
     add_const(11, base, offset);
     base = 11;
     offset = 0;
   }
-  if (op[0] == 'S')
-    emit("%s [R%d%+d], R%d", op, base, offset, reg);
-  else
-    emit("%s R%d, [R%d%+d]", op, reg, base, offset);
+  as_mem(op, reg, base, offset);
 }
 
-static void shift(char *op, int dst, int src, int count) {
+static void shift(int op, int dst, int src, int count) {
   if (count == 0) {
     if (dst != src)
       move(dst, src);
     return;
   }
   imm(10, count);
-  emit("%s R%d, R%d, R10", op, dst, src);
+  as_r(op, dst, src, 10);
 }
 
 // Sign- or zero-extends the low `bits` of a register.
 static void extend(int reg, int bits, bool is_unsigned) {
   if (bits >= 32)
     return;
-  shift("SLL", reg, reg, 32 - bits);
-  shift(is_unsigned ? "SRL" : "SRA", reg, reg, 32 - bits);
+  shift(OP_SLL, reg, reg, 32 - bits);
+  shift(is_unsigned ? OP_SRL : OP_SRA, reg, reg, 32 - bits);
 }
 
 // Extends R1 to the register form of a char, short or _Bool type.
@@ -146,18 +119,18 @@ static void normalize(Type *ty) {
 }
 
 static void push(bool wide) {
-  emit("ADDI R28, R28, -8");
-  mem("ST", 1, 28, 0);
+  as_addi(28, 28, -8);
+  mem(OP_ST, 1, 28, 0);
   if (wide)
-    mem("ST", 2, 28, 4);
+    mem(OP_ST, 2, 28, 4);
   sp_extra += 8;
 }
 
 static void pop(int lo, int hi, bool wide) {
-  mem("LD", lo, 28, 0);
+  mem(OP_LD, lo, 28, 0);
   if (wide)
-    mem("LD", hi, 28, 4);
-  emit("ADDI R28, R28, 8");
+    mem(OP_LD, hi, 28, 4);
+  as_addi(28, 28, 8);
   sp_extra -= 8;
 }
 
@@ -170,22 +143,22 @@ static void copy_mem(int dst, int src, int size) {
   if (size > 64) {
     char *loop = new_label();
     add_const(8, 6, size & ~3);
-    label(loop);
-    mem("LD", 5, 6, 0);
-    mem("ST", 5, 7, 0);
-    emit("ADDI R6, R6, 4");
-    emit("ADDI R7, R7, 4");
-    emit("BNE R6, R8, %s", loop);
+    as_label(loop);
+    mem(OP_LD, 5, 6, 0);
+    mem(OP_ST, 5, 7, 0);
+    as_addi(6, 6, 4);
+    as_addi(7, 7, 4);
+    as_branch(OP_BNE, 6, 8, loop);
     rest = size & 3;
   }
   int i = 0;
   for (; i + 4 <= rest; i += 4) {
-    mem("LD", 5, 6, i);
-    mem("ST", 5, 7, i);
+    mem(OP_LD, 5, 6, i);
+    mem(OP_ST, 5, 7, i);
   }
   for (; i < rest; i++) {
-    mem("LDB", 5, 6, i);
-    mem("STB", 5, 7, i);
+    mem(OP_LDB, 5, 6, i);
+    mem(OP_STB, 5, 7, i);
   }
 }
 
@@ -195,17 +168,17 @@ static void zero_mem(int size) {
   if (size > 64) {
     char *loop = new_label();
     add_const(8, 6, size & ~3);
-    label(loop);
-    mem("ST", 0, 6, 0);
-    emit("ADDI R6, R6, 4");
-    emit("BNE R6, R8, %s", loop);
+    as_label(loop);
+    mem(OP_ST, 0, 6, 0);
+    as_addi(6, 6, 4);
+    as_branch(OP_BNE, 6, 8, loop);
     rest = size & 3;
   }
   int i = 0;
   for (; i + 4 <= rest; i += 4)
-    mem("ST", 0, 6, i);
+    mem(OP_ST, 0, 6, i);
   for (; i < rest; i++)
-    mem("STB", 0, 6, i);
+    mem(OP_STB, 0, 6, i);
 }
 
 //
@@ -214,18 +187,18 @@ static void zero_mem(int size) {
 
 static void call_runtime(char *name, int words) {
   int area = align_to(words * 4, 8);
-  emit("JAL _%s", name);
-  emit("ADDI R28, R28, %d", area);
+  as_jump(OP_JAL, format("_%s", name));
+  as_addi(28, 28, area);
 }
 
 // f(x) where x is in R1 (and R2 if wide).
 static void runtime_unary(char *name, bool wide) {
-  emit("ADDI R28, R28, -8");
+  as_addi(28, 28, -8);
   if (wide) {
-    mem("ST", 2, 28, 0);
-    mem("ST", 1, 28, 4);
+    mem(OP_ST, 2, 28, 0);
+    mem(OP_ST, 1, 28, 4);
   } else {
-    mem("ST", 1, 28, 0);
+    mem(OP_ST, 1, 28, 0);
   }
   call_runtime(name, wide ? 2 : 1);
 }
@@ -233,21 +206,21 @@ static void runtime_unary(char *name, bool wide) {
 // f(a, b) with a in R1/R2 and b in R3/R4.
 static void runtime_binary(char *name, bool wide_a, bool wide_b) {
   int words = (wide_a ? 2 : 1) + (wide_b ? 2 : 1);
-  emit("ADDI R28, R28, %d", -align_to(words * 4, 8));
+  as_addi(28, 28, -align_to(words * 4, 8));
   int offset = 0;
   if (wide_a) {
-    mem("ST", 2, 28, 0);
-    mem("ST", 1, 28, 4);
+    mem(OP_ST, 2, 28, 0);
+    mem(OP_ST, 1, 28, 4);
     offset = 8;
   } else {
-    mem("ST", 1, 28, 0);
+    mem(OP_ST, 1, 28, 0);
     offset = 4;
   }
   if (wide_b) {
-    mem("ST", 4, 28, offset);
-    mem("ST", 3, 28, offset + 4);
+    mem(OP_ST, 4, 28, offset);
+    mem(OP_ST, 3, 28, offset + 4);
   } else {
-    mem("ST", 3, 28, offset);
+    mem(OP_ST, 3, 28, offset);
   }
   call_runtime(name, words);
 }
@@ -262,7 +235,7 @@ static void gen_addr(Node *node) {
   case ND_VAR:
     // Variable-length array, which is always local.
     if (node->var->ty->kind == TY_VLA) {
-      mem("LD", 1, 29, node->var->offset);
+      mem(OP_LD, 1, 29, node->var->offset);
       return;
     }
     if (node->var->is_local) {
@@ -321,16 +294,16 @@ static void load(Type *ty) {
   }
 
   if (is_wide(ty)) {
-    mem("LD", 2, 1, 0);
-    mem("LD", 1, 1, 4);
+    mem(OP_LD, 2, 1, 0);
+    mem(OP_LD, 1, 1, 4);
     return;
   }
   if (ty->size == 1)
-    mem("LDB", 1, 1, 0);
+    mem(OP_LDB, 1, 1, 0);
   else if (ty->size == 2)
-    mem("LDH", 1, 1, 0);
+    mem(OP_LDH, 1, 1, 0);
   else
-    mem("LD", 1, 1, 0);
+    mem(OP_LD, 1, 1, 0);
   // LDB and LDH zero-extend.
   if (ty->size < 4 && !ty->is_unsigned && ty->kind != TY_BOOL)
     extend(1, ty->size * 8, false);
@@ -345,27 +318,27 @@ static void store(Type *ty) {
     return;
   }
   if (is_wide(ty)) {
-    mem("ST", 2, 3, 0);
-    mem("ST", 1, 3, 4);
+    mem(OP_ST, 2, 3, 0);
+    mem(OP_ST, 1, 3, 4);
     return;
   }
   if (ty->size == 1)
-    mem("STB", 1, 3, 0);
+    mem(OP_STB, 1, 3, 0);
   else if (ty->size == 2)
-    mem("STH", 1, 3, 0);
+    mem(OP_STH, 1, 3, 0);
   else
-    mem("ST", 1, 3, 0);
+    mem(OP_ST, 1, 3, 0);
 }
 
 // Sets R5 to a value that is zero exactly when R1 (R2) compares equal to zero.
 static void test_zero(Type *ty) {
   if (ty->kind == TY_FLOAT) {
-    emit("ADD R5, R1, R1"); // drops the sign: -0.0 is zero
+    as_r(OP_ADD, 5, 1, 1); // drops the sign: -0.0 is zero
   } else if (is_double(ty)) {
-    emit("ADD R5, R2, R2");
-    emit("OR R5, R5, R1");
+    as_r(OP_ADD, 5, 2, 2);
+    as_r(OP_OR, 5, 5, 1);
   } else if (ty->kind == TY_LLONG) {
-    emit("OR R5, R1, R2");
+    as_r(OP_OR, 5, 1, 2);
   } else {
     move(5, 1);
   }
@@ -373,18 +346,18 @@ static void test_zero(Type *ty) {
 
 static void branch_if_zero(Type *ty, char *target) {
   test_zero(ty);
-  emit("BEQ R5, R0, %s", target);
+  as_branch(OP_BEQ, 5, 0, target);
 }
 
 static void branch_if_nonzero(Type *ty, char *target) {
   test_zero(ty);
-  emit("BNE R5, R0, %s", target);
+  as_branch(OP_BNE, 5, 0, target);
 }
 
 // R1 = !R1 for a 0/1 value.
 static void invert(void) {
   imm(6, 1);
-  emit("XOR R1, R1, R6");
+  as_r(OP_XOR, 1, 1, 6);
 }
 
 static void cast(Type *from, Type *to) {
@@ -393,7 +366,7 @@ static void cast(Type *from, Type *to) {
 
   if (to->kind == TY_BOOL) {
     test_zero(from);
-    emit("SLTU R1, R0, R5");
+    as_r(OP_SLTU, 1, 0, 5);
     return;
   }
 
@@ -446,7 +419,7 @@ static void cast(Type *from, Type *to) {
     if (from->is_unsigned || from->kind == TY_BOOL)
       imm(2, 0);
     else
-      shift("SRA", 2, 1, 31);
+      shift(OP_SRA, 2, 1, 31);
   } else {
     normalize(to);
   }
@@ -468,26 +441,26 @@ static bool bitfield_unsigned(Member *m) {
 static void load_bitfield(Member *m) {
   if (m->ty->size > 4)
     error_tok(m->name, "64-bit bit-fields are not supported");
-  shift("SLL", 1, 1, 32 - m->bit_width - bitfield_shift(m));
-  shift(bitfield_unsigned(m) ? "SRL" : "SRA", 1, 1, 32 - m->bit_width);
+  shift(OP_SLL, 1, 1, 32 - m->bit_width - bitfield_shift(m));
+  shift(bitfield_unsigned(m) ? OP_SRL : OP_SRA, 1, 1, 32 - m->bit_width);
 }
 
 static void assign_bitfield(Node *node) {
   Member *m = node->lhs->member;
   uint32_t mask = m->bit_width >= 32 ? 0xffffffffu : (1u << m->bit_width) - 1;
   int sh = bitfield_shift(m);
-  char *load_op = m->ty->size == 1 ? "LDB" : m->ty->size == 2 ? "LDH" : "LD";
-  char *store_op = m->ty->size == 1 ? "STB" : m->ty->size == 2 ? "STH" : "ST";
+  int load_op = m->ty->size == 1 ? OP_LDB : m->ty->size == 2 ? OP_LDH : OP_LD;
+  int store_op = m->ty->size == 1 ? OP_STB : m->ty->size == 2 ? OP_STH : OP_ST;
 
   // The address of the storage unit is on the stack and the value in R1.
   imm(5, mask);
-  emit("AND R5, R1, R5");
-  shift("SLL", 5, 5, sh);
+  as_r(OP_AND, 5, 1, 5);
+  shift(OP_SLL, 5, 5, sh);
   pop(3, 0, false);
   mem(load_op, 6, 3, 0);
   imm(7, ~(mask << sh));
-  emit("AND R6, R6, R7");
-  emit("OR R6, R6, R5");
+  as_r(OP_AND, 6, 6, 7);
+  as_r(OP_OR, 6, 6, 5);
   mem(store_op, 6, 3, 0);
   // The value of the expression is the new value of the field.
   extend(1, m->bit_width, bitfield_unsigned(m));
@@ -506,15 +479,15 @@ static int arg_size(Type *ty) {
 // Moves the pushed temporaries down so that they stay at the top of the stack.
 static void gen_alloca(Node *node) {
   gen_expr(node->args);
-  emit("ADDI R1, R1, 7");
+  as_addi(1, 1, 7);
   imm(5, -8);
-  emit("AND R1, R1, R5");
-  emit("SUB R28, R28, R1");
+  as_r(OP_AND, 1, 1, 5);
+  as_r(OP_SUB, 28, 28, 1);
   if (sp_extra) {
-    emit("ADD R6, R28, R1"); // the old stack pointer
+    as_r(OP_ADD, 6, 28, 1); // the old stack pointer
     for (int i = 0; i < sp_extra; i += 4) {
-      mem("LD", 5, 6, i);
-      mem("ST", 5, 28, i);
+      mem(OP_LD, 5, 6, i);
+      mem(OP_ST, 5, 28, i);
     }
   }
   add_const(1, 28, sp_extra);
@@ -562,10 +535,10 @@ static void gen_funcall(Node *node) {
       add_const(9, 28, offsets[i]);
       copy_mem(9, 1, arg->ty->size);
     } else if (is_wide(arg->ty)) {
-      mem("ST", 2, 28, offsets[i]);
-      mem("ST", 1, 28, offsets[i] + 4);
+      mem(OP_ST, 2, 28, offsets[i]);
+      mem(OP_ST, 1, 28, offsets[i] + 4);
     } else {
-      mem("ST", 1, 28, offsets[i]);
+      mem(OP_ST, 1, 28, offsets[i]);
     }
   }
   free(offsets);
@@ -576,13 +549,13 @@ static void gen_funcall(Node *node) {
   }
   if (node->ret_buffer) {
     add_const(5, 29, node->ret_buffer->offset);
-    mem("ST", 5, 28, 0);
+    mem(OP_ST, 5, 28, 0);
   }
 
   if (direct)
-    emit("JAL %s", node->lhs->var->name);
+    as_jump(OP_JAL, node->lhs->var->name);
   else
-    emit("JALR R12");
+    as_jr(OP_JALR, 12);
 
   if (area) {
     add_const(28, 28, area);
@@ -620,17 +593,17 @@ static void gen_float_binary(Node *node, bool wide) {
   // The comparison routines return a value that compares with 0 like a ? b.
   switch (node->kind) {
   case ND_EQ:
-    emit("SLTU R1, R0, R1");
+    as_r(OP_SLTU, 1, 0, 1);
     invert();
     return;
   case ND_NE:
-    emit("SLTU R1, R0, R1");
+    as_r(OP_SLTU, 1, 0, 1);
     return;
   case ND_LT:
-    emit("SLT R1, R1, R0");
+    as_r(OP_SLT, 1, 1, 0);
     return;
   case ND_LE:
-    emit("SLT R1, R0, R1");
+    as_r(OP_SLT, 1, 0, 1);
     invert();
     return;
   default:
@@ -642,15 +615,15 @@ static void gen_float_binary(Node *node, bool wide) {
 static void less_than_64(bool is_unsigned, bool swap) {
   int alo = swap ? 3 : 1, ahi = swap ? 4 : 2;
   int blo = swap ? 1 : 3, bhi = swap ? 2 : 4;
-  char *op = is_unsigned ? "SLTU" : "SLT";
-  emit("%s R5, R%d, R%d", op, ahi, bhi);
-  emit("%s R6, R%d, R%d", op, bhi, ahi);
-  emit("SLTU R7, R%d, R%d", alo, blo);
-  emit("OR R6, R6, R5"); // high words differ
+  int op = is_unsigned ? OP_SLTU : OP_SLT;
+  as_r(op, 5, ahi, bhi);
+  as_r(op, 6, bhi, ahi);
+  as_r(OP_SLTU, 7, alo, blo);
+  as_r(OP_OR, 6, 6, 5); // high words differ
   imm(8, 1);
-  emit("SLTU R6, R6, R8"); // high words equal
-  emit("AND R7, R7, R6");
-  emit("OR R1, R5, R7");
+  as_r(OP_SLTU, 6, 6, 8); // high words equal
+  as_r(OP_AND, 7, 7, 6);
+  as_r(OP_OR, 1, 5, 7);
 }
 
 // a = R2:R1, b = R4:R3 (the shift count of a shift is in R3).
@@ -658,32 +631,32 @@ static void gen_long_binary(Node *node) {
   bool u = node->lhs->ty->is_unsigned;
   switch (node->kind) {
   case ND_ADD:
-    emit("ADD R5, R1, R3");
-    emit("SLTU R6, R5, R1");
-    emit("ADD R2, R2, R4");
-    emit("ADD R2, R2, R6");
+    as_r(OP_ADD, 5, 1, 3);
+    as_r(OP_SLTU, 6, 5, 1);
+    as_r(OP_ADD, 2, 2, 4);
+    as_r(OP_ADD, 2, 2, 6);
     move(1, 5);
     return;
   case ND_SUB:
-    emit("SLTU R6, R1, R3");
-    emit("SUB R1, R1, R3");
-    emit("SUB R2, R2, R4");
-    emit("SUB R2, R2, R6");
+    as_r(OP_SLTU, 6, 1, 3);
+    as_r(OP_SUB, 1, 1, 3);
+    as_r(OP_SUB, 2, 2, 4);
+    as_r(OP_SUB, 2, 2, 6);
     return;
   case ND_MUL:
     // MULH is signed: correct it to the unsigned high word.
-    emit("MULH R5, R1, R3");
-    shift("SRA", 6, 1, 31);
-    emit("AND R6, R6, R3");
-    emit("ADD R5, R5, R6");
-    shift("SRA", 6, 3, 31);
-    emit("AND R6, R6, R1");
-    emit("ADD R5, R5, R6");
-    emit("MUL R2, R2, R3");
-    emit("MUL R4, R4, R1");
-    emit("ADD R2, R2, R4");
-    emit("ADD R2, R2, R5");
-    emit("MUL R1, R1, R3");
+    as_r(OP_MULH, 5, 1, 3);
+    shift(OP_SRA, 6, 1, 31);
+    as_r(OP_AND, 6, 6, 3);
+    as_r(OP_ADD, 5, 5, 6);
+    shift(OP_SRA, 6, 3, 31);
+    as_r(OP_AND, 6, 6, 1);
+    as_r(OP_ADD, 5, 5, 6);
+    as_r(OP_MUL, 2, 2, 3);
+    as_r(OP_MUL, 4, 4, 1);
+    as_r(OP_ADD, 2, 2, 4);
+    as_r(OP_ADD, 2, 2, 5);
+    as_r(OP_MUL, 1, 1, 3);
     return;
   case ND_DIV:
     runtime_binary(u ? "__udivdi3" : "__divdi3", true, true);
@@ -692,16 +665,16 @@ static void gen_long_binary(Node *node) {
     runtime_binary(u ? "__umoddi3" : "__moddi3", true, true);
     return;
   case ND_BITAND:
-    emit("AND R1, R1, R3");
-    emit("AND R2, R2, R4");
+    as_r(OP_AND, 1, 1, 3);
+    as_r(OP_AND, 2, 2, 4);
     return;
   case ND_BITOR:
-    emit("OR R1, R1, R3");
-    emit("OR R2, R2, R4");
+    as_r(OP_OR, 1, 1, 3);
+    as_r(OP_OR, 2, 2, 4);
     return;
   case ND_BITXOR:
-    emit("XOR R1, R1, R3");
-    emit("XOR R2, R2, R4");
+    as_r(OP_XOR, 1, 1, 3);
+    as_r(OP_XOR, 2, 2, 4);
     return;
   case ND_SHL:
     runtime_binary("__ashldi3", true, false);
@@ -711,10 +684,10 @@ static void gen_long_binary(Node *node) {
     return;
   case ND_EQ:
   case ND_NE:
-    emit("XOR R5, R1, R3");
-    emit("XOR R6, R2, R4");
-    emit("OR R5, R5, R6");
-    emit("SLTU R1, R0, R5");
+    as_r(OP_XOR, 5, 1, 3);
+    as_r(OP_XOR, 6, 2, 4);
+    as_r(OP_OR, 5, 5, 6);
+    as_r(OP_SLTU, 1, 0, 5);
     if (node->kind == ND_EQ)
       invert();
     return;
@@ -735,53 +708,53 @@ static void gen_int_binary(Node *node) {
   bool u = node->lhs->ty->is_unsigned;
   switch (node->kind) {
   case ND_ADD:
-    emit("ADD R1, R1, R3");
+    as_r(OP_ADD, 1, 1, 3);
     return;
   case ND_SUB:
-    emit("SUB R1, R1, R3");
+    as_r(OP_SUB, 1, 1, 3);
     return;
   case ND_MUL:
-    emit("MUL R1, R1, R3");
+    as_r(OP_MUL, 1, 1, 3);
     return;
   case ND_DIV:
-    emit("%s R1, R1, R3", node->ty->is_unsigned ? "DIVU" : "DIV");
+    as_r(node->ty->is_unsigned ? OP_DIVU : OP_DIV, 1, 1, 3);
     return;
   case ND_MOD:
     if (node->ty->is_unsigned) {
-      emit("DIVU R5, R1, R3");
-      emit("MUL R5, R5, R3");
-      emit("SUB R1, R1, R5");
+      as_r(OP_DIVU, 5, 1, 3);
+      as_r(OP_MUL, 5, 5, 3);
+      as_r(OP_SUB, 1, 1, 5);
     } else {
-      emit("MOD R1, R1, R3");
+      as_r(OP_MOD, 1, 1, 3);
     }
     return;
   case ND_BITAND:
-    emit("AND R1, R1, R3");
+    as_r(OP_AND, 1, 1, 3);
     return;
   case ND_BITOR:
-    emit("OR R1, R1, R3");
+    as_r(OP_OR, 1, 1, 3);
     return;
   case ND_BITXOR:
-    emit("XOR R1, R1, R3");
+    as_r(OP_XOR, 1, 1, 3);
     return;
   case ND_SHL:
-    emit("SLL R1, R1, R3");
+    as_r(OP_SLL, 1, 1, 3);
     return;
   case ND_SHR:
-    emit("%s R1, R1, R3", u ? "SRL" : "SRA");
+    as_r(u ? OP_SRL : OP_SRA, 1, 1, 3);
     return;
   case ND_EQ:
   case ND_NE:
-    emit("SUB R5, R1, R3");
-    emit("SLTU R1, R0, R5");
+    as_r(OP_SUB, 5, 1, 3);
+    as_r(OP_SLTU, 1, 0, 5);
     if (node->kind == ND_EQ)
       invert();
     return;
   case ND_LT:
-    emit("%s R1, R1, R3", u ? "SLTU" : "SLT");
+    as_r(u ? OP_SLTU : OP_SLT, 1, 1, 3);
     return;
   case ND_LE:
-    emit("%s R1, R3, R1", u ? "SLTU" : "SLT");
+    as_r(u ? OP_SLTU : OP_SLT, 1, 3, 1);
     invert();
     return;
   default:
@@ -849,14 +822,14 @@ static void gen_expr(Node *node) {
     if (node->ty->kind == TY_FLOAT || is_double(node->ty)) {
       imm(5, 0x80000000u);
       int reg = node->ty->kind == TY_FLOAT ? 1 : 2;
-      emit("XOR R%d, R%d, R5", reg, reg);
+      as_r(OP_XOR, reg, reg, 5);
     } else if (node->ty->kind == TY_LLONG) {
-      emit("SLTU R5, R0, R1"); // borrow
-      emit("SUB R1, R0, R1");
-      emit("SUB R2, R0, R2");
-      emit("SUB R2, R2, R5");
+      as_r(OP_SLTU, 5, 0, 1); // borrow
+      as_r(OP_SUB, 1, 0, 1);
+      as_r(OP_SUB, 2, 0, 2);
+      as_r(OP_SUB, 2, 2, 5);
     } else {
-      emit("SUB R1, R0, R1");
+      as_r(OP_SUB, 1, 0, 1);
     }
     return;
   case ND_VAR:
@@ -908,24 +881,24 @@ static void gen_expr(Node *node) {
     gen_expr(node->cond);
     branch_if_zero(node->cond->ty, els);
     gen_expr(node->then);
-    emit("JMP %s", end);
-    label(els);
+    as_jump(OP_JMP, end);
+    as_label(els);
     gen_expr(node->els);
-    label(end);
+    as_label(end);
     return;
   }
   case ND_NOT:
     gen_expr(node->lhs);
     test_zero(node->lhs->ty);
-    emit("SLTU R1, R0, R5");
+    as_r(OP_SLTU, 1, 0, 5);
     invert();
     return;
   case ND_BITNOT:
     gen_expr(node->lhs);
     imm(5, -1);
-    emit("XOR R1, R1, R5");
+    as_r(OP_XOR, 1, 1, 5);
     if (node->ty->kind == TY_LLONG)
-      emit("XOR R2, R2, R5");
+      as_r(OP_XOR, 2, 2, 5);
     return;
   case ND_LOGAND: {
     char *no = new_label();
@@ -935,10 +908,10 @@ static void gen_expr(Node *node) {
     gen_expr(node->rhs);
     branch_if_zero(node->rhs->ty, no);
     imm(1, 1);
-    emit("JMP %s", end);
-    label(no);
+    as_jump(OP_JMP, end);
+    as_label(no);
     imm(1, 0);
-    label(end);
+    as_label(end);
     return;
   }
   case ND_LOGOR: {
@@ -949,10 +922,10 @@ static void gen_expr(Node *node) {
     gen_expr(node->rhs);
     branch_if_nonzero(node->rhs->ty, yes);
     imm(1, 0);
-    emit("JMP %s", end);
-    label(yes);
+    as_jump(OP_JMP, end);
+    as_label(yes);
     imm(1, 1);
-    label(end);
+    as_label(end);
     return;
   }
   case ND_FUNCALL:
@@ -983,12 +956,12 @@ static void gen_switch(Node *node) {
       char *next = wide ? new_label() : NULL;
       if (wide) {
         imm(4, (uint64_t)n->begin >> 32);
-        emit("BNE R2, R4, %s", next);
+        as_branch(OP_BNE, 2, 4, next);
       }
       imm(3, n->begin);
-      emit("BEQ R1, R3, %s", n->label);
+      as_branch(OP_BEQ, 1, 3, n->label);
       if (wide)
-        label(next);
+        as_label(next);
       continue;
     }
 
@@ -996,17 +969,17 @@ static void gen_switch(Node *node) {
     if (wide)
       error_tok(n->tok, "64-bit case ranges are not supported");
     imm(3, n->begin);
-    emit("SUB R5, R1, R3");
+    as_r(OP_SUB, 5, 1, 3);
     imm(6, n->end - n->begin);
-    emit("SLTU R7, R6, R5");
-    emit("BEQ R7, R0, %s", n->label);
+    as_r(OP_SLTU, 7, 6, 5);
+    as_branch(OP_BEQ, 7, 0, n->label);
   }
 
   if (node->default_case)
-    emit("JMP %s", node->default_case->label);
-  emit("JMP %s", node->brk_label);
+    as_jump(OP_JMP, node->default_case->label);
+  as_jump(OP_JMP, node->brk_label);
   gen_stmt(node->then);
-  label(node->brk_label);
+  as_label(node->brk_label);
 }
 
 static void gen_return(Node *node) {
@@ -1015,12 +988,12 @@ static void gen_return(Node *node) {
     Type *ty = node->lhs->ty;
     if (is_aggregate(ty)) {
       // The hidden first parameter holds the address of the result.
-      mem("LD", 3, 29, current_fn->params->offset);
+      mem(OP_LD, 3, 29, current_fn->params->offset);
       copy_mem(3, 1, ty->size);
       move(1, 3);
     }
   }
-  emit("JMP %s", return_label);
+  as_jump(OP_JMP, return_label);
 }
 
 static void gen_stmt(Node *node) {
@@ -1031,45 +1004,45 @@ static void gen_stmt(Node *node) {
     gen_expr(node->cond);
     branch_if_zero(node->cond->ty, els);
     gen_stmt(node->then);
-    emit("JMP %s", end);
-    label(els);
+    as_jump(OP_JMP, end);
+    as_label(els);
     if (node->els)
       gen_stmt(node->els);
-    label(end);
+    as_label(end);
     return;
   }
   case ND_FOR: {
     char *begin = new_label();
     if (node->init)
       gen_stmt(node->init);
-    label(begin);
+    as_label(begin);
     if (node->cond) {
       gen_expr(node->cond);
       branch_if_zero(node->cond->ty, node->brk_label);
     }
     gen_stmt(node->then);
-    label(node->cont_label);
+    as_label(node->cont_label);
     if (node->inc)
       gen_expr(node->inc);
-    emit("JMP %s", begin);
-    label(node->brk_label);
+    as_jump(OP_JMP, begin);
+    as_label(node->brk_label);
     return;
   }
   case ND_DO: {
     char *begin = new_label();
-    label(begin);
+    as_label(begin);
     gen_stmt(node->then);
-    label(node->cont_label);
+    as_label(node->cont_label);
     gen_expr(node->cond);
     branch_if_nonzero(node->cond->ty, begin);
-    label(node->brk_label);
+    as_label(node->brk_label);
     return;
   }
   case ND_SWITCH:
     gen_switch(node);
     return;
   case ND_CASE:
-    label(node->label);
+    as_label(node->label);
     gen_stmt(node->lhs);
     return;
   case ND_BLOCK:
@@ -1077,14 +1050,14 @@ static void gen_stmt(Node *node) {
       gen_stmt(n);
     return;
   case ND_GOTO:
-    emit("JMP %s", node->unique_label);
+    as_jump(OP_JMP, node->unique_label);
     return;
   case ND_GOTO_EXPR:
     gen_expr(node->lhs);
-    emit("JR R1");
+    as_jr(OP_JR, 1);
     return;
   case ND_LABEL:
-    label(node->unique_label);
+    as_label(node->unique_label);
     gen_stmt(node->lhs);
     return;
   case ND_RETURN:
@@ -1094,7 +1067,7 @@ static void gen_stmt(Node *node) {
     gen_expr(node->lhs);
     return;
   case ND_ASM:
-    emit("%s", node->asm_str);
+    as_inline(node->tok, node->asm_str);
     return;
   default:
     error_tok(node->tok, "invalid statement");
@@ -1168,10 +1141,10 @@ static void emit_data(Obj *prog) {
     // Every object starts on a word boundary: its size is padded to 4 bytes.
     int size = var->ty->size;
     int padded = align_to(size ? size : 1, 4);
-    println("%s:", var->name);
+    as_label(var->name);
 
     if (!var->init_data) {
-      emit(".ZERO %d", padded);
+      as_zero(padded);
       continue;
     }
 
@@ -1179,22 +1152,17 @@ static void emit_data(Obj *prog) {
     int pos = 0;
     while (pos < padded) {
       if (rel && rel->offset == pos) {
-        if (rel->addend)
-          emit(".DWORD %s%+d", *rel->label, (int)rel->addend);
-        else
-          emit(".DWORD %s", *rel->label);
+        as_word(*rel->label, rel->addend);
         rel = rel->next;
         pos += 4;
         continue;
       }
       int end = rel && rel->offset < padded ? rel->offset : padded;
       int n = MIN(16, end - pos);
-      StrBuf sb = {0};
+      unsigned char bytes[16];
       for (int i = 0; i < n; i++, pos++)
-        sb_printf(&sb, "%s%d", i ? ", " : "", pos < size ? (unsigned char)var->init_data[pos] : 0);
-      char *bytes = sb_take(&sb);
-      emit(".DB %s", bytes);
-      free(bytes);
+        bytes[i] = pos < size ? var->init_data[pos] : 0;
+      as_bytes(bytes, n);
     }
   }
 }
@@ -1210,18 +1178,18 @@ static void emit_text(Obj *prog) {
     current_fn = fn;
     return_label = new_label();
     sp_extra = 0;
-    println("%s:", fn->name);
+    as_label(fn->name);
 
-    emit("ADDI R28, R28, -8");
-    mem("ST", 31, 28, 4);
-    mem("ST", 29, 28, 0);
+    as_addi(28, 28, -8);
+    mem(OP_ST, 31, 28, 4);
+    mem(OP_ST, 29, 28, 0);
     move(29, 28);
     if (fn->stack_size)
       add_const(28, 28, -fn->stack_size);
 
     if (fn->va_area) {
       add_const(5, 29, 8 + named_bytes(fn));
-      mem("ST", 5, 29, fn->va_area->offset);
+      mem(OP_ST, 5, 29, fn->va_area->offset);
     }
 
     gen_stmt(fn->body);
@@ -1231,17 +1199,17 @@ static void emit_text(Obj *prog) {
     if (!strcmp(fn->name, "_main"))
       imm(1, 0);
 
-    label(return_label);
+    as_label(return_label);
     move(28, 29);
-    mem("LD", 29, 28, 0);
-    mem("LD", 31, 28, 4);
-    emit("ADDI R28, R28, 8");
-    emit("JR R31");
+    mem(OP_LD, 29, 28, 0);
+    mem(OP_LD, 31, 28, 4);
+    as_addi(28, 28, 8);
+    as_jr(OP_JR, 31);
   }
 }
 
-void codegen(Obj *prog, FILE *out) {
-  output_file = out;
+void codegen(Obj *prog, FILE *out, bool object) {
+  as_open(out, object);
 
   // Relocations and expressions refer to `Obj.name`, so renaming it is enough.
   for (Obj *var = prog; var; var = var->next)
@@ -1249,7 +1217,7 @@ void codegen(Obj *prog, FILE *out) {
 
   assign_lvar_offsets(prog);
   emit_text(prog);
-  // The linker (link.c) puts the code and the data of all units apart.
-  fprintf(out, "; @data\n");
+  as_data();
   emit_data(prog);
+  as_close();
 }

@@ -108,8 +108,8 @@ class ToolchainOnFoundationTests(unittest.TestCase):
                  (70, 'asm d.a -o d.wax; ./d.wax; echo again=$?'),
                  (80, 'cc main.c vec.c -o v.wax && ./v.wax 3 1 2'),
                  (90, 'cc /src/f.c -o f.wax; ./f.wax; echo f=$?; cat out.txt'),
-                 # An object made beforehand, by cc -S and asm, links like a source.
-                 (3000, 'cc -S vec.c && asm vec.a -o vec.o && cc main.c vec.o -o o.wax && ./o.wax 9 8 7'),
+                 # Objects made beforehand, by cc -c or by cc -S and asm, link like sources.
+                 (3000, 'cc -c main.c && cc -S vec.c && asm vec.a -o vec.o && cc main.o vec.o -o o.wax && ./o.wax 9 8 7'),
                  (5000, 'cc /src/u.c -o u.wax; echo undef=$?; ls')]
         command = [str(self.harness), str(self.image), '42', '--cpu', 'cached',
                    '--frames', str(FRAMES), '--dump-pcg']

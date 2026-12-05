@@ -420,11 +420,43 @@ Type *struct_type(void);
 void add_type(Node *node);
 
 //
+// emit.c
+//
+
+// The SRC32 opcodes the code generator uses (spec_CPU.md).
+enum {
+  OP_LD = 0x01, OP_ST = 0x02, OP_ADD = 0x03, OP_ADDI = 0x04, OP_SUB = 0x05, OP_SLT = 0x06,
+  OP_BEQ = 0x07, OP_BNE = 0x08, OP_JMP = 0x09, OP_JAL = 0x0A, OP_JR = 0x0B, OP_AND = 0x0C,
+  OP_OR = 0x0D, OP_XOR = 0x0E, OP_SLL = 0x0F, OP_SRL = 0x10, OP_SRA = 0x12, OP_LDB = 0x13,
+  OP_LDH = 0x14, OP_STB = 0x15, OP_STH = 0x16, OP_SLTU = 0x17, OP_MUL = 0x18, OP_DIV = 0x19,
+  OP_MOD = 0x1A, OP_MULH = 0x1B, OP_DIVU = 0x1C, OP_JALR = 0x21, OP_LDIL = 0x3C, OP_LDIH = 0x3D,
+};
+
+// Starts a unit written to `out`, as assembly text or as an object. Names
+// passed to the functions below must stay valid until as_close.
+void as_open(FILE *out, bool object);
+void as_close(void);
+void as_r(int op, int rd, int rs1, int rs2);
+void as_addi(int rd, int rs1, int imm);
+void as_mem(int op, int reg, int base, int offset); // loads and stores
+void as_ldi(int op, int reg, unsigned value);       // LDIH, LDIL
+void as_symbol(int op, int reg, char *name);        // LDIH, LDIL of an address
+void as_branch(int op, int rs1, int rs2, char *target);
+void as_jump(int op, char *target); // JMP, JAL
+void as_jr(int op, int reg);        // JR, JALR
+void as_inline(Token *tok, char *text);
+void as_label(char *name);
+void as_data(void); // the code ends and the data begins
+void as_zero(int count);
+void as_bytes(const unsigned char *p, int n);
+void as_word(char *name, int addend);
+
+//
 // codegen.c
 //
 
 // `unit` makes the file-local labels of this translation unit unique.
-void codegen(Obj *prog, FILE *out);
+void codegen(Obj *prog, FILE *out, bool object);
 extern char *unit_name;
 int align_to(int n, int align);
 

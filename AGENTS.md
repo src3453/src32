@@ -82,6 +82,7 @@ GitHub の Issue や PR の検索・作成・更新には、利用可能な GitH
 - Foundation CPU 統計（ホスト、カウンタ wrap と user/kernel/idle の帰属）: `python3 -m unittest discover -s foundation/tests/cpu`（ホスト C コンパイラが必要）
 - Foundation ディスク起動（BIOS → stage1 → FNDBOOT、testbench）: `python3 -m unittest discover -s foundation/tests/disk`（`src32_testbench` と Clang が必要）
 - C 開発環境 `cc`・`asm`・`disasm` と `/usr/sdk`（`tools/chibicc`、`foundation/lib/cc`、`doc/spec_Foundation_cc.md`）: `python3 -m unittest discover -s foundation/tests/cc`（Clang、Rust ツールチェーン、`src32_testbench` が必要。ゲスト内の翻訳は遅く 10 分程度かかる）。`asm` を変えたら `tools/asm/test_asm.py` と `tools/solc-rs` のテストも
+- chibicc（`tools/chibicc`）のコード生成か出力: `python3 -m unittest discover -s tools/chibicc`（ホスト C コンパイラが必要。`cc -c` のオブジェクトが `asm.py` と一致することを確かめる）。続けて上の `foundation/tests/cc`
 - libstb（`foundation/lib/stb`、WAL `stb`）: `python3 -m unittest discover -s foundation/tests/stb`（Clang と `src32_testbench` が必要）。vendor か export 一覧を変えたら `foundation/lib/stb/gen_abi.py` を実行する
 - libobj（`foundation/lib/obj`、WAL `obj`）と `objview`: `python3 -m unittest discover -s foundation/tests/objview`（Clang と `src32_testbench` が必要。`/dev/vpu` を変えたら `foundation/tests/vpu` も）
 - スクリーンエディタ `edit` と libtcon（`foundation/bin/edit.c`、`foundation/editor`、`foundation/lib/tcon`）: `python3 -m unittest discover -s foundation/tests/edit`（Clang と `src32_testbench` が必要）。console のキーや ANSI を変えたら `foundation/tests/console` も

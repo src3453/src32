@@ -14,20 +14,21 @@ Foundation 上で C とアセンブリのプログラムを作るための道具
 ## 1. cc
 
 ```
-cc [-E|-S] [-o OUTPUT] [-I DIR] [-D NAME[=VALUE]] [-U NAME] [-include FILE] FILE...
+cc [-E|-S|-c] [-o OUTPUT] [-I DIR] [-D NAME[=VALUE]] [-U NAME] [-include FILE] FILE...
 ```
 
 - `FILE` は `.c`、`cc -S` が作った形式の `.a`、`asm` が作ったオブジェクト `.o` のいずれかです。`OUTPUT` の既定は `a.wax` です。
-- `-S` は 1 つの `.c` を `.a` に（既定は拡張子を `.a` に替えた名前）、`-E` は前処理の結果を出します。
-- 複数の `.c` は、ファイルごとに `/bin/cc.wax -S` を起動して翻訳します。`.c` と `.a` は `/bin/asm.wax` でオブジェクトにし、`cc` 自身がライブラリのオブジェクトとリンクして `.wax` を書きます。
-- 一時ファイル（`OUTPUT.N.a`、`OUTPUT.N.o`）は `OUTPUT` の隣に作り、削除します（`/tmp` は小さい RAM ディスクのため使いません）。リンクに失敗したときは `OUTPUT` を作りません。
+- `-c` は 1 つの `.c` をオブジェクト `.o`（§2.1）に、`-S` はアセンブリ `.a` にします（既定は拡張子を替えた名前）。`-E` は前処理の結果を出します。
+- `.c` はアセンブリを経由せず、`cc` がオブジェクトを直接書きます（複数なら、ファイルごとに `/bin/cc.wax -c` を起動します）。`.a` は `/bin/asm.wax` でオブジェクトにします。できたオブジェクトは、`cc` 自身がライブラリのオブジェクトとリンクして `.wax` を書きます。
+- `-c` のオブジェクトは、`-S` の出力を `asm` でオブジェクトにしたものと byte 単位で一致します。
+- 一時ファイル（`OUTPUT.N.o`）は `OUTPUT` の隣に作り、削除します（`/tmp` は小さい RAM ディスクのため使いません）。リンクに失敗したときは `OUTPUT` を作りません。
 - `/usr/sdk/include` はユーザーの `-I` の後に探します。ライブラリは `/usr/sdk/lib` です。
 
 ### 1.1 言語
 
 chibicc の C11 サブセットを ILP32・big-endian にしたものです。`int`、`long`、ポインタは 32 bit、`long long` と `double` は 64 bit です。`long double` は `double` です。
 
-次は使えません: `_Atomic` とスレッド、`_Thread_local`、インラインアセンブリ、`-fcommon`（複数の翻訳単位で同じ大域変数を初期値なしで定義すると重複定義の誤り）。整列の指定は、大域変数では 4 byte、局所変数では 8 byte が上限です。
+次は使えません: `_Atomic` とスレッド、`_Thread_local`、インラインアセンブリ（`-S` はそのまま出力し、オブジェクトを書くときは誤りにします）、`-fcommon`（複数の翻訳単位で同じ大域変数を初期値なしで定義すると重複定義の誤り）。整列の指定は、大域変数では 4 byte、局所変数では 8 byte が上限です。
 
 浮動小数点の演算は Berkeley SoftFloat（BSD-3-Clause、`tools/llvm-src32/runtime/softfloat`）を呼びます。
 
@@ -57,11 +58,11 @@ chibicc の C11 サブセットを ILP32・big-endian にしたものです。`i
 
 [spec_CPU.md §7](spec_CPU.md) の構文です。`cc` の出力に使うため、`.ZERO n` と `label+N`／`label-N` を受け付けます。`/bin/asm.wax` は大きい入力を扱うため、サイズクラス式のアロケータを持ちます（libfnd の first-fit では行数の二乗の時間がかかる）。
 
-Rust ツールチェーンがない環境では `foundation/boot/build.py` は `asm.wax` を省き、その旨を表示します。`cc` はそのイメージでは `.wax` を作れません。
+Rust ツールチェーンがない環境では `foundation/boot/build.py` は `asm.wax` を省き、その旨を表示します。`cc` はそのイメージでも `.c` と `.o` から `.wax` を作れますが、`.a` は扱えません。
 
 ### 2.1 オブジェクト（`.o`）
 
-出力名が `.o` のとき、`asm`（`asm.py` と Rust 版）は再配置できるオブジェクトを書き、何も表示しません。
+出力名が `.o` のとき、`asm`（`asm.py` と Rust 版）は再配置できるオブジェクトを書き、何も表示しません。`cc` も `.c` から同じ形式を直接書きます（`tools/chibicc/emit.c`）。
 
 - 行全体が `; @data` の行（`cc` の出力が持つ印）より前がコード、後がデータです。どちらも 4 byte の倍数に詰めます。
 - `.ORG`、`.PERM`、`.PROTECTED` は使えません。
@@ -107,4 +108,4 @@ python foundation/lib/cc/build.py OUT --wal target/foundation-boot/root/lib/fnd.
 
 ## 5. 性能の目安
 
-testbench の `--cpu cached` で、`printf` を使う小さなプログラムの `cc` 一回は約 550 frame（60 Hz 換算で約 9 秒）です。大半はリンクで、約 200 KB の `.wax` の読み書きです。大きいプログラムでは、翻訳と、できたアセンブリを `asm` がオブジェクトにする時間が行数に応じて増えます（約 500 行で合わせて約 800 frame）。`asm` で一度 `.o` にしたファイルは、次から `.o` を渡せばその分がかかりません。
+testbench の `--cpu cached` で、`printf` を使う小さなプログラムの `cc` 一回は約 550 frame（60 Hz 換算で約 9 秒）です。大半はリンクで、約 200 KB の `.wax` の読み書きです。大きいプログラムでは翻訳の時間が行数に応じて増えます（約 500 行で約 250 frame、`.wax` まで約 730 frame）。`cc -c` で一度 `.o` にしたファイルは、次から `.o` を渡せばその分がかかりません。

@@ -18,15 +18,16 @@ Build SRC32 programs on Foundation itself.
 
 ## Tools
 
-    cc [-E|-S] [-o OUT] [-I DIR] [-D NAME[=V]] [-U NAME] [-include FILE] FILE...
+    cc [-E|-S|-c] [-o OUT] [-I DIR] [-D NAME[=V]] [-U NAME] [-include FILE] FILE...
     asm FILE.a -o FILE.wax
     disasm [-a] [-r] [-b BASE] [-o OUT] FILE
     edit FILE
 
 cc is chibicc with an SRC32 backend. It takes .c, .a and .o files and writes
-a.wax unless -o is given.  asm FILE.a -o FILE.o  makes an object once, so
-that cc does not assemble that file again. The libraries are already objects:
-what takes time is your own code and writing the program.
+a.wax unless -o is given.  cc -c FILE.c  makes an object once, so that cc
+does not compile that file again (asm FILE.a -o FILE.o  does the same for
+assembly). The libraries are already objects: what takes time is your own
+code and writing the program.
 
 ## Examples
 

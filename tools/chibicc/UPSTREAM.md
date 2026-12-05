@@ -6,8 +6,8 @@
 
 ## Changes for SRC32
 
-- `codegen.c` is new: SRC32 assembly instead of x86-64.
-- `link.c`, `cc.py`, `rt/int64.c` are new.
+- `codegen.c` is new: SRC32 instead of x86-64, written through `emit.c`.
+- `emit.c`, `link.c`, `cc.py`, `rt/int64.c` are new.
 - `main.c` is rewritten: no external assembler or linker; the Foundation driver
   spawns `/bin/cc.wax` per file and `/bin/asm.wax`.
 - The target is ILP32 and big-endian (type sizes, constant evaluation wraps to
