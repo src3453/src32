@@ -91,7 +91,7 @@ class Machine:
         self.run = Path(tempfile.mkdtemp(dir=case.work))
         (self.run / 'disk.img').write_bytes(case.disk)
         (self.run / 'config.yaml').write_text(
-            'memory:\n  ram_mib: 16\n  vram_mib: 4\n'
+            'memory:\n  ram_mib: 16\n  vram_mib: 8\n'
             'disk:\n  - slot: 0\n    type: "hdd"\n    image: "disk.img"\n    read_only: false\n', encoding='utf-8')
         command = [str(case.harness), str(case.image), '42', '--cpu', os.environ.get('FOUNDATION_TEST_CPU', 'cached'),
                    '--frames', str(FRAMES), '--uart-tcp', '127.0.0.1:0']

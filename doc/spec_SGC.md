@@ -77,12 +77,13 @@ SGC MMIO baseは `0x80010000`、sizeは64 KiB。レジスタは32-bit big-endian
 | `0x0020` | FIFO_DATA | W | FIFOへ32-bit wordを投入。空きがない場合は投入せずFIFO_FULLを記録 |
 | `0x0024` | FIFO_STATUS | R | bit31:16 FIFO内word数、bit15:0 空きword数 |
 | `0x0028` | FIFO_CONTROL | RW | bit0 FIFO clear pulse |
+| `0x002C` | SURFACE_BASE | RW | コマンド描画面のVRAM相対byte offset（4の倍数、reset値`0x658000`） |
 
-FIFOは最大256 wordを保持する。FIFO_DATAへの書込みは、空きがない場合にバスを待たせず、そのwordを破棄してFIFO_FULLをstickyに記録する。SGCは各VDP `tick`でFIFO内の完全なコマンドを投入順に消費し、CONTROLのenable=0では内容を保持する。STATUSのBUSYはenable中にFIFOにwordが残っている場合に立つ。soft resetまたはFIFO clearはFIFOと未完コマンドを破棄する。FIFO clear時にFIFO wordまたは書込み途中のbyte laneが残っていればFIFO_ERRORを記録する。FIFO clearは既に描画したコマンド画素を消去しない。soft resetはFIFO、未完word latch、描画済みコマンド画素を消去する。
+FIFOは最大256 wordを保持する。FIFO_DATAへの書込みは、空きがない場合にバスを待たせず、そのwordを破棄してFIFO_FULLをstickyに記録する。SGCは各VDP `tick`でFIFO内の完全なコマンドを投入順に消費し、CONTROLのenable=0では内容を保持する。STATUSのBUSYはenable中にFIFOにwordが残っている場合に立つ。soft resetまたはFIFO clearはFIFOと未完コマンドを破棄する。FIFO clear時にFIFO wordまたは書込み途中のbyte laneが残っていればFIFO_ERRORを記録する。FIFO clearは既に描画したコマンド画素を消去しない。soft resetはFIFO、未完word latchを消去し、`SURFACE_BASE`をreset値に戻してその面（320×240）を透明にする。それ以外のVRAMは変更しない。
 
-コマンド画素はSGCの透明な描画plane（`RESOLUTION`の解像度）に保持され、後続コマンドが不透明画素を上書きする。各frameでspriteを再ラスタライズしてからこのplaneを重ねる。`RESOLUTION`を変更すると座標系をまたいで画素を保持できないため、描画planeは透明に戻る（FIFOは保持する）。SGC disabled中はFIFOを消費せず、描画planeも出力しない。
+コマンド画素はVRAM上の描画面に保持され、後続コマンドが不透明画素を上書きする。描画面は`SURFACE_BASE`から始まる`RESOLUTION`の解像度のRGBA8888で、画素はメモリ上でR, G, B, Aの順、strideは`width * 4`、大きさは320×240で300 KiB、640×480で1200 KiBである。A=0は透明で、CPUとDMACは描画面を通常のVRAMとして読み書きできる。`SURFACE_BASE`を変えると、以後のコマンドと表示は新しい面を使い、どちらの面の内容も変えない。整列していないかVRAMに収まらない`SURFACE_BASE`では、INVALID_CONFIGを記録し、コマンドは消費するが画素を捨て、描画面を出力しない。リセット時の面（`0x658000`〜、640×480で末尾`0x784000`）はVPUの既定ターゲット（[VPU仕様 §5.1](spec_VPU.md)）と重ならない。各frameでspriteを再ラスタライズしてからこのplaneを重ねる。`RESOLUTION`を変更すると座標系をまたいで画素を保持できないため、現在の`SURFACE_BASE`の描画面は透明に戻る（FIFOは保持する）。SGC disabled中はFIFOを消費せず、描画planeも出力しない。
 
-RESET後はSGC disabled、sprite count=0、SAT base=0、output GP=1、`RESOLUTION`=0、FIFO空、status clear、描画plane透明。reserved control bitは0を書き、1を書いた場合はINVALID_CONFIGを記録する。設定値は即時反映し、frame latch/double bufferingは初版に含めない。
+RESET後はSGC disabled、sprite count=0、SAT base=0、output GP=1、`RESOLUTION`=0、`SURFACE_BASE`=`0x658000`、FIFO空、status clear、描画plane透明。reserved control bitは0を書き、1を書いた場合はINVALID_CONFIGを記録する。設定値は即時反映し、frame latch/double bufferingは初版に含めない。
 
 ## 7. FIFOコマンド形式
 
@@ -125,7 +126,7 @@ libsgcは `cpt_sgc_ellipse` / `cpt_sgc_fill_ellipse` を公開する。
 
 ## 8. VRAM共有と同期
 
-SGCはVDPと同一のVRAM（4〜128 MiB）を共有する。SAT/pattern readはVDP VRAMの相対offsetを用いる。SATは実装容量によらず先頭4 MiB内に置く（末尾が4 MiBを越えると設定エラー）。patternは実装容量内に置ける。CPUが描画中に属性やpatternを書き換えた場合、次に評価する画素から新しい値を参照する。エミュレータはフレーム取得時にスプライト一覧を読む実装でもよいが、その場合は変更が次フレームから反映される差を実装上の制約として明記する。
+SGCはVDPと同一のVRAM（8〜128 MiB）を共有する。SAT/pattern readはVDP VRAMの相対offsetを用いる。SATは実装容量によらず先頭4 MiB内に置く（末尾が4 MiBを越えると設定エラー）。patternは実装容量内に置ける。CPUが描画中に属性やpatternを書き換えた場合、次に評価する画素から新しい値を参照する。エミュレータはフレーム取得時にスプライト一覧を読む実装でもよいが、その場合は変更が次フレームから反映される差を実装上の制約として明記する。
 
 ## 9. 初版に含めない機能
 

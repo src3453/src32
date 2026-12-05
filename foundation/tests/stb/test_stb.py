@@ -175,7 +175,7 @@ class GuestTests(unittest.TestCase):
             run([*build, "--bin-dir", work / "bin"])
             shutil.copyfile(work / "image/foundation.img", work / "disk.img")
             (work / "config.yaml").write_text(
-                'memory:\n  ram_mib: 16\n  vram_mib: 4\n'
+                'memory:\n  ram_mib: 16\n  vram_mib: 8\n'
                 'disk:\n  - slot: 0\n    type: "hdd"\n    image: "disk.img"\n    read_only: false\n',
                 encoding="utf-8")
             output = run([bench, work / "image/foundation.wax", "42", "--cpu", "cached", "--frames", str(frames),

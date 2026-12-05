@@ -45,7 +45,7 @@ class DoomGuestTests(unittest.TestCase):
     def run_guest(self, types, frames, keys=()):
         run = Path(tempfile.mkdtemp(dir=self.work))
         (run / 'disk.img').write_bytes(self.disk)
-        (run / 'config.yaml').write_text('memory:\n  ram_mib: 64\n  vram_mib: 4\n'
+        (run / 'config.yaml').write_text('memory:\n  ram_mib: 64\n  vram_mib: 8\n'
             'disk:\n  - slot: 0\n    type: hdd\n    image: disk.img\n    read_only: false\n', encoding='utf-8')
         command = [str(self.harness), str(self.build / 'boot/foundation.wax'), '42', '--cpu',
                    os.environ.get('FOUNDATION_TEST_CPU', 'cached-relaxed'), '--frames', str(frames),

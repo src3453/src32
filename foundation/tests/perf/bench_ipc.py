@@ -91,7 +91,7 @@ def main():
     for mm in dict.fromkeys(args.mm):
         work = out / mm
         work.mkdir(exist_ok=True)
-        (work / 'config.yaml').write_text('memory:\n  ram_mib: 16\n  vram_mib: 4\n', encoding='utf-8')
+        (work / 'config.yaml').write_text('memory:\n  ram_mib: 16\n  vram_mib: 8\n', encoding='utf-8')
         image = work / 'ipc.wax'
         sources = [HERE / 'ipc_user.c', HERE / 'ipc_main.c']
         sources += KERNEL

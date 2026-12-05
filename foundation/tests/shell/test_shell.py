@@ -97,7 +97,7 @@ class ShellTests(unittest.TestCase):
         run = Path(tempfile.mkdtemp(dir=self.work))
         (run / 'disk.img').write_bytes(self.disk)
         (run / 'config.yaml').write_text(
-            (config or 'memory:\n  ram_mib: 16\n  vram_mib: 4\n') +
+            (config or 'memory:\n  ram_mib: 16\n  vram_mib: 8\n') +
             'disk:\n  - slot: 0\n    type: "hdd"\n    image: "disk.img"\n    read_only: false\n',
             encoding='utf-8')
         cpu = os.environ.get('FOUNDATION_TEST_CPU', cpu)
@@ -135,7 +135,7 @@ class ShellTests(unittest.TestCase):
             '/> free',
             '   16384 KiB total',
             self.free_line(4096),
-            '    4096 KiB VRAM',
+            '    8192 KiB VRAM',
             '    1024 KiB PCMRAM',
             '/>',
         ])

@@ -42,7 +42,7 @@ class VpuTests(unittest.TestCase):
         run.mkdir()
         (run / 'disk.img').write_bytes(self.disk)
         (run / 'config.yaml').write_text(
-            'memory:\n  ram_mib: 16\n  vram_mib: 4\n'
+            'memory:\n  ram_mib: 16\n  vram_mib: 8\n'
             'disk:\n  - slot: 0\n    type: hdd\n    image: disk.img\n    read_only: false\n', encoding='utf-8')
         command = [str(self.harness), str(self.image), '42', '--frames', str(frames), '--dump-pcg',
                    '--cpu', os.environ.get('FOUNDATION_TEST_CPU', cpu)]

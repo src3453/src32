@@ -18,7 +18,7 @@ fn memory_map_reports_registered_ram_and_mmio_regions() {
             },
             BusRegion {
                 start: 0x1000_0000,
-                size: 0x0040_0000,
+                size: 0x0080_0000,
                 name: "VRAM",
             },
             BusRegion {

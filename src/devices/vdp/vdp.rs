@@ -30,8 +30,9 @@ use crate::devices::vdp::reg::{BitmapColorMode, DisplayMode};
 use crate::devices::vpu::vpu::{Vpu, VPU_MMIO_BASE, VPU_MMIO_SIZE};
 
 pub const VDP_VRAM_BASE: u32 = 0x10000000;
-pub const DEFAULT_VDP_VRAM_SIZE: u32 = 0x00400000; // 4 MiB
-pub const MIN_VDP_VRAM_SIZE: u32 = 0x00400000;
+pub const DEFAULT_VDP_VRAM_SIZE: u32 = 0x00800000; // 8 MiB
+/// The default SGC and VPU surfaces live in 4..8 MiB.
+pub const MIN_VDP_VRAM_SIZE: u32 = 0x00800000;
 pub const MAX_VDP_VRAM_SIZE: u32 = 0x08000000; // 128 MiB, ends before PCMRAM
 pub const VDP_REG_BASE: u32 = 0x80000000;
 pub const VDP_REG_SIZE: u32 = 0x00010000;
@@ -382,8 +383,7 @@ impl Vdp {
     pub fn with_vram_size(vram_size: u32) -> Self {
         assert!((MIN_VDP_VRAM_SIZE..=MAX_VDP_VRAM_SIZE).contains(&vram_size));
         let vram = Rc::new(RefCell::new(vec![0; vram_size as usize]));
-        let vpu = Rc::new(RefCell::new(Vpu::new()));
-        vpu.borrow_mut().set_vram_size(vram_size);
+        let vpu = Rc::new(RefCell::new(Vpu::new(Rc::clone(&vram))));
         let sgc = Sgc::new(Rc::clone(&vram));
         let gp0 = Gp0::new(Rc::clone(&vram));
         let pcg = PcgRenderer::new(Rc::clone(&vram));
@@ -1205,8 +1205,7 @@ impl Device for VpuRegisterDevice {
                 v.status = 0;
                 v.write_latch = 0;
                 v.write_mask = 0;
-                v.set_high_resolution(false);
-                v.plane.fill(0);
+                v.reset_display();
             }
             0x14 if shift == 0 => {
                 if value < 8 {

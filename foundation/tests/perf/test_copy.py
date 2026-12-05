@@ -31,7 +31,7 @@ class CopyTests(unittest.TestCase):
         temp = work / 'tmp'
         temp.mkdir(exist_ok=True)
         env = dict(os.environ, TEMP=str(temp), TMP=str(temp), TMPDIR=str(temp))
-        (work / 'config.yaml').write_text('memory:\n  ram_mib: 16\n  vram_mib: 4\n')
+        (work / 'config.yaml').write_text('memory:\n  ram_mib: 16\n  vram_mib: 8\n')
         kernel = ('sched', 'proc', 'mm', 'trap', 'ipc', 'fb', 'sgu', 'sgc', 'pec', 'blk', 'wax')
         # Also force a one-byte threshold to exercise DMA head/tail handling
         # for lengths shorter than the alignment prefix. It is not a default.

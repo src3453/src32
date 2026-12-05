@@ -1,5 +1,9 @@
-//! FIFO command interpreter and RGB555 framebuffer for the VPU.
+//! FIFO command interpreter and rasterizer for the VPU. The color (RGBA8888,
+//! RGB555-quantized) and depth (binary32) targets live in VRAM at the addresses
+//! set by `SET_TARGET` (spec_VPU §5).
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 pub(crate) const VPU_MMIO_BASE: u32 = 0x80030000;
@@ -8,6 +12,10 @@ pub const VPU_WIDTH: usize = 320;
 pub const VPU_HEIGHT: usize = 240;
 pub const VPU_HD_WIDTH: usize = 640;
 pub const VPU_HD_HEIGHT: usize = 480;
+/// Reset-time targets as VRAM byte offsets (spec_VPU §5), valid for both resolutions.
+pub const VPU_DEFAULT_COLOR_BASE: u32 = 0x40_0000;
+pub const VPU_DEFAULT_Z_BASE: u32 = 0x52_C000;
+const FAR_DEPTH: f32 = 1.0;
 const FIFO_CAPACITY: usize = 4096;
 const MAX_COMMAND_WORDS: usize = 3 + 1024 * 1024 / 2;
 
@@ -42,9 +50,7 @@ impl Light {
 }
 
 pub struct Vpu {
-    pub(crate) plane: Vec<u8>,
-    depth: Vec<i32>,
-    depth_f32: Vec<f32>,
+    vram: Rc<RefCell<Vec<u8>>>,
     matrices: [[f32; 16]; 3],
     shading_mode: u32,
     lighting_enabled: bool,
@@ -59,12 +65,11 @@ pub struct Vpu {
     pub(crate) write_mask: u8,
     pub(crate) output_gp: u8,
     hi_res: bool,
-    vram_size: u32,
-    target: Option<Target>,
+    target: Target,
 }
 
+/// Color and depth targets, validated to lie inside VRAM without overlapping.
 #[derive(Clone, Copy)]
-#[allow(dead_code)] // recorded for diagnostics; the rasterizer uses the VDP plane
 struct Target {
     color_base: u32,
     z_base: u32,
@@ -74,12 +79,77 @@ struct Target {
     z_stride: u32,
 }
 
-impl Vpu {
-    pub fn new() -> Self {
+impl Target {
+    fn default_for(hi_res: bool) -> Self {
+        let (width, height) = if hi_res {
+            (VPU_HD_WIDTH as u32, VPU_HD_HEIGHT as u32)
+        } else {
+            (VPU_WIDTH as u32, VPU_HEIGHT as u32)
+        };
         Self {
-            plane: vec![0; VPU_HD_WIDTH * VPU_HD_HEIGHT * 4],
-            depth: vec![i32::MAX; VPU_HD_WIDTH * VPU_HD_HEIGHT],
-            depth_f32: vec![1.0; VPU_HD_WIDTH * VPU_HD_HEIGHT],
+            color_base: VPU_DEFAULT_COLOR_BASE,
+            z_base: VPU_DEFAULT_Z_BASE,
+            width,
+            height,
+            color_stride: width * 4,
+            z_stride: width * 4,
+        }
+    }
+
+    fn size(&self) -> (usize, usize) {
+        (self.width as usize, self.height as usize)
+    }
+
+    fn color_offset(&self, x: usize, y: usize) -> usize {
+        self.color_base as usize + y * self.color_stride as usize + x * 4
+    }
+
+    fn z_offset(&self, x: usize, y: usize) -> usize {
+        self.z_base as usize + y * self.z_stride as usize + x * 4
+    }
+
+    fn write_pixel(&self, vram: &mut [u8], x: usize, y: usize, rgba: [u8; 4]) {
+        let (width, height) = self.size();
+        if x >= width || y >= height {
+            return;
+        }
+        let index = self.color_offset(x, y);
+        let rgb555 = rgb555_dither(rgba[..3].try_into().unwrap(), x, y);
+        vram[index..index + 3].copy_from_slice(&rgb555);
+        vram[index + 3] = rgba[3];
+    }
+
+    fn depth_bits(&self, vram: &[u8], x: usize, y: usize) -> u32 {
+        let index = self.z_offset(x, y);
+        u32::from_be_bytes(vram[index..index + 4].try_into().unwrap())
+    }
+
+    fn set_depth_bits(&self, vram: &mut [u8], x: usize, y: usize, bits: u32) {
+        let index = self.z_offset(x, y);
+        vram[index..index + 4].copy_from_slice(&bits.to_be_bytes());
+    }
+
+    /// Fills every row of the color target with transparent black and every row
+    /// of the Z target with the far depth. Stride padding is not touched.
+    fn initialize(&self, vram: &mut [u8]) {
+        let (width, height) = self.size();
+        for y in 0..height {
+            let color = self.color_offset(0, y);
+            vram[color..color + width * 4].fill(0);
+            for x in 0..width {
+                self.set_depth_bits(vram, x, y, FAR_DEPTH.to_bits());
+            }
+        }
+    }
+}
+
+impl Vpu {
+    /// `vram` is the VDP's VRAM, which must hold the default targets (8 MiB or more).
+    pub fn new(vram: Rc<RefCell<Vec<u8>>>) -> Self {
+        let target = Target::default_for(false);
+        target.initialize(&mut vram.borrow_mut());
+        Self {
+            vram,
             matrices: [identity_matrix(); 3],
             shading_mode: 0,
             lighting_enabled: false,
@@ -94,15 +164,8 @@ impl Vpu {
             write_mask: 0,
             output_gp: 7,
             hi_res: false,
-            vram_size: 0x0040_0000,
-            target: None,
+            target,
         }
-    }
-
-    /// The VPU validates `SET_TARGET` against the VDP's VRAM; `with_vram_size`
-    /// keeps the two in sync.
-    pub(crate) fn set_vram_size(&mut self, vram_size: u32) {
-        self.vram_size = vram_size;
     }
 
     pub fn width(&self) -> usize {
@@ -129,39 +192,38 @@ impl Vpu {
         self.hi_res
     }
 
-    /// A resolution change cannot remap the existing plane, so it clears the
-    /// color and depth targets.
+    /// A resolution change cannot remap the existing targets, so it restores the
+    /// default targets for the new resolution and initializes them.
     pub(crate) fn set_high_resolution(&mut self, hi_res: bool) {
         if self.hi_res == hi_res {
             return;
         }
         self.hi_res = hi_res;
-        self.plane.fill(0);
-        self.depth.fill(i32::MAX);
-        self.depth_f32.fill(1.0);
+        self.reset_target();
     }
 
+    /// SOFT_RESET: back to 320x240 with the default targets initialized. The
+    /// rest of VRAM is left alone (spec_VPU §8).
+    pub(crate) fn reset_display(&mut self) {
+        self.hi_res = false;
+        self.reset_target();
+    }
+
+    fn reset_target(&mut self) {
+        self.target = Target::default_for(self.hi_res);
+        self.target.initialize(&mut self.vram.borrow_mut());
+    }
+
+    /// The RGBA pixel the VDP composites: the current color target, transparent
+    /// outside it or outside the `RESOLUTION` screen.
     pub fn pixel(&self, x: usize, y: usize) -> (u8, u8, u8, u8) {
-        if x >= self.width() || y >= self.height() {
+        let (width, height) = self.target.size();
+        if x >= width.min(self.width()) || y >= height.min(self.height()) {
             return (0, 0, 0, 0);
         }
-        let i = (y * self.width() + x) * 4;
-        (
-            self.plane[i],
-            self.plane[i + 1],
-            self.plane[i + 2],
-            self.plane[i + 3],
-        )
-    }
-
-    fn write_pixel(&mut self, x: usize, y: usize, rgba: [u8; 4]) {
-        if x >= self.width() || y >= self.height() {
-            return;
-        }
-        let index = (y * self.width() + x) * 4;
-        let rgb555 = rgb555_dither(rgba[..3].try_into().unwrap(), x, y);
-        self.plane[index..index + 3].copy_from_slice(&rgb555);
-        self.plane[index + 3] = rgba[3];
+        let i = self.target.color_offset(x, y);
+        let vram = self.vram.borrow();
+        (vram[i], vram[i + 1], vram[i + 2], vram[i + 3])
     }
 
     pub(crate) fn push(&mut self, word: u32) {
@@ -207,6 +269,8 @@ impl Vpu {
     }
 
     fn execute(&mut self) {
+        let vram = Rc::clone(&self.vram);
+        let mem: &mut [u8] = &mut vram.borrow_mut();
         let opcode = self.command[0] as u8;
         let p = self.command[1..].to_vec();
         match opcode {
@@ -214,16 +278,20 @@ impl Vpu {
                 let flags = p[0];
                 if flags & 1 != 0 {
                     let rgba = p[1].to_be_bytes();
-                    let (width, height) = (self.width(), self.height());
+                    let (width, height) = self.target.size();
                     for y in 0..height {
                         for x in 0..width {
-                            self.write_pixel(x, y, rgba);
+                            self.target.write_pixel(mem, x, y, rgba);
                         }
                     }
                 }
                 if flags & 2 != 0 {
-                    self.depth.fill(i32::MAX);
-                    self.depth_f32.fill(1.0);
+                    let (width, height) = self.target.size();
+                    for y in 0..height {
+                        for x in 0..width {
+                            self.target.set_depth_bits(mem, x, y, FAR_DEPTH.to_bits());
+                        }
+                    }
                 }
                 if flags & !3 != 0 {
                     self.status |= 1 << 3;
@@ -236,7 +304,7 @@ impl Vpu {
                 self.lighting_enabled = p[1] != 0;
             }
             // SET_TARGET: color base, Z base, width, height, color stride, Z stride.
-            0x03 if p.len() == 6 => self.set_target(&p),
+            0x03 if p.len() == 6 => self.set_target(&p, mem.len()),
             0x02 if p.len() == 17 && p[0] <= 2 => {
                 let mut matrix = [0.0; 16];
                 for (dst, bits) in matrix.iter_mut().zip(&p[1..]) {
@@ -267,21 +335,21 @@ impl Vpu {
             // DRAW_FLAT_TRIANGLE: three (x, y, depth) integer vertices,
             // packed RGB, and an 8-bit diffuse intensity. Color is constant
             // across the face (flat shading); no texture or interpolation.
-            0x12 if p.len() == 11 => self.draw_flat_triangle(&p),
+            0x12 if p.len() == 11 => self.draw_flat_triangle(mem, &p),
             // DRAW_TL_TRIANGLE: three POSITION(float3)+COLOR(RGBA8) vertices.
-            0x14 if p.len() == 12 => self.draw_transformed_triangle(&p),
+            0x14 if p.len() == 12 => self.draw_transformed_triangle(mem, &p),
             // DRAW_TL_LIT_TRIANGLE: three POSITION(float3)+NORMAL(float3)+COLOR(RGBA8).
-            0x16 if p.len() == 21 => self.draw_transformed_triangle_with_normals(&p),
+            0x16 if p.len() == 21 => self.draw_transformed_triangle_with_normals(mem, &p),
             // TEXTURE_UPLOAD: id, width, height, then two RGBA4444 texels per word.
             0x17 if p.len() >= 3 => self.upload_texture(&p),
             // DRAW_TEXTURED_TRIANGLE: texture id, then 3x position(float3), uv(float2), rgba8.
-            0x18 if p.len() == 20 => self.draw_textured_triangle(&p),
+            0x18 if p.len() == 20 => self.draw_textured_triangle(mem, &p),
             // DRAW_TEXTURED_LIT_TRIANGLE: texture id, then 3x position(float3), normal(float3), uv(float2), rgba8.
-            0x19 if p.len() == 29 => self.draw_textured_lit_triangle(&p),
+            0x19 if p.len() == 29 => self.draw_textured_lit_triangle(mem, &p),
             // MODEL_UPLOAD: model ID, triangle count, then texture ID + 27 vertex words per triangle.
             0x1a if p.len() >= 2 => self.upload_model(&p),
             // DRAW_MODEL: model ID and shading mode.
-            0x1b if p.len() == 2 => self.draw_model(&p),
+            0x1b if p.len() == 2 => self.draw_model(mem, &p),
             // NOP: consume the payload and do nothing.
             0x7f => {}
             // The interpreter deliberately rejects commands it cannot safely consume.
@@ -292,7 +360,7 @@ impl Vpu {
         self.command.clear();
     }
 
-    fn draw_flat_triangle(&mut self, p: &[u32]) {
+    fn draw_flat_triangle(&mut self, mem: &mut [u8], p: &[u32]) {
         let x = [p[0] as i32, p[3] as i32, p[6] as i32];
         let y = [p[1] as i32, p[4] as i32, p[7] as i32];
         let z = [p[2] as i32, p[5] as i32, p[8] as i32];
@@ -311,8 +379,8 @@ impl Vpu {
         if area == 0 {
             return;
         }
-        let width = self.width();
-        let height = self.height();
+        let target = self.target;
+        let (width, height) = target.size();
         let min_x = x.iter().copied().min().unwrap().max(0) as usize;
         let max_x = x.iter().copied().max().unwrap().min(width as i32 - 1);
         let min_y = y.iter().copied().min().unwrap().max(0) as usize;
@@ -336,21 +404,21 @@ impl Vpu {
                     continue;
                 }
                 let d = ((w0 * z[0] as i64 + w1 * z[1] as i64 + w2 * z[2] as i64) / area) as i32;
-                let index = py * width + px;
-                if d < self.depth[index] {
-                    self.depth[index] = d;
-                    self.write_pixel(px, py, color);
+                // The Z word is compared and written as a signed integer.
+                if d < target.depth_bits(mem, px, py) as i32 {
+                    target.set_depth_bits(mem, px, py, d as u32);
+                    target.write_pixel(mem, px, py, color);
                 }
             }
         }
     }
 
-    fn draw_transformed_triangle(&mut self, p: &[u32]) {
-        self.draw_transformed_triangle_impl(p, false);
+    fn draw_transformed_triangle(&mut self, mem: &mut [u8], p: &[u32]) {
+        self.draw_transformed_triangle_impl(mem, p, false);
     }
 
-    fn draw_transformed_triangle_with_normals(&mut self, p: &[u32]) {
-        self.draw_transformed_triangle_impl(p, true);
+    fn draw_transformed_triangle_with_normals(&mut self, mem: &mut [u8], p: &[u32]) {
+        self.draw_transformed_triangle_impl(mem, p, true);
     }
 
     fn upload_texture(&mut self, p: &[u32]) {
@@ -384,7 +452,7 @@ impl Vpu {
         self.textures.insert(id, (width, height, Arc::from(rgba)));
     }
 
-    fn draw_textured_triangle(&mut self, p: &[u32]) {
+    fn draw_textured_triangle(&mut self, mem: &mut [u8], p: &[u32]) {
         let mode = p[1];
         if mode > 2 {
             self.status |= 1 << 3;
@@ -464,6 +532,7 @@ impl Vpu {
         let flat_color = vertices[0].color;
         for i in 1..polygon.len() - 1 {
             self.rasterize_textured_triangle(
+                mem,
                 [polygon[0], polygon[i], polygon[i + 1]],
                 width,
                 height,
@@ -474,7 +543,7 @@ impl Vpu {
         }
     }
 
-    fn draw_textured_lit_triangle(&mut self, p: &[u32]) {
+    fn draw_textured_lit_triangle(&mut self, mem: &mut [u8], p: &[u32]) {
         let mode = p[1];
         if mode > 2 {
             self.status |= 1 << 3;
@@ -566,6 +635,7 @@ impl Vpu {
         let flat_color = vertices[0].color;
         for i in 1..polygon.len() - 1 {
             self.rasterize_textured_triangle(
+                mem,
                 [polygon[0], polygon[i], polygon[i + 1]],
                 width,
                 height,
@@ -591,18 +661,17 @@ impl Vpu {
         self.models.insert(p[0], Arc::from(p[2..].to_vec()));
     }
 
-    /// SET_TARGET only validates and records the configuration: the
-    /// emulator's rasterizer writes the RGBA plane that the VDP composites,
-    /// so it does not address VRAM directly. Pixel output still follows the
-    /// `RESOLUTION` viewport (spec_VPU §5).
-    fn set_target(&mut self, p: &[u32]) {
+    /// SET_TARGET: an invalid setting raises TARGET_ERROR and keeps the previous
+    /// targets (spec_VPU §5).
+    fn set_target(&mut self, p: &[u32], vram_size: usize) {
         let (color_base, z_base, width, height, color_stride, z_stride) =
             (p[0], p[1], p[2], p[3], p[4], p[5]);
+        let row = u64::from(width) * 4;
         if width == 0
             || height == 0
-            || color_stride < 4
+            || u64::from(color_stride) < row
             || color_stride % 4 != 0
-            || z_stride < 4
+            || u64::from(z_stride) < row
             || z_stride % 4 != 0
             || color_base % 4 != 0
             || z_base % 4 != 0
@@ -610,28 +679,29 @@ impl Vpu {
             self.status |= 1 << 4;
             return;
         }
-        let color_end = color_base as u64
-            + (height as u64 - 1) * color_stride as u64
-            + width as u64 * 4;
-        let z_end = z_base as u64 + (height as u64 - 1) * z_stride as u64 + width as u64 * 4;
-        if color_end > u64::from(self.vram_size)
-            || z_end > u64::from(self.vram_size)
-            || (color_base < z_end as u32 && z_base < color_end as u32)
+        let end = |base: u32, stride: u32| {
+            u64::from(base) + u64::from(height - 1) * u64::from(stride) + row
+        };
+        let color_end = end(color_base, color_stride);
+        let z_end = end(z_base, z_stride);
+        if color_end > vram_size as u64
+            || z_end > vram_size as u64
+            || (u64::from(color_base) < z_end && u64::from(z_base) < color_end)
         {
             self.status |= 1 << 4;
             return;
         }
-        self.target = Some(Target {
+        self.target = Target {
             color_base,
             z_base,
             width,
             height,
             color_stride,
             z_stride,
-        });
+        };
     }
 
-    fn draw_model(&mut self, p: &[u32]) {
+    fn draw_model(&mut self, mem: &mut [u8], p: &[u32]) {
         if p[1] > 2 {
             self.status |= 1 << 3;
             return;
@@ -645,12 +715,13 @@ impl Vpu {
             triangle[0] = record[0];
             triangle[1] = p[1];
             triangle[2..].copy_from_slice(&record[1..]);
-            self.draw_textured_lit_triangle(&triangle);
+            self.draw_textured_lit_triangle(mem, &triangle);
         }
     }
 
     fn rasterize_textured_triangle(
         &mut self,
+        mem: &mut [u8],
         tri: [ClipVertex; 3],
         width: usize,
         height: usize,
@@ -658,7 +729,8 @@ impl Vpu {
         mode: u32,
         flat_color: [f32; 4],
     ) {
-        let (vp_width, vp_height) = (self.width(), self.height());
+        let target = self.target;
+        let (vp_width, vp_height) = target.size();
         let mut screen = [[0.0f32; 2]; 3];
         let mut inv_w = [0.0; 3];
         let mut depth = [0.0; 3];
@@ -724,11 +796,10 @@ impl Vpu {
                 }
                 let b = weights.map(|w| w / area);
                 let z = b[0] * depth[0] + b[1] * depth[1] + b[2] * depth[2];
-                let idx = y * vp_width + x;
-                if z < 0.0 || z > 1.0 || z >= self.depth_f32[idx] {
+                if z < 0.0 || z > 1.0 || z >= f32::from_bits(target.depth_bits(mem, x, y)) {
                     continue;
                 }
-                self.depth_f32[idx] = z;
+                target.set_depth_bits(mem, x, y, z.to_bits());
                 let interp = |f: fn(ClipVertex) -> [f32; 2]| {
                     std::array::from_fn::<_, 2, _>(|c| (0..3).map(|i| b[i] * f(tri[i])[c]).sum())
                 };
@@ -755,12 +826,12 @@ impl Vpu {
                     let v = if mode == 0 { t } else { t * c[ch] };
                     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
                 });
-                self.write_pixel(x, y, rgba);
+                target.write_pixel(mem, x, y, rgba);
             }
         }
     }
 
-    fn draw_transformed_triangle_impl(&mut self, p: &[u32], has_normal: bool) {
+    fn draw_transformed_triangle_impl(&mut self, mem: &mut [u8], p: &[u32], has_normal: bool) {
         let stride = if has_normal { 7 } else { 4 };
         let model_view = multiply_matrix(&self.matrices[1], &self.matrices[0]);
         let normal_matrix = if has_normal {
@@ -860,12 +931,18 @@ impl Vpu {
             } else {
                 None
             };
-            self.rasterize_transformed_triangle(tri, color);
+            self.rasterize_transformed_triangle(mem, tri, color);
         }
     }
 
-    fn rasterize_transformed_triangle(&mut self, tri: [ClipVertex; 3], flat: Option<[f32; 4]>) {
-        let (vp_width, vp_height) = (self.width(), self.height());
+    fn rasterize_transformed_triangle(
+        &mut self,
+        mem: &mut [u8],
+        tri: [ClipVertex; 3],
+        flat: Option<[f32; 4]>,
+    ) {
+        let target = self.target;
+        let (vp_width, vp_height) = target.size();
         let mut screen = [[0.0f32; 2]; 3];
         let mut inv_w = [0.0f32; 3];
         let mut depth = [0.0f32; 3];
@@ -931,11 +1008,10 @@ impl Vpu {
                 }
                 let bary = weights.map(|weight| weight / area);
                 let z = bary[0] * depth[0] + bary[1] * depth[1] + bary[2] * depth[2];
-                let index = y * vp_width + x;
-                if z < 0.0 || z > 1.0 || z >= self.depth_f32[index] {
+                if z < 0.0 || z > 1.0 || z >= f32::from_bits(target.depth_bits(mem, x, y)) {
                     continue;
                 }
-                self.depth_f32[index] = z;
+                target.set_depth_bits(mem, x, y, z.to_bits());
                 let color = if let Some(flat_color) = flat {
                     flat_color
                 } else {
@@ -951,7 +1027,7 @@ impl Vpu {
                     })
                 };
                 let rgba = color.map(|value| (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
-                self.write_pixel(x, y, rgba);
+                target.write_pixel(mem, x, y, rgba);
             }
         }
     }
@@ -1135,6 +1211,10 @@ fn clip_polygon(polygon: Vec<ClipVertex>, plane: usize) -> Vec<ClipVertex> {
 mod texture_tests {
     use super::*;
 
+    fn new_vpu() -> Vpu {
+        Vpu::new(Rc::new(RefCell::new(vec![0; 8 * 1024 * 1024])))
+    }
+
     fn send(vpu: &mut Vpu, opcode: u8, payload: &[u32]) {
         vpu.push(((opcode as u32) << 24) | payload.len() as u32);
         for word in payload {
@@ -1143,38 +1223,87 @@ mod texture_tests {
     }
 
     #[test]
-    fn set_target_accepts_the_cge_regions_and_rejects_overlap_or_out_of_range() {
-        let mut vpu = Vpu::new();
-        send(&mut vpu, 0x03, &[0x30_0000, 0x34_B000, 320, 240, 1280, 1280]);
+    fn set_target_draws_color_and_depth_into_vram() {
+        let mut vpu = new_vpu();
+        // 16x8 target with padded rows.
+        send(&mut vpu, 0x03, &[0x60_0000, 0x61_0000, 16, 8, 80, 96]);
         assert_eq!(vpu.status & (1 << 4), 0);
-        let target = vpu.target.unwrap();
-        assert_eq!((target.width, target.height), (320, 240));
+        send(&mut vpu, 0x04, &[3, 0xff00_00ff, 0]);
+        {
+            let vram = vpu.vram.borrow();
+            let last = 0x60_0000 + 7 * 80 + 15 * 4;
+            assert_eq!(&vram[last..last + 4], &[255, 0, 0, 255]);
+            assert_eq!(&vram[last + 4..last + 8], &[0; 4]); // stride padding
+            let z = 0x61_0000 + 7 * 96 + 15 * 4;
+            assert_eq!(&vram[z..z + 4], &1.0f32.to_be_bytes());
+        }
+        // A flat triangle writes its depth word at the Z address.
+        send(
+            &mut vpu,
+            0x12,
+            &[0, 0, 100, 8, 0, 100, 0, 8, 100, 0x0000_ff00, 255],
+        );
+        let z = 0x61_0000 + 96 + 4;
+        assert_eq!(&vpu.vram.borrow()[z..z + 4], &100u32.to_be_bytes());
+        assert_eq!(vpu.pixel(1, 1), (0, 255, 0, 255));
+        // Outside the target the VPU supplies transparency.
+        assert_eq!(vpu.pixel(16, 0), (0, 0, 0, 0));
 
-        // The color and Z ranges overlap.
-        send(&mut vpu, 0x03, &[0x30_0000, 0x30_1000, 320, 240, 1280, 1280]);
-        assert_ne!(vpu.status & (1 << 4), 0);
-        vpu.status = 0;
-        // Z ends past a 4 MiB VRAM.
-        send(&mut vpu, 0x03, &[0x30_0000, 0x3F_0000, 320, 240, 1280, 1280]);
-        assert_ne!(vpu.status & (1 << 4), 0);
+        // Another target is a separate surface; switching back shows the first.
+        send(&mut vpu, 0x03, &[0x62_0000, 0x63_0000, 16, 8, 64, 64]);
+        assert_eq!(vpu.pixel(1, 1), (0, 0, 0, 0));
+        send(&mut vpu, 0x03, &[0x60_0000, 0x61_0000, 16, 8, 80, 96]);
+        assert_eq!(vpu.pixel(1, 1), (0, 255, 0, 255));
+    }
+
+    #[test]
+    fn invalid_set_target_keeps_the_previous_target() {
+        let mut vpu = new_vpu();
+        for bad in [
+            [0x30_0000, 0x30_1000, 320, 240, 1280, 1280], // color and Z overlap
+            [0x30_0000, 0x7F_0000, 320, 240, 1280, 1280], // Z ends past VRAM
+            [0x30_0000, 0x40_0000, 320, 240, 1276, 1280], // stride below a row
+            [0x30_0002, 0x40_0000, 320, 240, 1280, 1280], // unaligned
+        ] {
+            vpu.status = 0;
+            send(&mut vpu, 0x03, &bad);
+            assert_ne!(vpu.status & (1 << 4), 0, "{bad:x?}");
+            assert_eq!(vpu.target.color_base, VPU_DEFAULT_COLOR_BASE);
+        }
+    }
+
+    #[test]
+    fn reset_restores_and_initializes_only_the_default_target() {
+        let mut vpu = new_vpu();
+        send(&mut vpu, 0x04, &[1, 0xff00_00ff, 0]);
+        send(
+            &mut vpu,
+            0x03,
+            &[0x60_0000, 0x66_0000, 320, 240, 1280, 1280],
+        );
+        send(&mut vpu, 0x04, &[1, 0xff00_00ff, 0]);
+        vpu.reset_display();
+        assert_eq!(vpu.target.color_base, VPU_DEFAULT_COLOR_BASE);
+        assert_eq!(vpu.pixel(0, 0), (0, 0, 0, 0));
+        assert_eq!(&vpu.vram.borrow()[0x60_0000..0x60_0004], &[255, 0, 0, 255]);
     }
 
     #[test]
     fn nop_is_consumed_without_a_command_error() {
-        let mut vpu = Vpu::new();
+        let mut vpu = new_vpu();
         send(&mut vpu, 0x7f, &[1, 2, 3]);
         assert_eq!(vpu.status & (1 << 3), 0);
     }
 
     #[test]
     fn high_resolution_clear_flat_and_transformed_triangles_use_640x480() {
-        let mut vpu = Vpu::new();
+        let mut vpu = new_vpu();
         vpu.set_high_resolution(true);
         assert_eq!(vpu.resolution(), (640, 480));
         send(&mut vpu, 0x04, &[3, 0xff00_00ff, 0]);
         assert_eq!(vpu.pixel(639, 479), (255, 0, 0, 255));
 
-        let mut vpu = Vpu::new();
+        let mut vpu = new_vpu();
         vpu.set_high_resolution(true);
         send(
             &mut vpu,
@@ -1195,7 +1324,7 @@ mod texture_tests {
         );
         assert_eq!(vpu.pixel(450, 350), (0, 255, 0, 255));
 
-        let mut vpu = Vpu::new();
+        let mut vpu = new_vpu();
         vpu.set_high_resolution(true);
         let mut payload = Vec::new();
         for [x, y] in [[-0.5f32, -0.5f32], [0.5, -0.5], [-0.5, 0.5]] {
@@ -1211,7 +1340,7 @@ mod texture_tests {
 
     #[test]
     fn upload_unpacks_rgba4444_and_expands_nibbles() {
-        let mut vpu = Vpu::new();
+        let mut vpu = new_vpu();
         send(&mut vpu, 0x17, &[7, 2, 1, 0x1234_abcd]);
         assert_eq!(vpu.textures[&7].0, 2);
         assert_eq!(vpu.textures[&7].1, 1);
@@ -1224,7 +1353,7 @@ mod texture_tests {
 
     #[test]
     fn invalid_upload_preserves_previous_texture_and_sets_error() {
-        let mut vpu = Vpu::new();
+        let mut vpu = new_vpu();
         send(&mut vpu, 0x17, &[1, 1, 1, 0x1234_0000]);
         let old = vpu.textures[&1].clone();
         send(&mut vpu, 0x17, &[1, 1025, 1, 0]);
@@ -1234,7 +1363,7 @@ mod texture_tests {
 
     #[test]
     fn textured_triangle_samples_rgba_and_unknown_id_errors() {
-        let mut vpu = Vpu::new();
+        let mut vpu = new_vpu();
         vpu.textures
             .insert(4, (1, 1, Arc::from(vec![200, 100, 50, 255])));
         let screen = [[20.0, 20.0], [100.0, 20.0], [20.0, 100.0]];
@@ -1251,7 +1380,16 @@ mod texture_tests {
             uv: [0.5; 2],
         });
         let texture_data = vpu.textures[&4].2.clone();
-        vpu.rasterize_textured_triangle(tri, 1, 1, &texture_data, 0, [1.0; 4]);
+        let vram = Rc::clone(&vpu.vram);
+        vpu.rasterize_textured_triangle(
+            &mut vram.borrow_mut(),
+            tri,
+            1,
+            1,
+            &texture_data,
+            0,
+            [1.0; 4],
+        );
         assert_eq!(vpu.pixel(30, 30), (206, 107, 49, 255));
         let mut command = vec![99, 0];
         command.extend([0, 0, 0, 0, 0, 0xffff_ffff].repeat(3));
@@ -1261,7 +1399,7 @@ mod texture_tests {
 
     #[test]
     fn gouraud_modulates_rgba_and_clamps_uv_to_edge() {
-        let mut vpu = Vpu::new();
+        let mut vpu = new_vpu();
         let screen = [[20.0, 20.0], [100.0, 20.0], [20.0, 100.0]];
         let tri = std::array::from_fn(|i| ClipVertex {
             position: [
@@ -1275,13 +1413,22 @@ mod texture_tests {
             color: [0.5; 4],
             uv: [2.0, -1.0],
         });
-        vpu.rasterize_textured_triangle(tri, 1, 1, &[200, 100, 50, 255], 2, [1.0; 4]);
+        let vram = Rc::clone(&vpu.vram);
+        vpu.rasterize_textured_triangle(
+            &mut vram.borrow_mut(),
+            tri,
+            1,
+            1,
+            &[200, 100, 50, 255],
+            2,
+            [1.0; 4],
+        );
         assert_eq!(vpu.pixel(30, 30), (107, 49, 25, 127));
     }
 
     #[test]
     fn flat_uses_vertex_zero_color_for_entire_triangle() {
-        let mut vpu = Vpu::new();
+        let mut vpu = new_vpu();
         let screen = [[20.0, 20.0], [100.0, 20.0], [20.0, 100.0]];
         let colors = [
             [1.0, 0.0, 0.0, 1.0],
@@ -1300,13 +1447,22 @@ mod texture_tests {
             color: colors[i],
             uv: [0.5; 2],
         });
-        vpu.rasterize_textured_triangle(tri, 1, 1, &[255; 4], 1, tri[0].color);
+        let vram = Rc::clone(&vpu.vram);
+        vpu.rasterize_textured_triangle(
+            &mut vram.borrow_mut(),
+            tri,
+            1,
+            1,
+            &[255; 4],
+            1,
+            tri[0].color,
+        );
         assert_eq!(vpu.pixel(30, 30), (255, 0, 0, 255));
     }
 
     #[test]
     fn textured_flat_triangle_uses_enabled_vpu_light() {
-        let mut vpu = Vpu::new();
+        let mut vpu = new_vpu();
         vpu.textures.insert(3, (1, 1, Arc::from(vec![255; 4])));
         vpu.lighting_enabled = true;
         vpu.lights[0] = Light {

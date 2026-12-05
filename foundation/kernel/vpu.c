@@ -29,8 +29,8 @@ struct target {
 };
 
 static const struct target targets[2] = {
-    {0x300000u, 0x34B000u, 320u, 240u, 320u * 4u},
-    {0x130000u, 0x25C000u, 640u, 480u, 640u * 4u},
+    {0x400000u, 0x52C000u, 320u, 240u, 320u * 4u},
+    {0x400000u, 0x52C000u, 640u, 480u, 640u * 4u},
 };
 
 static uint32_t opened, rights, saved_output;

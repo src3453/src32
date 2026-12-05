@@ -55,7 +55,7 @@ CONTROLで調停を無効にしても既に開始したbeatは完了させる。
 
 BMCは単一バス上の各メモリ窓に実装された容量を、MAIN_RAM_SIZE、VRAM_SIZE、PCMRAM_SIZEで報告する。ゲスト（BIOS、OS、アプリケーション）はこれらのレジスタでメモリ容量を知り、窓の末尾を越えるアクセス（Bus Error）を避ける。
 
-- 値はbyte単位で、各窓の先頭から連続して実装された量を表す。Main RAMは16–256 MiB、VRAMは4–128 MiB、PCMRAMは1 MiB（[システム仕様 §2.4](spec.md)）。エミュレータでは`config.yaml`の`memory.ram_mib`と`memory.vram_mib`が反映される。
+- 値はbyte単位で、各窓の先頭から連続して実装された量を表す。Main RAMは16–256 MiB、VRAMは8–128 MiB、PCMRAMは1 MiB（[システム仕様 §2.4](spec.md)）。エミュレータでは`config.yaml`の`memory.ram_mib`と`memory.vram_mib`が反映される。
 - 値はリセット後から一定で、実行中に変わらない。書き込みは無視する。
 - 窓にメモリが接続されていない構成では0を返す。このレジスタを持たない旧版のBMCでも、未定義オフセットの規則により0が読める。ソフトウェアは0を「容量不明」として扱い、従来の既定値（Main RAM 16 MiB、VRAM 4 MiB、PCMRAM 1 MiB）を仮定してよい。
 - C SDKでは[`<cpt32/bmc.h>`](../sdk/cpt32/include/cpt32/bmc.h)の`bmc_main_ram_bytes()`、`bmc_vram_bytes()`、`bmc_pcmram_bytes()`で読める。
