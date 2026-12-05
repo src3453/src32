@@ -34,11 +34,11 @@ kernel の設定を変えたら、出力先の `rvemu/kernel.config` を消し�
 rvemu -d /rvemu.dtb /fw_payload.bin
 ```
 
-`rvemu login:` が出たら `root`（パスワードなし）で入ります。
+`rvemu login:` が出たら `root`（パスワードなし）で入ります。それより前に打った文字は捨てられます。`src32_testbench` で、root ログインと `uname -a`（`Linux rvemu 6.18.63 … riscv32`）まで確認しています。
 
 ### 速度
 
-**非常に遅いです。** 実測は RISC-V の約 35,000 命令/秒（48 MHz の SRC32。RISC-V の 1 命令に SRC32 約 1,200 命令）で、login までは約 6,000 万命令です。時間の大半は上流の命令デコードと、命令ごとの CSR 更新・バスアクセスです。起動時間を減らすため、イメージは起動に不要なサービスを外しています（`linux/post-build.sh`）。
+**非常に遅いです。** `src32_testbench`（`--cpu cached-relaxed`）では、`rvemu login:` が出るまで CPT32 の時間（48 MHz、800,000 cycle/frame）で約 50 分かかりました。MMU を使わない小さなプログラムの実測は RISC-V の約 35,000 命令/秒（RISC-V の 1 命令に SRC32 約 1,200 命令）です。login までの命令数は PC 向けに組んだ移植層で約 6,000 万で、Linux はこれより遅く進みます。時間の大半は上流の命令デコードと、命令ごとの CSR 更新・バスアクセスです。起動時間を減らすため、イメージは起動に不要なサービスを外しています（`linux/post-build.sh`）。
 
 ## 使い方
 

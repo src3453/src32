@@ -23,4 +23,4 @@
 
 ## 性能
 
-約 35 KIPS（RISC-V 1 命令 ≒ SRC32 1,200 命令）。pcprof では `rv_core_run`、`rv_call_from_opcode_list`、`pmp_checked_bus_access`、`memcpy` が上位。上流にパッチを当てない限り大きくは縮まらない。JIT 版 testbench はこの負荷では速くならなかった（ログ出力を含む 1 回の測定）。
+MMU なしの小さなプログラムで約 35 KIPS（RISC-V 1 命令 ≒ SRC32 1,200 命令）。Linux の起動は testbench（cached-relaxed）で login まで約 50 分（CPT32 の時間、frame 175,000〜190,000 の間）、実時間は 215,000 frame で約 2.7 時間。getty より前に `--type` した文字は捨てられるので、`root` は frame 190,000 以降に打つ。pcprof では `rv_core_run`、`rv_call_from_opcode_list`、`pmp_checked_bus_access`、`memcpy` が上位。上流にパッチを当てない限り大きくは縮まらない。JIT 版 testbench はこの負荷では速くならなかった（ログ出力を含む 1 回の測定）。
