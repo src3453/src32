@@ -14,6 +14,8 @@ symbol tables; the compiler and the loader tests use it. v3 uses the same magic 
 v2 readers must reject it. Changing the version field of a v2 file is not
 conversion.
 
+A draft next version is [WAX/WAL v4](spec_WAX_v4.md) (Japanese, not implemented).
+
 ## 1. Scope and identities
 
 - WAX is a fixed-address **user executable**; it declares its stack, blocks
