@@ -1,5 +1,8 @@
+import struct
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "wax"))
@@ -228,3 +231,25 @@ def test_label_offsets_and_zero_directive():
     source = "LDIH R1, data+6\nLDIL R1, data+6\n.DWORD data+2\n.DWORD data-4\ndata:\n.ZERO 3\n.BYTE 7"
     assert assemble_hex(source) == "3c200000" "3c200000"[:0] + assemble_hex(
         "LDIH R1, 0\nLDIL R1, 22") + "00000012" "0000000c" "00000007"
+
+
+def test_object_relocations_and_externs():
+    assembler = Assembler(object_mode=True)
+    assembler.assemble("_f:\nLDIH R1, v\nLDIL R1, v\nJAL _g\nJR R31\n; @data\nv:\n.DWORD _g+4\n")
+    obj = assembler.object_file()
+    assert obj[:4] == b"S32O"
+    code, data, definitions, externs, relocations, names = struct.unpack(">6I", obj[4:28])
+    # JAL _g goes through a trampoline: JAL, LDIH, LDIL, JALR.
+    assert (code, data, definitions, externs, relocations) == (28, 4, 1, 1, 5)
+    assert obj[-names:] == b"_f\0_g\0"
+    first = 28 + code + data + 8 * definitions + 4 * externs
+    # LDIH R1, v: type 1, local, the label at the start of the data.
+    assert struct.unpack(">4I", obj[first:first + 16]) == (0, 1, code, 0)
+    # .DWORD _g+4: type 3, extern 1, addend 4.
+    assert struct.unpack(">4I", obj[first + 64:first + 80]) == (code, 3 | 1 << 8, 0, 4)
+
+
+@pytest.mark.parametrize("source", [".ORG 0", "ADDI R1, R0, x\nx:", "JAL missing", ".BYTE _x"])
+def test_object_rejects_what_cannot_be_relocated(source):
+    with pytest.raises(ValueError):
+        Assembler(object_mode=True).assemble(source)

@@ -5,12 +5,12 @@
 
 OUT/root/usr/sdk is the self-host SDK, which /bin/cc also builds with: the
 headers (include), the library units (lib: libfnd, the libc, the 64-bit and
-floating point helpers, as assembly made by the same compiler built for the
-host, with the index the linker reads), the examples and a README.
+floating point helpers, compiled by the same compiler built for the host and
+assembled into objects, so that the guest does not assemble them again, with
+the index the linker reads), the examples and a README.
 OUT/bin/cc.wax is the compiler built for Foundation with llvm-src32.
 """
 import argparse
-import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +24,7 @@ CHIBICC = ROOT / "tools" / "chibicc"
 DRIVER = ROOT / "tools" / "llvm-src32" / "driver.py"
 sys.path.insert(0, str(CHIBICC))
 import cc  # noqa: E402
+from asm import Assembler  # noqa: E402  (cc puts tools/asm on the path)
 
 LIBFND = [FOUNDATION / "lib/fnd" / name
           for name in ("start.c", "mem.c", "strerror.c", "proc.c", "rename.c", "name.c", "name_api.c")]
@@ -45,7 +46,7 @@ def install_headers(include: Path) -> None:
 
 
 def build_sdk(sdk: Path, jobs: int = 8) -> None:
-    """/usr/sdk: README.md, examples/, include/ and lib/ (crt0.a, the units and the index)."""
+    """/usr/sdk: README.md, examples/, include/ and lib/ (crt0.o, the units and the index)."""
     compiler = cc.build_compiler()
     shutil.rmtree(sdk, ignore_errors=True)
     shutil.copytree(HERE / "sdk", sdk)
@@ -73,16 +74,22 @@ def build_sdk(sdk: Path, jobs: int = 8) -> None:
         list(pool.map(build, enumerate(sources)))
     for name in ("crt0.a", "syscall.a"):
         shutil.copyfile(HERE / name, directory / name)
-    # A fifth of the units is indentation, and the system disk is small.
-    for unit in directory.glob("*.a"):
-        lines = [line.strip() for line in unit.read_text(encoding="utf-8").splitlines()]
-        unit.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
-    names = [name for name, _, _ in sources] + ["syscall"]
     lines = []
-    for name in names:
-        text = (directory / f"{name}.a").read_text(encoding="utf-8")
-        lines.append(" ".join([f"{name}.a", *cc.DEFINITION.findall(text)]))
+    for name in [name for name, _, _ in sources] + ["syscall", "crt0"]:
+        symbols = assemble_object(directory / f"{name}.a")
+        if name != "crt0":  # the linker always takes it
+            lines.append(" ".join([f"{name}.o", *symbols]))
     (directory / "index").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+
+def assemble_object(source: Path) -> list[str]:
+    """Replaces the unit `source` with its object; returns the symbols it defines."""
+    assembler = Assembler(object_mode=True)
+    assembler.assemble(source.read_text(encoding="utf-8"), source=str(source), base_dir=str(source.parent))
+    source.with_suffix(".o").write_bytes(assembler.object_file())
+    source.unlink()
+    return sorted(name for name in assembler.symbols
+                  if name.startswith("_") and not name.startswith("__solc_far_tramp_"))
 
 
 def build_command(output: Path, wal: Path, clang=None) -> None:

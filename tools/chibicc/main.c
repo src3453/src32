@@ -1,9 +1,9 @@
 // Driver of the SRC32 chibicc.
 //
-// On the host it turns one C file into SRC32 assembly; with --link it also
-// links that with a library directory into one program for the assembler.
-// Built with CC_FOUNDATION it is /bin/cc: it takes any number of C and
-// assembly files and writes a .wax, running /bin/asm for the last step.
+// On the host it turns one C file into SRC32 assembly; with --link it links
+// objects (asm's .o output) with a library directory into a .wax.
+// Built with CC_FOUNDATION it is /bin/cc: it takes any number of C, assembly
+// and object files and writes a .wax, running /bin/asm to make the objects.
 
 #include "chibicc.h"
 #ifdef CC_FOUNDATION
@@ -20,11 +20,11 @@ static StringArray opt_include;
 static void usage(int status) {
 #ifdef CC_FOUNDATION
   fprintf(stderr, "usage: cc [-o OUTPUT] [-S] [-E] [-I DIR] [-D NAME[=VALUE]] [-U NAME] FILE...\n"
-                  "FILE is C (.c) or assembly from cc -S (.a). OUTPUT defaults to a.wax.\n");
+                  "FILE is C (.c), assembly from cc -S (.a) or an object (.o). OUTPUT defaults to a.wax.\n");
 #else
   fprintf(stderr, "usage: chibicc-src32 [-E] [-I DIR] [-D NAME[=VALUE]] [-U NAME]\n"
-                  "                     [-include FILE] [--unit NAME] [--link LIBDIR]\n"
-                  "                     [-o OUTPUT] INPUT.c [INPUT.a...]\n");
+                  "                     [-include FILE] [--unit NAME] [-o OUTPUT] INPUT.c\n"
+                  "       chibicc-src32 --link LIBDIR [-o OUTPUT] OBJECT...\n");
 #endif
   exit(status);
 }
@@ -122,14 +122,15 @@ static void compile(char *input, char *output, char *unit, bool preprocess_only)
     error("cannot write output: %s", strerror(errno));
 }
 
-static void link_to(char *libdir, char **units, int count, char *output) {
-  FILE *out = fopen(output, "wb");
-  if (!out)
-    error("cannot open output file: %s: %s", output, strerror(errno));
-  link_program(libdir, units, count, out);
-  if (fclose(out))
-    error("cannot write output: %s", strerror(errno));
+#ifdef CC_FOUNDATION
+static StringArray *pending_removal;
+
+static void remove_pending(void) {
+  for (int i = 0; pending_removal && i < pending_removal->len; i++)
+    remove(pending_removal->data[i]);
+  pending_removal = NULL;
 }
+#endif
 
 // `path` without its directory, with the extension replaced.
 static char *replace_extension(const char *path, const char *extension) {
@@ -138,6 +139,68 @@ static char *replace_extension(const char *path, const char *extension) {
   const char *dot = strrchr(name, '.');
   return format("%.*s%s", (int)(dot ? dot - name : (ptrdiff_t)strlen(name)), name, extension);
 }
+
+#ifdef CC_FOUNDATION
+// Turns every input into an object (.c through assembly, .a with /bin/asm) and
+// links them into `target`. The temporary files are next to `target`: /tmp is
+// a small RAM disk.
+static int build_program(char *libdir, StringArray *inputs, StringArray *options, char *unit,
+                         char *target) {
+  StringArray objects = {0};
+  StringArray temporaries = {0};
+  int sources = 0;
+  for (int i = 0; i < inputs->len; i++)
+    sources += has_suffix(inputs->data[i], ".c");
+
+  int status = 0;
+  for (int i = 0; i < inputs->len && !status; i++) {
+    char *input = inputs->data[i];
+    if (has_suffix(input, ".o")) {
+      strarray_push(&objects, input);
+      continue;
+    }
+    if (has_suffix(input, ".c")) {
+      char *compiled = format("%s.%d.a", target, i);
+      char *name = format("%d_%s", i, default_unit(input));
+      strarray_push(&temporaries, compiled);
+      if (sources == 1) {
+        compile(input, compiled, unit ? unit : name, false);
+      } else {
+        // The compiler keeps one translation unit's state: compile each file
+        // in a process of its own.
+        StringArray command = {0};
+        strarray_push(&command, "cc");
+        for (int k = 0; k < options->len; k++)
+          strarray_push(&command, options->data[k]);
+        strarray_push(&command, "-S");
+        strarray_push(&command, "--unit");
+        strarray_push(&command, name);
+        strarray_push(&command, "-o");
+        strarray_push(&command, compiled);
+        strarray_push(&command, input);
+        if (cc_run("/bin/cc.wax", command.data, command.len)) {
+          status = 1;
+          break;
+        }
+      }
+      input = compiled;
+    }
+    char *object = format("%s.%d.o", target, i);
+    char *command[] = {"asm", input, "-o", object};
+    status = cc_run("/bin/asm.wax", command, 4) != 0;
+    strarray_push(&objects, object);
+    strarray_push(&temporaries, object);
+  }
+
+  // A link error exits: remove the temporary files then, too.
+  pending_removal = &temporaries;
+  atexit(remove_pending);
+  if (!status)
+    link_program(libdir, objects.data, objects.len, target);
+  remove_pending();
+  return status;
+}
+#endif
 
 int main(int argc, char **argv) {
   StringArray inputs = {0};
@@ -197,11 +260,12 @@ int main(int argc, char **argv) {
   libdir = libdir ? libdir : CC_SDK "/lib";
 #endif
 
-  if (preprocess_only || assembly_only
-#ifndef CC_FOUNDATION
-      || !libdir
+#ifdef CC_FOUNDATION
+  bool single = preprocess_only || assembly_only;
+#else
+  bool single = preprocess_only || assembly_only || !libdir;
 #endif
-  ) {
+  if (single) {
     if (inputs.len != 1)
       usage(1);
     char *target = output;
@@ -213,65 +277,14 @@ int main(int argc, char **argv) {
     return 0;
   }
 
-  // Compile every C file, then link.
-  StringArray units = {0};
-  StringArray temporaries = {0};
-  int sources = 0;
+#ifdef CC_FOUNDATION
+  return build_program(libdir, &inputs, &options, unit, output ? output : "a.wax");
+#else
+  // The host does not assemble: it links objects.
   for (int i = 0; i < inputs.len; i++)
-    sources += has_suffix(inputs.data[i], ".c");
-
-#ifdef CC_FOUNDATION
-  char *target = output ? output : "a.wax";
-  char *linked = format("%s.link.a", target);
-#else
-  char *target = output ? output : "a.out.a";
-  char *linked = target;
-#endif
-
-  for (int i = 0; i < inputs.len; i++) {
-    char *input = inputs.data[i];
-    if (!has_suffix(input, ".c")) {
-      strarray_push(&units, input);
-      continue;
-    }
-    char *compiled = format("%s.%d.a", target, i);
-    char *name = format("%d_%s", i, default_unit(input));
-    if (sources == 1) {
-      compile(input, compiled, unit ? unit : name, false);
-    } else {
-#ifdef CC_FOUNDATION
-      // The compiler keeps one translation unit's state: compile each file in
-      // a process of its own.
-      StringArray command = {0};
-      strarray_push(&command, "cc");
-      for (int k = 0; k < options.len; k++)
-        strarray_push(&command, options.data[k]);
-      strarray_push(&command, "-S");
-      strarray_push(&command, "--unit");
-      strarray_push(&command, name);
-      strarray_push(&command, "-o");
-      strarray_push(&command, compiled);
-      strarray_push(&command, input);
-      if (cc_run("/bin/cc.wax", command.data, command.len))
-        exit(1);
-#else
-      error("only one C file per run; link the others as .a files");
-#endif
-    }
-    strarray_push(&units, compiled);
-    strarray_push(&temporaries, compiled);
-  }
-
-  link_to(libdir, units.data, units.len, linked);
-  for (int i = 0; i < temporaries.len; i++)
-    remove(temporaries.data[i]);
-
-#ifdef CC_FOUNDATION
-  char *command[] = {"asm", linked, "-o", target};
-  int status = cc_run("/bin/asm.wax", command, 4);
-  remove(linked);
-  return status ? 1 : 0;
-#else
+    if (!has_suffix(inputs.data[i], ".o"))
+      error("--link takes object files: %s", inputs.data[i]);
+  link_program(libdir, inputs.data, inputs.len, output ? output : "a.wax");
   return 0;
 #endif
 }

@@ -45,60 +45,60 @@ impl Form {
 
 fn opcode(mnemonic: &str) -> Option<(u32, Form)> {
     use Form::*;
-    Some(match mnemonic {
-        "NOP" => (0x00, None),
-        "LD" => (0x01, Mem),
-        "ST" => (0x02, Mem),
-        "ADD" => (0x03, R),
-        "ADDI" => (0x04, Imm),
-        "SUB" => (0x05, R),
-        "SLT" => (0x06, R),
-        "BEQ" => (0x07, Branch),
-        "BNE" => (0x08, Branch),
-        "JMP" => (0x09, Jump),
-        "JAL" => (0x0A, Jump),
-        "JR" => (0x0B, R1),
-        "AND" => (0x0C, R),
-        "OR" => (0x0D, R),
-        "XOR" => (0x0E, R),
-        "SLL" => (0x0F, R),
-        "SRL" => (0x10, R),
-        "SLA" => (0x11, R),
-        "SRA" => (0x12, R),
-        "LDB" => (0x13, Mem),
-        "LDH" => (0x14, Mem),
-        "STB" => (0x15, Mem),
-        "STH" => (0x16, Mem),
-        "SLTU" => (0x17, R),
-        "MUL" => (0x18, R),
-        "DIV" => (0x19, R),
-        "MOD" => (0x1A, R),
-        "MULH" => (0x1B, R),
-        "DIVU" => (0x1C, R),
-        "JMPS" => (0x1D, Jump),
-        "JALS" => (0x1E, Jump),
-        "JRS" => (0x1F, R1),
-        "IRET" => (0x20, None),
-        "JALR" => (0x21, R1),
-        "JALRS" => (0x22, R1),
-        "SYSCALL" => (0x23, Syscall),
-        "MFSR" => (0x24, Mfsr),
-        "MTSR" => (0x25, Mtsr),
-        "LDIL" => (0x3C, Imm32),
-        "LDIH" => (0x3D, Imm32),
-        "CPUID" => (0x3E, None),
-        "HALT" => (0x3F, None),
-        "S.MOV" => (0x0, ShortR2),
-        "S.ADD" => (0x1, ShortR3),
-        "S.ADDI" => (0x2, ShortI8),
-        "S.LD" => (0x3, ShortR2),
-        "S.ST" => (0x4, ShortR2),
-        "S.BZ" => (0x5, ShortBranch),
-        "S.BNZ" => (0x6, ShortBranch),
-        "S.JR" => (0x7, ShortR1),
-        "S.JAL" => (0x8, ShortJump),
-        "S.LDI" => (0x9, ShortU8),
-        "S.RET" => (0xF, ShortNone),
+    Some(match mnemonic.as_bytes() {
+        b"NOP" => (0x00, None),
+        b"LD" => (0x01, Mem),
+        b"ST" => (0x02, Mem),
+        b"ADD" => (0x03, R),
+        b"ADDI" => (0x04, Imm),
+        b"SUB" => (0x05, R),
+        b"SLT" => (0x06, R),
+        b"BEQ" => (0x07, Branch),
+        b"BNE" => (0x08, Branch),
+        b"JMP" => (0x09, Jump),
+        b"JAL" => (0x0A, Jump),
+        b"JR" => (0x0B, R1),
+        b"AND" => (0x0C, R),
+        b"OR" => (0x0D, R),
+        b"XOR" => (0x0E, R),
+        b"SLL" => (0x0F, R),
+        b"SRL" => (0x10, R),
+        b"SLA" => (0x11, R),
+        b"SRA" => (0x12, R),
+        b"LDB" => (0x13, Mem),
+        b"LDH" => (0x14, Mem),
+        b"STB" => (0x15, Mem),
+        b"STH" => (0x16, Mem),
+        b"SLTU" => (0x17, R),
+        b"MUL" => (0x18, R),
+        b"DIV" => (0x19, R),
+        b"MOD" => (0x1A, R),
+        b"MULH" => (0x1B, R),
+        b"DIVU" => (0x1C, R),
+        b"JMPS" => (0x1D, Jump),
+        b"JALS" => (0x1E, Jump),
+        b"JRS" => (0x1F, R1),
+        b"IRET" => (0x20, None),
+        b"JALR" => (0x21, R1),
+        b"JALRS" => (0x22, R1),
+        b"SYSCALL" => (0x23, Syscall),
+        b"MFSR" => (0x24, Mfsr),
+        b"MTSR" => (0x25, Mtsr),
+        b"LDIL" => (0x3C, Imm32),
+        b"LDIH" => (0x3D, Imm32),
+        b"CPUID" => (0x3E, None),
+        b"HALT" => (0x3F, None),
+        b"S.MOV" => (0x0, ShortR2),
+        b"S.ADD" => (0x1, ShortR3),
+        b"S.ADDI" => (0x2, ShortI8),
+        b"S.LD" => (0x3, ShortR2),
+        b"S.ST" => (0x4, ShortR2),
+        b"S.BZ" => (0x5, ShortBranch),
+        b"S.BNZ" => (0x6, ShortBranch),
+        b"S.JR" => (0x7, ShortR1),
+        b"S.JAL" => (0x8, ShortJump),
+        b"S.LDI" => (0x9, ShortU8),
+        b"S.RET" => (0xF, ShortNone),
         _ => return Option::None,
     })
 }
@@ -108,39 +108,129 @@ const SYSTEM_REGS: [(&str, i64); 11] = [
     ("VCTL", 0x40), ("PTBR", 0x41), ("VFAULT", 0x42), ("TLBFLUSH", 0x43), ("TLBINV", 0x44),
 ];
 
+/// A line of the compiler's output that starts the data section of an object.
+const DATA_MARK: &str = "; @data";
+const RELOC_HI16: u32 = 1;
+const RELOC_LO16: u32 = 2;
+const RELOC_WORD32: u32 = 3;
+
+/// A field of an object the linker fills in: it names a label of this unit
+/// (`local`) or a global symbol of another (`name`).
+#[derive(Clone)]
+struct Relocation {
+    offset: u32,
+    kind: u32,
+    name: Option<String>,
+    local: u32,
+    addend: u32,
+}
+
+/// (extern name, local target, addend) of a relocatable operand.
+type Target = (Option<String>, u32, u32);
+
 struct Line {
     number: u32,
     text: Rc<str>,
 }
 
-fn strip_comment(line: &str) -> &str {
-    line.split([';', '#']).next().unwrap_or("").trim()
+// The lexer runs on every line in every pass and is most of the time the
+// assembler takes on SRC32, so it works on bytes; `core`'s char searchers cost
+// over a hundred instructions per byte there. Only a non-ASCII byte is decoded.
+
+/// The length of the white space character at `at`, a character boundary or a
+/// continuation byte; 0 if there is none.
+fn space_at(line: &str, at: usize) -> usize {
+    match line.as_bytes()[at] {
+        b' ' | 9..=13 => 1,
+        0xC0.. => match line[at..].chars().next() {
+            Some(c) if c.is_whitespace() => c.len_utf8(),
+            _ => 0,
+        },
+        _ => 0,
+    }
 }
 
-fn is_separator(c: char) -> bool {
-    c == ',' || c.is_whitespace()
+fn separator_at(line: &str, at: usize) -> usize {
+    if line.as_bytes()[at] == b',' {
+        1
+    } else {
+        space_at(line, at)
+    }
+}
+
+/// The line without its comment and surrounding white space.
+fn strip_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut end = 0;
+    while end < bytes.len() && bytes[end] != b';' && bytes[end] != b'#' {
+        end += 1;
+    }
+    let mut start = 0;
+    while start < end {
+        match space_at(line, start) {
+            0 => break,
+            n => start += n,
+        }
+    }
+    while end > start {
+        match bytes[end - 1] {
+            b' ' | 9..=13 => end -= 1,
+            0x80.. => return line[start..end].trim_end(),
+            _ => break,
+        }
+    }
+    &line[start..end]
 }
 
 /// `\[.*?\]|".*?"|[^,\s]+`: `[…]` and `"…"` stay one token.
-fn tokenize(line: &str) -> Vec<&str> {
-    let mut tokens = Vec::new();
-    let mut rest = line;
-    loop {
-        rest = rest.trim_start_matches(is_separator);
-        let Some(first) = rest.chars().next() else {
-            return tokens;
-        };
-        let close = match first {
-            '[' => rest[1..].find(']'),
-            '"' => rest[1..].find('"'),
+fn tokenize_into<'a>(line: &'a str, tokens: &mut Vec<&'a str>) {
+    let bytes = line.as_bytes();
+    let mut at = 0;
+    tokens.clear();
+    while at < bytes.len() {
+        let skip = separator_at(line, at);
+        if skip > 0 {
+            at += skip;
+            continue;
+        }
+        let close = match bytes[at] {
+            b'[' => Some(b']'),
+            b'"' => Some(b'"'),
             _ => None,
         };
-        let length = match close {
-            Some(p) => p + 2,
-            None => rest.find(is_separator).unwrap_or(rest.len()),
-        };
-        tokens.push(&rest[..length]);
-        rest = &rest[length..];
+        let mut end = at + 1;
+        let mut closed = false;
+        if let Some(close) = close {
+            while end < bytes.len() && bytes[end] != close {
+                end += 1;
+            }
+            closed = end < bytes.len();
+        }
+        if closed {
+            end += 1;
+        } else {
+            end = at + 1;
+            while end < bytes.len() && separator_at(line, end) == 0 {
+                end += 1;
+            }
+        }
+        tokens.push(&line[at..end]);
+        at = end;
+    }
+}
+
+fn tokenize(line: &str) -> Vec<&str> {
+    let mut tokens = Vec::with_capacity(4);
+    tokenize_into(line, &mut tokens);
+    tokens
+}
+
+/// `token` in upper case; compiler output already is, so rarely a copy.
+fn upper_case(token: &str) -> Cow<'_, str> {
+    if token.bytes().any(|b| b.is_ascii_lowercase()) {
+        Cow::Owned(token.to_ascii_uppercase())
+    } else {
+        Cow::Borrowed(token)
     }
 }
 
@@ -214,6 +304,7 @@ struct Preprocessor {
     include_stack: Vec<String>,
     macro_stack: Vec<String>,
     out: Vec<Line>,
+    object: bool,
 }
 
 impl Preprocessor {
@@ -222,7 +313,10 @@ impl Preprocessor {
         let mut i = 0;
         while i < raw_lines.len() {
             let number = i as u32 + 1;
-            let stripped = strip_comment(raw_lines[i]);
+            let mut stripped = strip_comment(raw_lines[i]);
+            if self.object && raw_lines[i].trim() == DATA_MARK {
+                stripped = ".DATA";
+            }
             i += 1;
             if stripped.is_empty() {
                 continue;
@@ -384,12 +478,17 @@ pub struct Assembler<'a> {
     block_perm: u32,
     branches: Vec<BranchRecord>,
     far_counter: u32,
+    /// A relocatable object instead of an image: see [`Assembler::object_file`].
+    object: bool,
+    data_start: Option<i64>,
+    relocations: Vec<Relocation>,
 }
 
 fn split_label(line: &str) -> Result<(Option<&str>, &str)> {
-    let Some((label, rest)) = line.split_once(':') else {
+    let Some(colon) = line.bytes().position(|b| b == b':') else {
         return Ok((None, line));
     };
+    let (label, rest) = (&line[..colon], &line[colon + 1..]);
     let label = label.trim();
     if !is_name(label) {
         bail!("invalid label '{label}'");
@@ -497,7 +596,71 @@ impl<'a> Assembler<'a> {
             block_perm: 0,
             branches: Vec::new(),
             far_counter: 0,
+            object: false,
+            data_start: None,
+            relocations: Vec::new(),
         }
+    }
+
+    /// Assembles into a relocatable object (before [`Assembler::assemble`]).
+    pub fn set_object(&mut self) {
+        self.object = true;
+    }
+
+    /// The relocatable object after assembling in object mode, the format of
+    /// `Assembler.object_file` in `tools/asm/asm.py`.
+    pub fn object_file(&self) -> Vec<u8> {
+        let size = (self.output.len() + 3) & !3;
+        let code_size = self.data_start.map_or(size, |d| d as usize);
+        let mut names: Vec<u8> = Vec::new();
+        let mut name_offset = |name: &str| -> u32 {
+            let offset = names.len() as u32;
+            names.extend_from_slice(name.as_bytes());
+            names.push(0);
+            offset
+        };
+        let mut tables: Vec<u8> = Vec::new();
+        let word = |out: &mut Vec<u8>, value: u32| out.extend_from_slice(&value.to_be_bytes());
+        let mut definitions = 0u32;
+        for (name, &value) in &self.symbols {
+            if name.starts_with('_') && !name.starts_with("__solc_far_tramp_") {
+                word(&mut tables, name_offset(name));
+                word(&mut tables, value as u32);
+                definitions += 1;
+            }
+        }
+        let mut externs: BTreeMap<&str, u32> = BTreeMap::new();
+        for relocation in &self.relocations {
+            if let Some(name) = &relocation.name
+                && !externs.contains_key(name.as_str())
+            {
+                externs.insert(name, externs.len() as u32 + 1);
+                word(&mut tables, name_offset(name));
+            }
+        }
+        for relocation in &self.relocations {
+            let index = relocation.name.as_deref().map_or(0, |n| externs[n]);
+            for value in [relocation.offset, relocation.kind | index << 8, relocation.local, relocation.addend] {
+                word(&mut tables, value);
+            }
+        }
+        let mut out = Vec::with_capacity(28 + size + tables.len() + names.len());
+        out.extend_from_slice(b"S32O");
+        for value in [
+            code_size,
+            size - code_size,
+            definitions as usize,
+            externs.len(),
+            self.relocations.len(),
+            names.len(),
+        ] {
+            out.extend_from_slice(&(value as u32).to_be_bytes());
+        }
+        out.extend_from_slice(&self.output);
+        out.resize(28 + size, 0);
+        out.extend_from_slice(&tables);
+        out.extend_from_slice(&names);
+        out
     }
 
     /// The value of a label after [`Assembler::assemble`].
@@ -553,7 +716,10 @@ impl<'a> Assembler<'a> {
 
     /// Assembles `text`; `.INCLUDE` paths are relative to `directory`.
     pub fn assemble(&mut self, text: &str, _source: &str, directory: &str) -> Result<()> {
-        let mut preprocessor = Preprocessor::default();
+        let mut preprocessor = Preprocessor {
+            object: self.object,
+            ..Preprocessor::default()
+        };
         preprocessor.source(text, directory, self.files)?;
         self.lines = preprocessor.out;
         // Far branches go through nearby trampolines; each rewrite can push
@@ -583,6 +749,8 @@ impl<'a> Assembler<'a> {
         self.pc = 0;
         self.symbols.clear();
         self.branches.clear();
+        self.data_start = None;
+        let mut tokens = Vec::new();
         for (index, entry) in self.lines.iter().enumerate() {
             let number = entry.number;
             let mut line = strip_comment(&entry.text);
@@ -596,12 +764,25 @@ impl<'a> Assembler<'a> {
                 }
                 line = rest;
             }
-            let tokens = tokenize(line);
-            let Some(first) = tokens.first() else {
+            tokenize_into(line, &mut tokens);
+            let Some(&first) = tokens.first() else {
                 continue;
             };
-            let upper = first.to_ascii_uppercase();
-            match upper.as_str() {
+            let upper = upper_case(first);
+            if self.object {
+                if matches!(&*upper, ".ORG" | ".PERM" | ".PROTECTED") {
+                    bail!("line {number}: {upper} is not allowed in an object");
+                }
+                if &*upper == ".DATA" {
+                    if self.data_start.is_some() {
+                        bail!("line {number}: duplicate data section");
+                    }
+                    self.pc = (self.pc + 3) & !3;
+                    self.data_start = Some(self.pc);
+                    continue;
+                }
+            }
+            match &*upper {
                 ".ORG" => {
                     if tokens.len() != 2 {
                         bail!("line {number}: .ORG expects 1 operand");
@@ -659,12 +840,17 @@ impl<'a> Assembler<'a> {
             .filter(|&i| {
                 let record = &self.branches[i];
                 let address = self.symbol(&record.target).or_else(|| parse_number(&record.target));
-                address.is_some_and(|a| !(-32768..=32767).contains(&(a - (record.pc + 4))))
+                match address {
+                    Some(a) => !(-32768..=32767).contains(&(a - (record.pc + 4))),
+                    // Where another unit's symbol ends up is not known yet.
+                    None => self.relocation(&record.target).is_some(),
+                }
             })
             .collect()
     }
 
     fn insert_trampolines(&mut self, far: &[usize]) {
+        let object = self.object;
         let mut records = far.iter().map(|&i| &self.branches[i]).peekable();
         let mut lines = Vec::with_capacity(self.lines.len() + 8 * far.len());
         for (index, entry) in core::mem::take(&mut self.lines).into_iter().enumerate() {
@@ -692,7 +878,9 @@ impl<'a> Assembler<'a> {
                 push(crate::format!("    JMP {end_tag}"));
             }
             push(crate::format!("{tag}:"));
-            if self.symbols.contains_key(&record.target) {
+            let by_name = self.symbols.contains_key(&record.target)
+                || (object && relocation_name(&record.target).is_some_and(|(n, _)| n.starts_with('_')));
+            if by_name {
                 push(crate::format!("    LDIH R14, {}", record.target));
                 push(crate::format!("    LDIL R14, {}", record.target));
             } else {
@@ -774,7 +962,36 @@ impl<'a> Assembler<'a> {
         Some(self.symbol(name)?.wrapping_add(offset) & 0xFFFF_FFFF)
     }
 
+    /// In object mode, what `token` is relocated against, if anything.
+    fn relocation(&self, token: &str) -> Option<Target> {
+        if !self.object {
+            return None;
+        }
+        if let Some(value) = self.symbol(token) {
+            return Some((None, value as u32, 0));
+        }
+        let (name, addend) = relocation_name(token)?;
+        if let Some(value) = self.symbol(name) {
+            return Some((None, value as u32, addend));
+        }
+        name.starts_with('_')
+            .then(|| (Some(name.to_string()), 0, addend))
+    }
+
+    fn add_relocation(&mut self, kind: u32, (name, local, addend): Target) {
+        self.relocations.push(Relocation {
+            offset: self.output.len() as u32,
+            kind,
+            name,
+            local,
+            addend,
+        });
+    }
+
     fn value(&self, token: &str, line: u32) -> Result<i64> {
+        if self.object && self.symbol_value(token).is_some() {
+            bail!("line {line}: '{token}' cannot be relocated here");
+        }
         self.symbol_value(token)
             .or_else(|| parse_number(token))
             .ok_or_else(|| error!("line {line}: undefined symbol '{token}'"))
@@ -798,7 +1015,13 @@ impl<'a> Assembler<'a> {
             return parse_number(relative)
                 .ok_or_else(|| error!("line {line}: invalid relative jump target '{token}'"));
         }
-        Ok(self.value(token, line)? - (self.pc + size))
+        let target = if self.object {
+            self.symbol_value(token)
+                .ok_or_else(|| error!("line {line}: undefined symbol '{token}'"))?
+        } else {
+            self.value(token, line)?
+        };
+        Ok(target - (self.pc + size))
     }
 
     fn system_register(&self, token: &str, line: u32) -> Result<u32> {
@@ -836,14 +1059,16 @@ impl<'a> Assembler<'a> {
         self.perm = 0;
         self.block_perm = 0;
         self.image_base = 0;
+        self.relocations.clear();
         let lines = core::mem::take(&mut self.lines);
+        let mut tokens = Vec::new();
         for entry in &lines {
             let line = strip_comment(&entry.text);
             if line.is_empty() {
                 continue;
             }
             let (_, line) = split_label(line)?;
-            let tokens = tokenize(line);
+            tokenize_into(line, &mut tokens);
             if !tokens.is_empty() {
                 self.statement(line, &tokens, entry.number)?;
             }
@@ -853,8 +1078,8 @@ impl<'a> Assembler<'a> {
     }
 
     fn statement(&mut self, line: &str, tokens: &[&str], number: u32) -> Result<()> {
-        let upper = tokens[0].to_ascii_uppercase();
-        let mnemonic = upper.as_str();
+        let upper = upper_case(tokens[0]);
+        let mnemonic = &*upper;
         let operands = &tokens[1..];
         let arity = |count: usize| -> Result<()> {
             if operands.len() != count {
@@ -863,6 +1088,12 @@ impl<'a> Assembler<'a> {
             Ok(())
         };
         match mnemonic {
+            ".DATA" if self.object => {
+                let size = (self.output.len() + 3) & !3;
+                self.output.resize(size, 0);
+                self.pc = size as i64;
+                return Ok(());
+            }
             ".ORG" => {
                 arity(1)?;
                 let Some(address) = parse_number(operands[0]) else {
@@ -910,6 +1141,13 @@ impl<'a> Assembler<'a> {
             }
             ".BYTE" | ".WORD" | ".DWORD" => {
                 arity_at_least(operands, number, mnemonic)?;
+                if mnemonic == ".DWORD"
+                    && let Some(target) = self.relocation(operands[0])
+                {
+                    self.add_relocation(RELOC_WORD32, target);
+                    self.emit32(0);
+                    return Ok(());
+                }
                 let value = self.value(operands[0], number)?;
                 match mnemonic {
                     ".BYTE" => self.emit(&[value as u8]),
@@ -990,6 +1228,12 @@ impl<'a> Assembler<'a> {
             Form::Imm32 => {
                 arity(2)?;
                 let rd = register(operands[0], number)?;
+                if let Some(target) = self.relocation(operands[1]) {
+                    let kind = if mnemonic == "LDIH" { RELOC_HI16 } else { RELOC_LO16 };
+                    self.add_relocation(kind, target);
+                    self.emit32(high | rd << 21);
+                    return Ok(());
+                }
                 let mut value = self.value(operands[1], number)?;
                 if self.symbol_value(operands[1]).is_some() {
                     value = if mnemonic == "LDIH" { value >> 16 } else { value } & 0xFFFF;
@@ -1081,6 +1325,22 @@ impl<'a> Assembler<'a> {
         }
         Ok(())
     }
+}
+
+/// `name` or `name+N` / `name-N`, as (name, addend).
+fn relocation_name(token: &str) -> Option<(&str, u32)> {
+    let at = token.find(['+', '-']).unwrap_or(token.len());
+    let (name, offset) = token.split_at(at);
+    if !is_name(name) {
+        return None;
+    }
+    if offset.is_empty() {
+        return Some((name, 0));
+    }
+    if offset.len() < 2 || !offset[1..].bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((name, parse_number(offset)? as u32))
 }
 
 fn arity_at_least(operands: &[&str], line: u32, mnemonic: &str) -> Result<()> {

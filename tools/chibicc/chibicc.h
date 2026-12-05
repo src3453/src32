@@ -477,6 +477,6 @@ extern char *base_file;
 // link.c
 //
 
-// Writes the program made of the assembly files `units` and of the units of
-// the library directory `libdir` they need, ready for the assembler.
-void link_program(char *libdir, char **units, int count, FILE *out);
+// Writes to `output` the .wax made of the object files `objects` and of the
+// units of the library directory `libdir` they need.
+void link_program(char *libdir, char **objects, int count, char *output);

@@ -3,7 +3,9 @@
 
 Builds a Foundation image with the toolchain, boots it on src32_testbench,
 copies SDK examples, compiles, assembles and runs them in the shell and checks
-the PCG screen. Compiling on the guest is slow: the run takes minutes.
+the PCG screen. Compiling on the guest is slow: it takes thousands of frames.
+Long lines typed
+while a command runs are cut, so the later ones wait for it.
 Skips without a usable Rust toolchain (for /bin/asm.wax) or testbench.
 
     python -m unittest discover -s foundation/tests/cc -v
@@ -42,6 +44,12 @@ int main(void) {
 '''
 
 
+# A link error must leave neither the program nor the temporary files.
+UNDEFINED = '''int missing(void);
+int main(void) { return missing(); }
+'''
+
+
 def find_testbench():
     if os.environ.get('SRC32_TESTBENCH'):
         return Path(os.environ['SRC32_TESTBENCH'])
@@ -75,10 +83,11 @@ class ToolchainOnFoundationTests(unittest.TestCase):
         files = cls.work / 'files'
         (files / 'src').mkdir(parents=True)
         (files / 'src/f.c').write_text(PROGRAM, encoding='utf-8', newline='\n')
+        (files / 'src/u.c').write_text(UNDEFINED, encoding='utf-8', newline='\n')
         clang = os.environ.get('CLANG') or shutil.which('clang')
         out = cls.work / 'out'
         run_tool([sys.executable, str(ROOT / 'foundation/boot/build.py'), str(out),
-                  '--stop-ticks', str(STOP_TICKS), '--commands', 'cat,cp,echo,mkdir,disasm,cc,asm',
+                  '--stop-ticks', str(STOP_TICKS), '--commands', 'cat,cp,echo,ls,mkdir,disasm,cc,asm',
                   '--libs', '', '--root', str(files), *(['--clang', clang] if clang else [])])
         cls.image = out / 'foundation.wax'
         (cls.work / 'disk.img').write_bytes((out / 'foundation.img').read_bytes())
@@ -98,7 +107,10 @@ class ToolchainOnFoundationTests(unittest.TestCase):
                  (60, 'asm sum.a -o s.wax; ./s.wax; echo sum=$?; disasm s.wax -o d.a'),
                  (70, 'asm d.a -o d.wax; ./d.wax; echo again=$?'),
                  (80, 'cc main.c vec.c -o v.wax && ./v.wax 3 1 2'),
-                 (90, 'cc /src/f.c -o f.wax; ./f.wax; echo f=$?; cat out.txt')]
+                 (90, 'cc /src/f.c -o f.wax; ./f.wax; echo f=$?; cat out.txt'),
+                 # An object made beforehand, by cc -S and asm, links like a source.
+                 (3000, 'cc -S vec.c && asm vec.a -o vec.o && cc main.c vec.o -o o.wax && ./o.wax 9 8 7'),
+                 (5000, 'cc /src/u.c -o u.wax; echo undef=$?; ls')]
         command = [str(self.harness), str(self.image), '42', '--cpu', 'cached',
                    '--frames', str(FRAMES), '--dump-pcg']
         for frame, line in lines:
@@ -107,9 +119,12 @@ class ToolchainOnFoundationTests(unittest.TestCase):
         rows = output[output.index('PCG SCREEN BEGIN') + 1:output.index('PCG SCREEN END')]
         screen = '\n'.join(rows)
         for expected in ('sum=55', 'again=55', '1 2 3', '[3.14|-1234567890123]', 'f=7',
-                         'line 0', 'line 2'):
+                         'line 0', 'line 2', '7 8 9', 'undefined symbol: missing', 'undef=1'):
             self.assertTrue(any(row.rstrip().endswith(expected) for row in rows),
                             f'{expected!r} missing:\n{screen}')
+        listing = screen[screen.rindex('undef=1'):]
+        self.assertIn('o.wax', listing, screen)
+        self.assertNotIn('u.wax', listing, screen)  # neither it nor u.wax.0.a / .o
 
 
 if __name__ == '__main__':

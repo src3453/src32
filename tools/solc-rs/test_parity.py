@@ -189,6 +189,34 @@ class ParityTests(unittest.TestCase):
                     assembled += error is None
         self.assertGreater(assembled, 20)
 
+    def test_objects(self):
+        # Object mode: relocations, externs, the data mark and far trampolines.
+        def program(*lines):
+            return "".join(line + chr(10) for line in lines)
+
+        body = ["ADDI R1, R1, 1"] * 9000
+        sources = [
+            program("_main:", "LDIH R1, s", "LDIL R1, s", "JAL _puts", "JMP done", "done:", "JR R31",
+                    "; @data", "s:", ".DB 104, 105, 0", "_p:", ".DWORD s+1", ".DWORD _errno",
+                    ".DWORD _errno-4", ".DWORD _main"),
+            program("_f:", "BEQ R1, R0, _g", "BNE R1, R0, end", *body, "end:", "JMP _h"),
+            program("ADDI R1, R0, x", "x:"), program("JAL missing"), program("LDIL R1, missing"),
+            program(".ORG 0x10", "NOP"), program("; @data", "; @data"),
+            program(".DATA", ".DB x", "x:"), program(".BYTE _x"),
+        ]
+        path = self.work / "o.a"
+        for source in sources:
+            path.write_bytes(source.encode())
+
+            def build():
+                assembler = Assembler(object_mode=True)
+                assembler.assemble(source, source=str(path), base_dir=str(path.parent))
+                return assembler.object_file()
+
+            image, error = attempt(build)
+            with self.subTest(source=source[:200]):
+                self.compare(self.asm, path, self.work / "o.o", image, error, source[:80])
+
     def test_far_branches(self):
         path = self.work / "far.a"
         body = "    ADDI R1, R1, 1\n" * 9000

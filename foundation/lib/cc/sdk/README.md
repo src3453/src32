@@ -3,7 +3,7 @@
 Build SRC32 programs on Foundation itself.
 
     include/    headers: C library, <foundation/*.h>, <cpt32/cpu.h>
-    lib/        library units (assembly) that cc links, with their index
+    lib/        library units (objects) that cc links, with their index
     examples/   small programs to copy and change
 
 ## Quick start
@@ -23,9 +23,10 @@ Build SRC32 programs on Foundation itself.
     disasm [-a] [-r] [-b BASE] [-o OUT] FILE
     edit FILE
 
-cc is chibicc with an SRC32 backend. It takes .c and .a files and writes
-a.wax unless -o is given. Compiling is slow on the real machine: keep
-programs small and split them into several files.
+cc is chibicc with an SRC32 backend. It takes .c, .a and .o files and writes
+a.wax unless -o is given.  asm FILE.a -o FILE.o  makes an object once, so
+that cc does not assemble that file again. The libraries are already objects:
+what takes time is your own code and writing the program.
 
 ## Examples
 

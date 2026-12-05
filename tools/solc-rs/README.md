@@ -35,7 +35,7 @@ asm hello.a -o two.wax
 cargo build --release --manifest-path tools/solc-rs/host/Cargo.toml
 ```
 
-`solc INPUT.sol [-o OUTPUT]` の出力は拡張子で決まります（`.wax` は WAX、`.a`／`.s` はアセンブリ、他は生イメージ）。`--foundation` で Foundation 上と同じ暗黙宣言になります。`asm` の既定の出力は `.wax` です（`asm.py` の既定は `.bin`）。
+`solc INPUT.sol [-o OUTPUT]` の出力は拡張子で決まります（`.wax` は WAX、`.a`／`.s` はアセンブリ、他は生イメージ）。`--foundation` で Foundation 上と同じ暗黙宣言になります。`asm` の既定の出力は `.wax` です（`asm.py` の既定は `.bin`）。`asm` は出力名が `.o` なら再配置できるオブジェクトを書きます（[doc/spec_Foundation_cc.md](../../doc/spec_Foundation_cc.md) §2.1）。
 
 ## Python 版との関係
 

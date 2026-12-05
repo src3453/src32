@@ -49,13 +49,19 @@ pub fn assemble_file(
     entry: Option<&str>,
 ) -> Result<Vec<u8>> {
     let wax = has_extension(output, "wax");
+    let object = has_extension(output, "o");
     if entry.is_some() && !wax {
         bail!("--entry requires an output path with the .wax extension");
     }
     let mut assembler = Assembler::new(strip || wax, wax, system);
+    if object {
+        assembler.set_object();
+    }
     let directory = system.dirname(&system.absolute(input));
     assembler.assemble(text, input, &directory)?;
-    if wax {
+    if object {
+        Ok(assembler.object_file())
+    } else if wax {
         assembler.wax(entry)
     } else if assembler.is_protected() {
         bail!(".PROTECTED requires an output path with the .wax extension")
@@ -65,7 +71,8 @@ pub fn assemble_file(
 }
 
 const USAGE: &str = "usage: asm INPUT [-o OUTPUT] [--strip] [--entry LABEL]
-OUTPUT ending in .wax is a WAX executable (default: INPUT with .wax), else a raw image.";
+OUTPUT ending in .wax is a WAX executable (default: INPUT with .wax), in .o a
+relocatable object for cc, else a raw image.";
 
 /// Runs `asm` with the arguments after the program name; returns the exit status.
 pub fn run(args: &[&str], system: &dyn System) -> i32 {
@@ -98,6 +105,8 @@ pub fn run(args: &[&str], system: &dyn System) -> i32 {
         Ok(bytes.len())
     });
     match result {
+        // Quiet for an object: cc assembles them on its way to a program.
+        Ok(_) if has_extension(&output, "o") => 0,
         Ok(size) => {
             system.out(&crate::format!("Assembled {size} bytes -> {output}"));
             0
