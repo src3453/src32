@@ -52,8 +52,10 @@ pub struct Sgc {
     fifo_write_mask: u8,
     color_index: Cell<u8>,
     hi_res: bool,
-    /// VRAM byte offset of the RGBA8888 command surface (SURFACE_BASE).
+    /// VRAM byte offset of the RGBA8888 surface the FIFO draws into (SURFACE_BASE).
     surface_base: u32,
+    /// VRAM byte offset of the surface composited to the screen (DISPLAY_BASE).
+    display_base: u32,
 }
 
 impl Sgc {
@@ -71,6 +73,7 @@ impl Sgc {
             color_index: Cell::new(0),
             hi_res: false,
             surface_base: SGC_DEFAULT_SURFACE_BASE,
+            display_base: SGC_DEFAULT_SURFACE_BASE,
         }
     }
 
@@ -104,7 +107,7 @@ impl Sgc {
     }
 
     /// Existing pixels cannot be mapped between coordinate systems, so a mode
-    /// change clears the command surface.
+    /// change clears both the draw and the display surface.
     fn set_high_resolution(&mut self, hi_res: bool) {
         if self.hi_res == hi_res {
             return;
@@ -113,10 +116,10 @@ impl Sgc {
         self.clear_surface();
     }
 
-    /// Byte range of the command surface, or `None` if SURFACE_BASE is not
-    /// 4-byte aligned or the surface does not fit in VRAM.
-    fn surface_range(&self, vram_len: usize) -> Option<std::ops::Range<usize>> {
-        let start = self.surface_base as usize;
+    /// Byte range of the surface at `base`, or `None` if it is not 4-byte
+    /// aligned or does not fit in VRAM.
+    fn surface_range(&self, base: u32, vram_len: usize) -> Option<std::ops::Range<usize>> {
+        let start = base as usize;
         let bytes = (self.frame_width() * self.frame_height()) as usize * 4;
         let end = start.checked_add(bytes)?;
         (start % 4 == 0 && end <= vram_len).then_some(start..end)
@@ -124,8 +127,10 @@ impl Sgc {
 
     fn clear_surface(&self) {
         let mut vram = self.vram.borrow_mut();
-        if let Some(range) = self.surface_range(vram.len()) {
-            vram[range].fill(0);
+        for base in [self.surface_base, self.display_base] {
+            if let Some(range) = self.surface_range(base, vram.len()) {
+                vram[range].fill(0);
+            }
         }
     }
 
@@ -245,7 +250,7 @@ impl Sgc {
             }
         }
 
-        let Some(range) = self.surface_range(vram.len()) else {
+        let Some(range) = self.surface_range(self.display_base, vram.len()) else {
             self.set_error(STATUS_INVALID_CONFIG);
             return output;
         };
@@ -262,7 +267,7 @@ impl Sgc {
         let height = self.frame_height();
         let mut fifo = self.fifo.borrow_mut();
         let mut vram = self.vram.borrow_mut();
-        let range = self.surface_range(vram.len());
+        let range = self.surface_range(self.surface_base, vram.len());
         // With an invalid SURFACE_BASE the commands are consumed and their
         // pixels are discarded.
         let mut discarded = Vec::new();
@@ -407,6 +412,7 @@ impl Sgc {
             0x24 => (fifo_len << 16) | (FIFO_CAPACITY as u32 - fifo_len),
             0x28 => 0,
             0x2c => self.surface_base,
+            0x30 => self.display_base,
             _ => 0,
         };
         let shift = (3 - (addr & 3)) * 8;
@@ -482,6 +488,7 @@ impl Sgc {
                 }
             }
             0x2c => Self::write_u32_byte(&mut self.surface_base, addr, value),
+            0x30 => Self::write_u32_byte(&mut self.display_base, addr, value),
             _ => {}
         }
     }
@@ -522,6 +529,7 @@ impl Sgc {
         self.color_index.set(0);
         self.hi_res = false;
         self.surface_base = SGC_DEFAULT_SURFACE_BASE;
+        self.display_base = SGC_DEFAULT_SURFACE_BASE;
         self.clear_surface();
     }
 
@@ -835,18 +843,28 @@ mod tests {
         let first = SGC_DEFAULT_SURFACE_BASE as usize + 4;
         assert_eq!(&sgc.vram.borrow()[first..first + 4], &[240, 20, 10, 255]);
 
-        // A new base shows that memory; the old surface keeps its pixels.
-        for (lane, byte) in 0x0070_0000u32.to_be_bytes().into_iter().enumerate() {
-            sgc.write_register(0x2c + lane as u32, byte);
-        }
+        // A new draw base leaves the displayed surface alone.
+        set_word(&mut sgc, 0x2c, 0x0070_0000);
         assert_eq!(read_word(&sgc, 0x2c), 0x0070_0000);
+        for word in [0x0100_0002, 0x1100_0000, 3, 0, 4, 1] {
+            push_word(&mut sgc, word);
+        }
+        sgc.tick();
+        assert_eq!(sgc.render_frame()[1], [240, 20, 10, 255]);
+        assert_eq!(sgc.render_frame()[3], [0; 4]);
+
+        // Flipping the display base shows what was drawn there.
+        set_word(&mut sgc, 0x30, 0x0070_0000);
+        assert_eq!(read_word(&sgc, 0x30), 0x0070_0000);
         assert_eq!(sgc.render_frame()[1], [0; 4]);
+        assert_eq!(sgc.render_frame()[3], [5, 200, 30, 255]);
         sgc.vram.borrow_mut()[0x70_0008..0x70_000c].copy_from_slice(&[1, 2, 3, 255]);
         assert_eq!(sgc.render_frame()[2], [1, 2, 3, 255]);
         assert_eq!(&sgc.vram.borrow()[first..first + 4], &[240, 20, 10, 255]);
 
-        // Out of VRAM: the commands are consumed and nothing is drawn.
+        // Out of VRAM: the commands are consumed and nothing is drawn or shown.
         sgc.write_register(0x2c, 0xff);
+        sgc.write_register(0x30, 0xff);
         dot(&mut sgc);
         assert_ne!(read_word(&sgc, 0x08) & STATUS_INVALID_CONFIG, 0);
         assert_eq!(read_word(&sgc, 0x24) >> 16, 0);
@@ -854,7 +872,14 @@ mod tests {
 
         sgc.write_register(0x07, 3); // soft reset and enable
         assert_eq!(read_word(&sgc, 0x2c), SGC_DEFAULT_SURFACE_BASE);
+        assert_eq!(read_word(&sgc, 0x30), SGC_DEFAULT_SURFACE_BASE);
         assert_eq!(&sgc.vram.borrow()[first..first + 4], &[0; 4]);
+    }
+
+    fn set_word(sgc: &mut Sgc, offset: u32, value: u32) {
+        for (lane, byte) in value.to_be_bytes().into_iter().enumerate() {
+            sgc.write_register(offset + lane as u32, byte);
+        }
     }
 
     fn enabled_sgc() -> Sgc {

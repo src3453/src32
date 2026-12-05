@@ -1082,6 +1082,16 @@ mod tests {
     }
 
     #[test]
+    fn vpu_display_base_is_a_guest_visible_word_register() {
+        let mut bus = Bus::new();
+        let vdp = connect_vdp(&mut bus);
+        bus.write_u32_be(VPU_MMIO_BASE + 0x1c, 0x0070_0000);
+        assert_eq!(bus.read_u32_be(VPU_MMIO_BASE + 0x1c), 0x0070_0000);
+        bus.write_u32_be(VDP_VRAM_BASE + 0x70_0000, 0x0102_03ff);
+        assert_eq!(vdp.borrow().framebuffer().get_pixel(0, 0), (1, 2, 3));
+    }
+
+    #[test]
     fn vpu_fifo_word_from_a_32bit_store_executes() {
         let mut bus = Bus::new();
         let vdp = connect_vdp(&mut bus);
@@ -1166,6 +1176,7 @@ impl Device for VpuRegisterDevice {
             0x10 => (4096u32 >> shift) as u8,
             0x14 => ((v.output_gp as u32) >> shift) as u8,
             0x18 => ((v.high_resolution() as u32) >> shift) as u8,
+            0x1c => (v.display_base() >> shift) as u8,
             _ => 0,
         })
     }
@@ -1181,6 +1192,7 @@ impl Device for VpuRegisterDevice {
             0x10 => (4096u32 >> shift) as u8,
             0x14 => (v.output_gp as u32 >> shift) as u8,
             0x18 => (v.high_resolution() as u32 >> shift) as u8,
+            0x1c => (v.display_base() >> shift) as u8,
             _ => 0,
         }
     }
@@ -1218,6 +1230,7 @@ impl Device for VpuRegisterDevice {
                 0 | 1 => v.set_high_resolution(value != 0),
                 _ => v.status |= 1 << 3,
             },
+            0x1c => v.write_display_base(addr & 3, value),
             0x2c if shift == 0 => {
                 /* The last byte of a 32-bit store; the first three set bits 0..2. */
                 if v.write_mask == 0x07 {

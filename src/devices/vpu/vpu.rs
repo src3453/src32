@@ -66,6 +66,9 @@ pub struct Vpu {
     pub(crate) output_gp: u8,
     hi_res: bool,
     target: Target,
+    /// DISPLAY_BASE: VRAM offset the VDP scans out. Always a valid surface.
+    display_base: u32,
+    display_latch: u32,
 }
 
 /// Color and depth targets, validated to lie inside VRAM without overlapping.
@@ -165,6 +168,8 @@ impl Vpu {
             output_gp: 7,
             hi_res: false,
             target,
+            display_base: VPU_DEFAULT_COLOR_BASE,
+            display_latch: VPU_DEFAULT_COLOR_BASE,
         }
     }
 
@@ -211,17 +216,41 @@ impl Vpu {
 
     fn reset_target(&mut self) {
         self.target = Target::default_for(self.hi_res);
+        self.display_base = VPU_DEFAULT_COLOR_BASE;
+        self.display_latch = VPU_DEFAULT_COLOR_BASE;
         self.target.initialize(&mut self.vram.borrow_mut());
     }
 
-    /// The RGBA pixel the VDP composites: the current color target, transparent
-    /// outside it or outside the `RESOLUTION` screen.
+    pub(crate) fn display_base(&self) -> u32 {
+        self.display_base
+    }
+
+    /// One byte lane of a DISPLAY_BASE store (0 = most significant). The low
+    /// lane commits the word; an unaligned or out-of-VRAM surface raises
+    /// TARGET_ERROR and keeps the previous base.
+    pub(crate) fn write_display_base(&mut self, lane: u32, value: u8) {
+        let shift = (3 - lane) * 8;
+        self.display_latch = (self.display_latch & !(0xff << shift)) | (u32::from(value) << shift);
+        if lane != 3 {
+            return;
+        }
+        let base = self.display_latch;
+        let bytes = (self.width() * self.height() * 4) as u64;
+        if base % 4 == 0 && u64::from(base) + bytes <= self.vram.borrow().len() as u64 {
+            self.display_base = base;
+        } else {
+            self.status |= 1 << 4;
+            self.display_latch = self.display_base;
+        }
+    }
+
+    /// The RGBA pixel the VDP composites: the `RESOLUTION`-sized surface at
+    /// DISPLAY_BASE with a stride of width * 4.
     pub fn pixel(&self, x: usize, y: usize) -> (u8, u8, u8, u8) {
-        let (width, height) = self.target.size();
-        if x >= width.min(self.width()) || y >= height.min(self.height()) {
+        if x >= self.width() || y >= self.height() {
             return (0, 0, 0, 0);
         }
-        let i = self.target.color_offset(x, y);
+        let i = self.display_base as usize + (y * self.width() + x) * 4;
         let vram = self.vram.borrow();
         (vram[i], vram[i + 1], vram[i + 2], vram[i + 3])
     }
@@ -1245,15 +1274,37 @@ mod texture_tests {
         );
         let z = 0x61_0000 + 96 + 4;
         assert_eq!(&vpu.vram.borrow()[z..z + 4], &100u32.to_be_bytes());
-        assert_eq!(vpu.pixel(1, 1), (0, 255, 0, 255));
-        // Outside the target the VPU supplies transparency.
-        assert_eq!(vpu.pixel(16, 0), (0, 0, 0, 0));
+        let color = 0x60_0000 + 80 + 4;
+        assert_eq!(&vpu.vram.borrow()[color..color + 4], &[0, 255, 0, 255]);
+    }
 
-        // Another target is a separate surface; switching back shows the first.
-        send(&mut vpu, 0x03, &[0x62_0000, 0x63_0000, 16, 8, 64, 64]);
-        assert_eq!(vpu.pixel(1, 1), (0, 0, 0, 0));
-        send(&mut vpu, 0x03, &[0x60_0000, 0x61_0000, 16, 8, 80, 96]);
-        assert_eq!(vpu.pixel(1, 1), (0, 255, 0, 255));
+    fn set_display(vpu: &mut Vpu, base: u32) {
+        for (lane, byte) in base.to_be_bytes().into_iter().enumerate() {
+            vpu.write_display_base(lane as u32, byte);
+        }
+    }
+
+    #[test]
+    fn display_base_flips_independently_of_the_draw_target() {
+        let mut vpu = new_vpu();
+        let back = [0x70_0000, 0x66_0000, 320, 240, 1280, 1280];
+        send(&mut vpu, 0x04, &[1, 0xff00_00ff, 0]);
+        send(&mut vpu, 0x03, &back);
+        send(&mut vpu, 0x04, &[1, 0x00ff_00ff, 0]);
+        assert_eq!(vpu.pixel(0, 0), (255, 0, 0, 255)); // front is unchanged
+
+        set_display(&mut vpu, 0x70_0000);
+        assert_eq!(vpu.pixel(0, 0), (0, 255, 0, 255));
+
+        for bad in [0x70_0002, 0x7f_0000] {
+            vpu.status = 0;
+            set_display(&mut vpu, bad);
+            assert_ne!(vpu.status & (1 << 4), 0);
+            assert_eq!(vpu.display_base(), 0x70_0000);
+        }
+
+        vpu.reset_display();
+        assert_eq!(vpu.display_base(), VPU_DEFAULT_COLOR_BASE);
     }
 
     #[test]
