@@ -1,0 +1,17 @@
+# libtcon as the WAL "tcon" 1.0 (<foundation/libtcon.h>). Changing a
+# signature needs a new major version.
+tcon_open fn(ptr)->i32
+tcon_close fn(ptr)->void
+tcon_cols fn(ptr)->u32
+tcon_rows fn(ptr)->u32
+tcon_has_wide fn(ptr)->u32
+tcon_width fn(ptr,u32)->u32
+tcon_put fn(ptr,u32,u32,u32,u32)->u32
+tcon_print fn(ptr,u32,u32,ptr,u32)->u32
+tcon_fill fn(ptr,u32,u32,u32,u32,u32)->void
+tcon_cursor fn(ptr,u32,u32,u32)->void
+tcon_scroll fn(ptr,u32,u32,i32,u32)->void
+tcon_refresh fn(ptr)->i32
+tcon_invalidate fn(ptr)->void
+tcon_utf8_decode fn(ptr,u32,ptr)->u32
+tcon_utf8_encode fn(u32,ptr)->u32

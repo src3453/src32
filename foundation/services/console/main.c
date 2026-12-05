@@ -179,7 +179,7 @@ static void dispatch(void) {
             if (reply(p->token, FND_OK, k.code, k.ch, k.mods, 0, 0) != FND_OK)
                 unget_key(&k); /* the reader was killed before CLIENT_GONE reached us */
             drop_pending(0);
-        } else if (mode == FND_CON_RAW) {
+        } else if (mode != FND_CON_LINE) {
             char buf[4];
             if (k.code == FND_KEY_CHAR && !(k.mods & FND_MOD_CTRL)) {
                 if (reply(p->token, FND_OK, 0, 0, 0, buf, encode(k.ch, buf)) != FND_OK)
@@ -205,7 +205,8 @@ static void take_break(void) {
 }
 
 static void accept_key(const fnd_key_t *k) {
-    if (break_token && k->code == FND_KEY_CHAR && k->ch == 'c' && (k->mods & FND_MOD_CTRL)) {
+    if (break_token && mode != FND_CON_RAW_NOBREAK && k->code == FND_KEY_CHAR && k->ch == 'c' &&
+        (k->mods & FND_MOD_CTRL)) {
         take_break();
         return;
     }
@@ -335,7 +336,7 @@ static int handle(fnd_handle port, const fnd_recv *r, int32_t *result, uint32_t 
     case FND_ST_SYNC:
         return 0;
     case FND_CON_SET_MODE:
-        if (m->a0 > FND_CON_RAW)
+        if (m->a0 > FND_CON_RAW_NOBREAK)
             *result = FND_E_BAD_ARG;
         else
             mode = m->a0;

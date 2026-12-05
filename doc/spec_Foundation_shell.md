@@ -263,6 +263,8 @@ WAL を必要とするプログラム（WAX v3／v4）では、`fnd_proc_exec` �
 
 ### 9.3 中断（Ctrl+C）
 
+外部プログラムが終了したら、シェルはコンソールの入力モードを `LINE` に戻します。`FND_CON_RAW_NOBREAK`（[API §8.2](spec_Foundation_API.md)。実行中の Ctrl+C はキーになり、シェルは中断しません）のまま終了・異常終了しても、次の Ctrl+C が効くようにするためです。
+
 - コマンドの実行中に Ctrl+C が押されたら、シェルは中断します。中断の通知はコンソールから受け取ります（§12 の要求 R5）。シェルは通知を待つ専用のスレッドを `thread_create` で 1 つ持ちます。
 - 外部プログラムの実行中なら、`proc_kill` でそのプロセスを終了させます。`$?` は `FND_E_KILLED` です。子が TUI の終了処理を実行できない場合に備え、シェルは CONSOLE へ CAN・SGR 0・カーソル表示・現在位置以降の画面消去を送り、ANSI の解析状態と表示を復帰してから中断を通知します（STDERR のリダイレクト先とは独立）。
 - 組み込みコマンドの実行中なら、そのコマンドを途中で止めます（開いたファイルは閉じる）。`$?` は `FND_E_KILLED` です。
@@ -334,6 +336,7 @@ WAL を必要とするプログラム（WAX v3／v4）では、`fnd_proc_exec` �
 | `pika` | `pika [SCRIPT]` | PikaPython 1.14 の REPL（引数なし、`exit()` で終了）またはスクリプト実行。`/lib/pika.1.wal` を import する。詳細は [PikaPython](spec_Foundation_pikapython.md) |
 | `waxinfo` | `waxinfo [-ahlSdsrm] path...` | WAX/WAL（v2、v3、v4）の構造を readelf のように STDOUT へ表示する。オプションなしは `-hld`。詳細は下記 |
 | `objview` | `objview [-h] [-s] [-n] FILE.obj` | Wavefront OBJ を libobj で読み、/dev/vpu で表示する。MTL の `Kd` と `map_Kd`（stb_image が読める画像。256×256 を超えるものは縮小、alpha は不透明にする）に対応。`-h` は 640×480、`-s` は法線のないモデルを平滑化、`-n` は自動回転なし。矢印で回転、`+`/`-` で拡大縮小、space で自動回転、`g` で Gouraud／flat、`r` で初期位置、`q`/Esc で終了。表示中はコンソールの画面モードを合わせ、終了時に戻すので画面の文字は消える。18000 三角形、64 材質まで。面は凸として扇形に分割する。UV の補間は VPU の仕様でアフィン、範囲は端でクランプするので、1 つの三角形の中の繰り返しは表せない。[例](../examples/foundation-objview/README.md) |
+| `edit` | `edit [file...]` | micro 風のキー操作のスクリーンエディタ（libtcon を import）。タブ、Undo、検索置換、色分け、UTF-8。[詳細](spec_Foundation_edit.md) |
 
 `waxinfo` は次のオプションを組み合わせて使います（`-hl` のようにまとめて書けます）。各ファイルは `File: path` の行と、版・種類・arch・大きさの行から始まります。
 

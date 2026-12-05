@@ -29,7 +29,7 @@ is what a CPU without Extension V runs; otherwise it uses virtual memory when
 CPUID reports V (doc/foundation_vm_plan.md).
 
 Outputs:
-  root/           /bin/*.wax (the shell and the commands), /lib/fnd.1.wal, /lib/lzma.1.wal, /lib/rle.1.wal, /lib/code.1.wal, /lib/crypt.1.wal, /lib/sgc.1.wal, /lib/gui.1.wal, /lib/cnet.1.wal, /lib/l3p.1.wal, /lib/pika.1.wal, /lib/stb.1.wal and /lib/obj.1.wal
+  root/           /bin/*.wax (the shell and the commands), /lib/fnd.1.wal, /lib/lzma.1.wal, /lib/rle.1.wal, /lib/code.1.wal, /lib/crypt.1.wal, /lib/sgc.1.wal, /lib/gui.1.wal, /lib/cnet.1.wal, /lib/l3p.1.wal, /lib/pika.1.wal, /lib/stb.1.wal, /lib/obj.1.wal and /lib/tcon.1.wal
   foundation.wax  kernel + module-only FNDBOOT as a block at 0x200000; the host
                   loads it directly (§11 without stage1) and fs mounts IDC slot 0 as "/"
   kernel.bin      kernel raw image for 0x00010000, entered by stage1
@@ -81,7 +81,7 @@ DISK_INODES = 256
 MODE_EXEC = 0x003D  # owner RWX, other RX (doc/spec_FS2.md §8): /bin and /lib
 
 COMMANDS = ["cat", "clear", "cp", "echo", "free", "hex", "keymap", "ls", "mkdir", "mode", "mv", "ps", "pwd", "rm", "rmdir", "top",
-            "tree", "uname", "tinybasic", "pika", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "netfs", "desktop", "calc", "about", "terminal", "files", "waxinfo", "objview"]
+            "tree", "uname", "tinybasic", "pika", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "netfs", "desktop", "calc", "about", "terminal", "files", "waxinfo", "objview", "edit"]
 
 INCLUDES = ["-I", str(ROOT / "sdk/cpt32/include"), "-I", str(FOUNDATION / "include"),
             "-I", str(FOUNDATION / "lib/fnd")]
@@ -112,8 +112,12 @@ PIKA_COMMANDS = {"pika"}
 STB_COMMANDS = {"objview"}
 # Commands that import /lib/obj.1.wal (libobj) as well as fnd.
 OBJ_COMMANDS = {"objview"}
+# Commands that import /lib/tcon.1.wal (libtcon) as well as fnd.
+TCON_COMMANDS = {"edit"}
+TCON_DIR = FOUNDATION / "lib/tcon"
+EDITOR_DIR = FOUNDATION / "editor"
 # Optional WALs under /lib (fnd is always built). Selected with --libs.
-LIBS = ["lzma", "rle", "code", "crypt", "sgc", "gui", "cnet", "l3p", "pika", "stb", "obj"]
+LIBS = ["lzma", "rle", "code", "crypt", "sgc", "gui", "cnet", "l3p", "pika", "stb", "obj", "tcon"]
 RLE_DIR = FOUNDATION / "lib/rle"
 CODE_DIR = FOUNDATION / "lib/code"
 CRYPT_DIR = FOUNDATION / "lib/crypt"
@@ -281,6 +285,8 @@ def main(argv=None):
             parser.error(f"--commands {name} imports /lib/stb.1.wal; add stb to --libs")
         if name in OBJ_COMMANDS and "obj" not in libs:
             parser.error(f"--commands {name} imports /lib/obj.1.wal; add obj to --libs")
+        if name in TCON_COMMANDS and "tcon" not in libs:
+            parser.error(f"--commands {name} imports /lib/tcon.1.wal; add tcon to --libs")
     uart_only = fpga and args.console == "uart"
     ramdisk_bytes = 0x01000000 if args.ramdisk == "sdram0-split" else 0x02000000
     if fpga and args.disk_blocks > ramdisk_bytes // 512:
@@ -445,6 +451,12 @@ def main(argv=None):
     obj_spec.loader.exec_module(obj_build)
     obj_job = pool.submit(obj_build.build, out / "obj", fnd, args.clang, args.optimization,
                           run=cached_run) if "obj" in libs else None
+    # /lib/tcon.1.wal: libtcon (lib/tcon, WAL "tcon" 1.0), the curses-like screen; imports fnd.
+    tcon_spec = importlib.util.spec_from_file_location("tcon_build", TCON_DIR / "build.py")
+    tcon_build = importlib.util.module_from_spec(tcon_spec)
+    tcon_spec.loader.exec_module(tcon_build)
+    tcon_job = pool.submit(tcon_build.build, out / "tcon", fnd, args.clang, args.optimization,
+                           run=cached_run) if "tcon" in libs else None
     program_jobs = [pool.submit(program, [FOUNDATION / "shell/shell.c"], root / "bin/shell.wax", args,
                                 "foundation.shell", fnd)]
     # The commands that import libsgc go last, so the others start while it builds.
@@ -452,20 +464,24 @@ def main(argv=None):
         libs = ([sgc_job.result()] if name in SGC_COMMANDS else []) + ([gui_job.result()] if name in GUI_COMMANDS else []) + \
                ([cnet_job.result()] if name in CNET_COMMANDS else []) + ([l3p_job.result()] if name in L3P_COMMANDS else []) + \
                ([pika_job.result()] if name in PIKA_COMMANDS else []) +                ([stb_job.result()] if name in STB_COMMANDS else []) + \
-               ([obj_job.result()] if name in OBJ_COMMANDS else [])
+               ([obj_job.result()] if name in OBJ_COMMANDS else []) +                ([tcon_job.result()] if name in TCON_COMMANDS else [])
         sources = [FOUNDATION / "bin" / f"{name}.c", FOUNDATION / "bin/cmd.c"]
         if name == "sgubplay":
             sources.append(ROOT / "sdk/cpt32/src/sgub.c")
         if name in L3P_COMMANDS:
             sources.append(CNET_DIR / "cnet.c")
+        if name == "edit":
+            sources += [EDITOR_DIR / "buffer.c", EDITOR_DIR / "syntax.c"]
         program_jobs.append(pool.submit(program, sources,
                                         root / "bin" / f"{name}.wax", args, f"foundation.{name}", fnd, *libs,
-                                        stack=0x20000 if name in PIKA_COMMANDS else 0x10000 if name in STB_COMMANDS else STACK,
+                                        stack=0x20000 if name in PIKA_COMMANDS else 0x10000 if name in STB_COMMANDS else
+                                        0x8000 if name in TCON_COMMANDS else STACK,
                                         # libstb.h needs <stdlib.h> for size_t in a program without a libc.
-                                        extra=("-I", str(FOUNDATION / "include/stb-nolibc")) if name in STB_COMMANDS else ()))
+                                        extra=("-I", str(FOUNDATION / "include/stb-nolibc")) if name in STB_COMMANDS else
+                                        ("-I", str(EDITOR_DIR)) if name in TCON_COMMANDS else ()))
     for name, job in (("lzma", lzma_job), ("sgc", sgc_job), ("rle", rle_job), ("code", code_job),
                       ("crypt", crypt_job), ("gui", gui_job), ("cnet", cnet_job), ("l3p", l3p_job),
-                      ("pika", pika_job), ("stb", stb_job), ("obj", obj_job)):
+                      ("pika", pika_job), ("stb", stb_job), ("obj", obj_job), ("tcon", tcon_job)):
         if job is not None:
             shutil.copyfile(job.result(), root / f"lib/{name}.1.wal")
     for job in program_jobs:

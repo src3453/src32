@@ -775,6 +775,8 @@ static int32_t run_program(uint32_t argc, char **argv) {
         fnd_sys_proc_kill(proc); /* Ctrl+C came while it was starting */
     status = fnd_sys_wait(proc, FND_FOREVER, &code);
     child_proc = 0;
+    /* A program that ended in RAW_NOBREAK must not leave Ctrl+C disabled (§9.3). */
+    (void)fnd_con_set_mode(FND_CON_LINE);
     if (break_hit) {
         /* A killed TUI cannot restore its terminal. Cancel a partial ANSI
          * sequence and clear from its cursor so shell lines do not overlay

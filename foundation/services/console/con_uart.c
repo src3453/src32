@@ -2,7 +2,7 @@
  * kernel (con_serial.c), which carries them raw or on SLINK's CONSOLE channel. */
 #include "con_uart.h"
 
-static uint32_t utf, minimum, left, escape, parameter, deadline;
+static uint32_t utf, minimum, left, escape, parameter, modifier, deadline;
 static int after_cr, output_cr;
 
 void con_uart_write(const uint8_t *text, uint32_t len) {
@@ -59,12 +59,22 @@ int con_uart_poll_key(fnd_key_t *key, uint32_t now) {
             uint32_t old = escape;
             escape = 0;
             if (old == 1 && (b == '[' || b == 'O')) {
-                escape = 2; parameter = 0; continue;
+                escape = 2; parameter = 0; modifier = 0; continue;
             }
-            if (old == 2) {
+            if (old == 2 || old == 4) {
+                /* 2: the key number; 4: the xterm modifier after ';' (1 +
+                 * Shift 1, Alt 2, Ctrl 4). */
                 if (b >= '0' && b <= '9') {
-                    parameter = parameter < 100 ? parameter * 10 + b - '0' : 100;
-                    escape = 2; continue;
+                    uint32_t *value = old == 2 ? &parameter : &modifier;
+                    *value = *value < 100 ? *value * 10 + b - '0' : 100;
+                    escape = old; continue;
+                }
+                if (b == ';' && old == 2) {
+                    escape = 4; continue;
+                }
+                if (modifier > 8) {
+                    if (b < 0x40 || b > 0x7e) escape = 3;
+                    continue;
                 }
                 switch (b) {
                 case 'A': key->code = FND_KEY_UP; break;
@@ -73,17 +83,28 @@ int con_uart_poll_key(fnd_key_t *key, uint32_t now) {
                 case 'D': key->code = FND_KEY_LEFT; break;
                 case 'H': key->code = FND_KEY_HOME; break;
                 case 'F': key->code = FND_KEY_END; break;
+                case 'Z': key->code = FND_KEY_TAB; key->mods = FND_MOD_SHIFT; break;
                 case '~':
                     if (parameter == 1 || parameter == 7) key->code = FND_KEY_HOME;
                     if (parameter == 4 || parameter == 8) key->code = FND_KEY_END;
                     if (parameter == 3) key->code = FND_KEY_DELETE;
+                    if (parameter == 5) key->code = FND_KEY_PAGE_UP;
+                    if (parameter == 6) key->code = FND_KEY_PAGE_DOWN;
                     break;
                 default:
                     /* Discard unsupported CSI through its final byte. */
                     if (b < 0x40 || b > 0x7e) escape = 3;
                     break;
                 }
-                if (key->code) return 1;
+                if (key->code) {
+                    if (modifier) {
+                        uint32_t bits = modifier - 1;
+                        if (bits & 1) key->mods |= FND_MOD_SHIFT;
+                        if (bits & 2) key->mods |= FND_MOD_ALT;
+                        if (bits & 4) key->mods |= FND_MOD_CTRL;
+                    }
+                    return 1;
+                }
                 continue;
             }
             if (old == 3) {

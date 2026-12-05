@@ -212,7 +212,7 @@ console サービスは、画面（PCG/VDP）とキー入力を受け持ちま�
 
 FPGA 等での検証用に、console は PeC UART にも常時入出力を複製します。`ST_WRITE` と行編集のエコーは PCG と UART の両方へ出力し、UART だけ LF を CRLF に変換します（既存 CRLF はそのまま、呼び出し境界をまたぐ CR も保持）。UTF-8 と ANSI のバイト列はそれ以外変換しません。`CON_CLEAR`、`CON_SET_CURSOR`、`CON_SET_COLOR` は UART にも ANSI シーケンスを送ります。`CON_SET_DISPLAY` 成功時は UART も消去・ホームしますが、端末サイズの変更は要求しません。サイズ・カーソル位置の問い合わせは PCG の状態を返します。
 
-UART 受信は PeC キーボードと共通のキー待ち行列へ追加し、`LINE`／`RAW`、`CON_READ_KEY`、Ctrl+C の待機に同じ規則を適用します。ポーリングはメッセージ処理間と最長1 tick（10 ms）の受信待ち後に行い、1回でキーボードを先に処理し、UART は最大256キーまで処理します。キュー満杯時は後着キーを捨てます。UART は UTF-8（分割受信可）、CR／LF／CRLF の Enter、BS／DEL の Backspace、Tab、制御バイトの Ctrl+文字（特に Ctrl+C/D）を扱います。矢印・Home／End は `ESC [ A/B/C/D/H/F` と `ESC O A/B/C/D/H/F`、Home／End／Delete は `ESC [ 1~/4~/7~/8~/3~` を扱います。単独 ESC は5 tick（50 ms）待って確定し、未完の CSI も同じ期限で破棄します。不正 UTF-8 の完結列や不正先頭バイトは U+FFFD、継続中に別の先頭バイトを受けた場合はそこから再同期します。修飾キー付き CSI はサポートしません。UART 入力は物理 HID の押下状態を持たず、`CON_KEY_STATE` には現れません。
+UART 受信は PeC キーボードと共通のキー待ち行列へ追加し、`LINE`／`RAW`、`CON_READ_KEY`、Ctrl+C の待機に同じ規則を適用します。ポーリングはメッセージ処理間と最長1 tick（10 ms）の受信待ち後に行い、1回でキーボードを先に処理し、UART は最大256キーまで処理します。キュー満杯時は後着キーを捨てます。UART は UTF-8（分割受信可）、CR／LF／CRLF の Enter、BS／DEL の Backspace、Tab、制御バイトの Ctrl+文字（特に Ctrl+C/D）を扱います。矢印・Home／End は `ESC [ A/B/C/D/H/F` と `ESC O A/B/C/D/H/F`、Home／End／Delete は `ESC [ 1~/4~/7~/8~/3~` を扱います。単独 ESC は5 tick（50 ms）待って確定し、未完の CSI も同じ期限で破棄します。不正 UTF-8 の完結列や不正先頭バイトは U+FFFD、継続中に別の先頭バイトを受けた場合はそこから再同期します。PageUp／PageDown は `ESC [ 5~/6~`、Shift+Tab は `ESC [ Z` です。xterm の修飾付き形式（`ESC [ 1;m A` や `ESC [ 5;m ~`。`m` − 1 の bit 0 Shift、bit 1 Alt、bit 2 Ctrl、`m` は 8 まで）は修飾キーとして扱います。UART 入力は物理 HID の押下状態を持たず、`CON_KEY_STATE` には現れません。
 
 console は UART の MMIO に触れません。回線はカーネルの SLINK ドライバ（[SLINK 仕様](spec_SLINK.md)）が持ち、console は `dev.conserial` を読み書きします。互換モードでは回線のバイト列そのもの、SLINK モードでは CONSOLE チャネルです。互換モードでは `/dev/uart0` と受信キューを共有するため、console 動作中に同デバイスを直接読むと入力を取り合います。通常の対話には `/dev/con` を使ってください。シリアル端末は UTF-8・ANSI、ローカルエコーなしで接続します。
 
@@ -236,6 +236,7 @@ console は UART の MMIO に触れません。回線はカーネルの SLINK �
 | `CSI n G`、`CSI n d` | 桁／行を絶対指定（他方は保持） |
 | `CSI row ; col H` または `f` | 行・桁を絶対指定。`CSI H` は左上 |
 | `CSI n J` | 0: カーソルから画面末尾、1: 画面先頭からカーソル、2: 画面全体を消去 |
+| `CSI n L`／`CSI n M` | カーソル行に n 行を挿入／カーソル行から n 行を削除。カーソル行から画面の最下行までが下／上へ動き、入る行は現在の色の空白。カーソルは行頭へ。省略と 0 は 1 |
 | `CSI n K` | 0: カーソルから行末、1: 行頭からカーソル、2: 行全体を消去 |
 | `CSI s/u`、`ESC 7/8` | カーソル位置のみ保存／復元（共通の保存先） |
 | `CSI ? 25 h/l` | カーソル表示／非表示 |
@@ -249,7 +250,7 @@ SGR は `0`（属性初期化）、`1`／`22`（前景の高輝度化／解除�
 
 解析状態・色・保存位置・カーソルは画面全体で共有し、別ストリームや別プロセスにも引き継がれます。シーケンスは複数の `ST_WRITE` に分割できます。各書き込みは到着順に連結して解析し、プロセス終了時には自動リセットしません。アプリは終了前に `SGR 0` と必要なカーソル表示復帰を送ってください。入力キー形式は変えず、端末応答も生成しません。
 
-未対応の CSI／ESC は最終 byte まで消費して無視します。CSI は最大16引数、各値0–9999で、超過・不正な引数や中間 byte を持つ CSI は全体を無視します。未対応 SGR 属性は無視し、`38/48;5;n` と `38/48;2;r;g;b` は色情報をまとめて読み飛ばします（256色・RGB色は未対応）。OSC は BEL または `ESC \`、DCS／SOS／PM／APC は `ESC \` まで内容を捨て、保存用バッファは使いません。CAN／SUB は途中のシーケンスを中止し、CSI／ESC の途中の新しい ESC は解析をやり直します。途中のその他の C0 と DEL は無視します。8-bit CSI、下線・点滅、スクロール領域、代替画面、端末問合せは未対応です。
+未対応の CSI／ESC は最終 byte まで消費して無視します。CSI は最大16引数、各値0–9999で、超過・不正な引数や中間 byte を持つ CSI は全体を無視します。未対応 SGR 属性は無視し、`38/48;5;n` と `38/48;2;r;g;b` は色情報をまとめて読み飛ばします（256色・RGB色は未対応）。OSC は BEL または `ESC \`、DCS／SOS／PM／APC は `ESC \` まで内容を捨て、保存用バッファは使いません。CAN／SUB は途中のシーケンスを中止し、CSI／ESC の途中の新しい ESC は解析をやり直します。途中のその他の C0 と DEL は無視します。8-bit CSI、下線・点滅、スクロール領域（`CSI r`）、代替画面、端末問合せは未対応です。
 
 シーケンスの意味は [XTerm Control Sequences](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html) を参照し、対応範囲・制限は本節を優先します。従来の LF の行頭復帰、TAB の空白書き込み、右端での即時折り返しは維持します。
 
@@ -277,6 +278,7 @@ SGR は `0`（属性初期化）、`1`／`22`（前景の高輝度化／解除�
 |---|---|
 | 0 `LINE`（既定） | console が行を編集し、Enter で確定した行を LF 付きで返す。編集中の文字はエコーする。編集できるのは末尾への入力と Backspace だけ。1 行は 1023 bytes まで |
 | 1 `RAW` | 入力された文字を、エコーせずに UTF-8 で返す。文字にならないキー（矢印など）は `ST_READ` に現れない |
+| 2 `RAW_NOBREAK` | `RAW` と同じで、`CON_BREAK_WAIT` を待つクライアントがいても Ctrl+C を通常のキーとして渡す（§8.4）。スクリーンエディタ用 |
 
 - `LINE` で確定した行が `a0` より長い場合、残りは次の `ST_READ` で返します。
 - Ctrl+D（行の先頭で押した場合）は `LINE` での EOF です。そのときの `ST_READ` は 0 bytes を返します。
@@ -312,6 +314,8 @@ SGR は `0`（属性初期化）、`1`／`22`（前景の高輝度化／解除�
 | 5 | → | 11 | Esc |
 | 6 | ↑ | 0x100 | 文字（`a1` に文字） |
 
+このほか、12 が PageUp、13 が PageDown です。
+
 修飾キーは bit 0 Shift、bit 1 Ctrl、bit 2 Alt です。Ctrl と文字の組み合わせ（例：Ctrl+A）は、キーコード 0x100、`a1` = 文字（`a`）、Ctrl の bit で表します。
 
 - 範囲外の座標と色は `FND_E_BAD_ARG` です。
@@ -333,7 +337,7 @@ SGR は `0`（属性初期化）、`1`／`22`（前景の高輝度化／解除�
 
 ### 8.4 中断（Ctrl+C）
 
-- `CON_BREAK_WAIT` を待っているクライアントがいるとき、Ctrl+C は入力として扱いません。console は次のことをします。
+- `CON_BREAK_WAIT` を待っているクライアントがいて、入力モードが `RAW_NOBREAK`（§8.2）でないとき、Ctrl+C は入力として扱いません。console は次のことをします。
   1. `CON_BREAK_WAIT` に応答する（成功）。
   2. そのコンソールで保留中の `ST_READ` と `CON_READ_KEY` を、すべて `FND_E_INTERRUPTED` で終わらせる。
   3. `LINE` モードの編集中の行を捨てる。
@@ -879,6 +883,10 @@ ASCII の英語の短い文を返します。カーネルのコードの文は [
 | `FND_E_NOT_EMPTY` | `directory not empty` | `FND_E_INTERRUPTED` | `interrupted` |
 | `FND_E_BAD_PATH` | `bad path` | `FND_E_NEEDS_FSCK` | `needs fsck` |
 | `FND_E_NAME_TOO_LONG` | `name too long` | `FND_E_STALE` | `stale session` |
+
+### 11.10 libtcon（WAL `tcon` 1.0、`/lib/tcon.1.wal`）
+
+curses 風の差分描画の画面ライブラリです。`<foundation/libtcon.h>` と [edit／tcon 仕様 §6](spec_Foundation_edit.md) を参照してください。
 
 ## 12. 起動時のハンドルの受け渡し
 

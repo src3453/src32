@@ -15,6 +15,7 @@ static uint8_t *mmio8(uint32_t a) {
 }
 #define MMIO8(a) (*mmio8(a))
 #define MMIO32(a) input
+#define CON_VRAM32(a) (*(uint32_t *)mmio8(a))
 static void store32(uint32_t a, uint32_t v) {
     for (uint32_t i = 0; i < 4; ++i) *mmio8(a + i) = (uint8_t)(v >> (24 - 8 * i));
 }
@@ -71,7 +72,11 @@ static void serial_tests(void) {
     assert(!con_uart_poll_key(&k, 4));
     assert(con_uart_poll_key(&k, 5) && k.code == FND_KEY_ESC);
     serial_input("\033[999999999999~x"); serial_key(FND_KEY_CHAR, 'x', 0);
-    serial_input("\033[1;5D\033[?25hy"); serial_key(FND_KEY_CHAR, 'y', 0);
+    serial_input("\033[1;5D\033[?25hy");
+    serial_key(FND_KEY_LEFT, 0, FND_MOD_CTRL); serial_key(FND_KEY_CHAR, 'y', 0);
+    serial_input("\033[1;2A\033[5~\033[6;5~\033[1;99C\033[Zw");
+    serial_key(FND_KEY_UP, 0, FND_MOD_SHIFT); serial_key(FND_KEY_PAGE_UP, 0, 0);
+    serial_key(FND_KEY_PAGE_DOWN, 0, FND_MOD_CTRL); serial_key(FND_KEY_TAB, 0, FND_MOD_SHIFT); serial_key(FND_KEY_CHAR, 'w', 0);
     serial_input("\033["); assert(!con_uart_poll_key(&k, 0));
     assert(!con_uart_poll_key(&k, 5));
     serial_input("z"); serial_key(FND_KEY_CHAR, 'z', 0);
@@ -131,6 +136,28 @@ static void mixed_line_ends(void) {
         }
     }
 }
+/* CSI L / M move whole rows below the cursor, also across the scroll ring. */
+static void insert_delete_lines(void) {
+    assert(con_pcg_set_display(FND_CON_DISPLAY_80) == FND_OK);
+    for (int i = 0; i < 33; ++i) write_text("\n"); /* the ring top is not row 0 */
+    for (uint32_t y = 0; y < 30; ++y) {
+        char text[32];
+        snprintf(text, sizeof text, "\033[%u;80H%c\033[%u;1H%c", y + 1, 'a' + y % 26, y + 1, 'A' + y % 26);
+        if (y == 29) snprintf(text, sizeof text, "\033[30;1H%c", 'A' + 29 % 26);
+        write_text(text);
+    }
+    write_text("\033[31;44m\033[3;5H\033[2M\033[0m");
+    cursor(0, 2);
+    assert(cell(0, 1, 0) == 'B' && cell(0, 2, 0) == 'E' && cell(79, 2, 0) == 'e');
+    assert(cell(0, 27, 0) == 'D' && cell(0, 28, 0) == ' ' && cell(0, 29, 0) == ' ');
+    assert(cell(79, 29, 0x2000) == 2); /* blank rows take the current background */
+    write_text("\033[3;1H\033[2L");
+    assert(cell(0, 1, 0) == 'B' && cell(0, 2, 0) == ' ' && cell(0, 3, 0) == ' ');
+    assert(cell(0, 4, 0) == 'E' && cell(79, 4, 0) == 'e' && cell(0, 29, 0) == 'D');
+    write_text("\033[29;1H\033[99M");
+    assert(cell(0, 27, 0) != ' ' && cell(0, 28, 0) == ' ' && cell(0, 29, 0) == ' ');
+}
+
 int main(void) {
     serial_tests();
     con_pcg_init();
@@ -295,6 +322,7 @@ int main(void) {
     write_text("\n");
     for (uint32_t x = 0; x < 80; ++x) assert(kind(x, 29) == 0);
     mixed_line_ends();
+    insert_delete_lines();
     assert(con_pcg_set_display(FND_CON_DISPLAY_80) == FND_OK);
     for (uint32_t y = 0; y < 30; ++y)
         for (uint32_t x = 0; x < 80; ++x) assert(kind(x, y) == 0);

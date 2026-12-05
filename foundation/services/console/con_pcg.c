@@ -42,6 +42,11 @@ void con_tang_init(void);
 #define PCG_SCROLL_X_HI 0x8000F00Du
 #define PCG_SCROLL_Y_LO 0x8000F00Eu
 #define PCG_SCROLL_Y_HI 0x8000F00Fu
+/* Word access to the text planes, for moving whole rows. */
+#ifndef CON_VRAM32
+#define CON_VRAM32(address) (*(volatile uint32_t *)(uintptr_t)(address))
+#endif
+
 #define PCG_FG 0x1000u
 #define PCG_BG 0x2000u
 
@@ -163,6 +168,47 @@ static void put_wide(uint32_t unit) {
     advance();
 }
 
+/* One screen row of the three planes. Rows are whole, so wide pairs stay
+ * intact. Both widths are multiples of 4 and so is every row start. */
+static void copy_row(uint32_t to, uint32_t from) {
+#ifdef FND_CON_UART_ONLY
+    (void)to; (void)from;
+#else
+    uint32_t d = cell_address(0, to), s = cell_address(0, from);
+    static const uint32_t planes[3] = {0, PCG_FG, PCG_BG};
+    for (uint32_t p = 0; p < 3u; ++p) {
+#ifdef FND_CON_TANG
+        for (uint32_t x = 0; x < columns; ++x) /* the FPGA planes: bytes only */
+            MMIO8(d + planes[p] + x) = MMIO8(s + planes[p] + x);
+#else
+        for (uint32_t x = 0; x < columns; x += 4u)
+            CON_VRAM32(d + planes[p] + x) = CON_VRAM32(s + planes[p] + x);
+#endif
+    }
+#endif
+}
+
+/* CSI n M (delete) and CSI n L (insert): the rows from the cursor to the
+ * bottom of the screen move up or down by n; the rows that come in are blank
+ * in the current colors and the cursor goes to column 0. */
+static void shift_lines(uint32_t n, int insert) {
+    uint32_t rows = CON_PCG_ROWS - row;
+    if (n > rows)
+        n = rows;
+    if (insert) {
+        for (uint32_t y = CON_PCG_ROWS - 1u; y >= row + n; --y)
+            copy_row(y, y - n);
+        for (uint32_t y = row; y < row + n; ++y)
+            clear_row(y);
+    } else {
+        for (uint32_t y = row; y + n < CON_PCG_ROWS; ++y)
+            copy_row(y, y + n);
+        for (uint32_t y = CON_PCG_ROWS - n; y < CON_PCG_ROWS; ++y)
+            clear_row(y);
+    }
+    col = 0;
+}
+
 static uint32_t clamp(uint32_t value, uint32_t size) {
     return value < size ? value : size - 1u;
 }
@@ -242,6 +288,8 @@ static void csi_final(uint32_t ch) {
         else if (p == 2) erase_cells(start, start + columns);
         break;
     }
+    case 'L': shift_lines(n, 1); break;
+    case 'M': shift_lines(n, 0); break;
     case 's': if (!p) { saved_col = col; saved_row = row; } break;
     case 'u': if (!p) { col = saved_col; row = saved_row; } break;
     default: break;
@@ -421,8 +469,10 @@ fnd_status con_pcg_set_display(uint32_t mode) {
 #define HID_TAB 43u
 #define HID_CAPS_LOCK 57u
 #define HID_HOME 74u
+#define HID_PAGE_UP 75u
 #define HID_DELETE 76u
 #define HID_END 77u
+#define HID_PAGE_DOWN 78u
 #define HID_RIGHT 79u
 #define HID_LEFT 80u
 #define HID_DOWN 81u
@@ -493,6 +543,10 @@ static uint32_t key_code(uint32_t usage) {
         return FND_KEY_HOME;
     case HID_END:
         return FND_KEY_END;
+    case HID_PAGE_UP:
+        return FND_KEY_PAGE_UP;
+    case HID_PAGE_DOWN:
+        return FND_KEY_PAGE_DOWN;
     case HID_TAB:
         return FND_KEY_TAB;
     case HID_ESC:

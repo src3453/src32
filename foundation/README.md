@@ -408,6 +408,8 @@ src32_testbench /absolute/path/target/foundation-wax/test.wax 42 --cpu pipeline 
 
 `libstb`（画像の読み書きと拡大縮小、TrueType、Ogg Vorbis ほか、[API の libstb](../doc/spec_Foundation_API.md)）は `/lib/stb.1.wal` として同様に含まれ、`fnd` WAL を import します。ソースと上流の版は [`lib/stb`](lib/stb) にあります。
 
+スクリーンエディタ `edit [file...]`（micro 風のキー、[仕様](../doc/spec_Foundation_edit.md)）は、curses 風の差分描画ライブラリ `tcon`（`/lib/tcon.1.wal`、[`lib/tcon`](lib/tcon)）を使います。本文の保持と色分けは [`editor`](editor) です。
+
 `libobj`（Wavefront OBJ/MTL の読み込み、[API の libobj](../doc/spec_Foundation_API.md)、[`lib/obj`](lib/obj)）は `/lib/obj.1.wal` です。OBJ ビュアー `objview` は libobj、libstb の stb_image、`/dev/vpu` を使います（[実行例](../examples/foundation-objview/README.md)）。
 
 ### 圧縮ライブラリ共通 API「conde」
