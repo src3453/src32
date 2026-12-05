@@ -28,18 +28,14 @@ uint32_t cpt32_syscall(uint32_t n, uint32_t c, uint32_t a1, uint32_t a2, uint32_
 #include "../../services/console/con_wide.c"
 static uint8_t uart_rx[1024], uart_tx[8192];
 static uint32_t uart_pos, uart_len, uart_sent;
-static uint8_t uart_read(uint32_t a) {
-    if (a == 0x80040001u) return uart_pos < uart_len ? 2 : 0;
-    assert(a == 0x80040000u && uart_pos < uart_len);
-    return uart_rx[uart_pos++];
-}
-static void uart_write(uint32_t a, uint8_t b) {
-    assert(a == 0x80040000u && uart_sent < sizeof uart_tx);
-    uart_tx[uart_sent++] = b;
-}
-#define CON_UART_READ8(a) uart_read(a)
-#define CON_UART_WRITE8(a, b) uart_write((a), (b))
 #include "../../services/console/con_uart.c"
+/* The kernel's serial line (con_serial.c) as two buffers. */
+int32_t con_serial_getc(void) { return uart_pos < uart_len ? uart_rx[uart_pos++] : -1; }
+void con_serial_write(const uint8_t *data, uint32_t len) {
+    assert(len <= sizeof uart_tx - uart_sent);
+    memcpy(uart_tx + uart_sent, data, len);
+    uart_sent += len;
+}
 static void serial_input(const char *s) {
     uart_len = (uint32_t)strlen(s); uart_pos = 0;
     memcpy(uart_rx, s, uart_len);

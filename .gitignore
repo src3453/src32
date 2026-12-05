@@ -24,3 +24,4 @@ tmp.*
 !examples/
 build/**
 plugins/
+.tmp

@@ -76,12 +76,15 @@ int32_t sys_irq_ack(struct fnd_proc *proc, uint32_t irq);
 int ipc_irq_notify(uint32_t irq); /* masks bound IRQ, leaves PENDING latched */
 void ipc_irq_proc_exited(struct fnd_proc *proc);
 /* Kernel channel kinds for PeC streams; the factory kind is stream - 1. */
-enum { KDEV_TRNG = 8u, KDEV_PRNG = 10u, KDEV_UART0 = 12u, KDEV_CNET = 14u, KDEV_INPUT = 16u, KDEV_CONINPUT = 18u, KDEV_VPU = 20u };
+enum { KDEV_TRNG = 8u, KDEV_PRNG = 10u, KDEV_UART0 = 12u, KDEV_CNET = 14u, KDEV_INPUT = 16u, KDEV_CONINPUT = 18u, KDEV_VPU = 20u, KDEV_CONSERIAL = 22u, KDEV_SLINKFS = 24u };
 /* /dev/input (input.c) and the console's raw event feed dev.coninput: the kernel is the only reader of the PeC event FIFO. */
 int32_t input_open(uint32_t kind, struct fnd_proc *proc, uint32_t flags);
 void input_close(uint32_t kind);
 int32_t input_call(struct fnd_proc *proc, uint32_t kind, const fnd_msg *req, fnd_msg *rep, uint32_t cap);
 void input_poll(void);
+void input_remote(const uint8_t *message, uint32_t len); /* SLINK PERIPH */
+void input_remote_reset(void);
+void time_set(uint32_t seconds_hi, uint32_t seconds_lo);
 uint32_t fb_vsync_count(void);
 void fb_vram_write(uint32_t address, const uint8_t *data, uint32_t n); /* absolute address; word accesses when aligned */
 void fb_vsync_acquire(void), fb_vsync_release(void), fb_vsync_refresh(void);
@@ -94,6 +97,43 @@ void cnet_close(uint32_t badge);
 int32_t cnet_call(struct fnd_proc *proc, uint32_t *badge, const fnd_msg *req, fnd_msg *rep,
                   uint32_t cap);
 void ipc_pec_poll(void);
+/* The UART and SLINK (slink.c, doc/spec_SLINK.md). */
+void slink_init(void);
+void slink_poll(void);      /* IRQ3 and tick */
+void slink_tick(void);
+int slink_rx_pending(void); /* the UART holds bytes slink_poll would take */
+int slink_up(void);
+uint32_t slink_crc16(uint32_t crc, const uint8_t *data, uint32_t len);
+void slink_log(const uint8_t *text, uint32_t len);
+void slink_log_putc(uint32_t c);
+void slink_log_flush(void);
+uint32_t slink_uart0_read(uint8_t *out, uint32_t n);
+int32_t slink_uart0_write(const uint8_t *data, uint32_t len);
+int slink_cnet_send(const uint8_t *frame, uint32_t len); /* -1: dropped */
+int32_t slink_dev_open(uint32_t kind, struct fnd_proc *proc, uint32_t flags);
+void slink_dev_close(uint32_t kind);
+int32_t slink_dev_call(struct fnd_proc *proc, uint32_t kind, const fnd_msg *req, fnd_msg *rep,
+                       uint32_t cap);
+/* CNET without a card (cnet_soft.c); result codes are the card's. */
+int cnet_has_card(void);
+struct cnet_datagram {
+    uint16_t net, node, len;
+    uint8_t socket, proto, flags;
+    uint8_t data[1024];
+};
+void cnet_soft_netinfo(const uint8_t *info);
+void cnet_soft_receive(const uint8_t *frame, uint32_t len);
+void cnet_soft_link_down(void);
+void cnet_soft_tick(void);
+void cnet_soft_enable(void);
+uint32_t cnet_soft_status(void), cnet_soft_net(void), cnet_soft_node(void);
+uint32_t cnet_soft_state(uint32_t handle), cnet_soft_socket(uint32_t handle);
+uint32_t cnet_soft_bind(uint32_t handle, uint32_t socket);
+void cnet_soft_close(uint32_t handle);
+uint32_t cnet_soft_send(uint32_t handle, uint32_t net, uint32_t node, uint32_t socket,
+                        uint32_t proto, const uint8_t *data, uint32_t len);
+const struct cnet_datagram *cnet_soft_peek(uint32_t handle);
+void cnet_soft_pop(uint32_t handle);
 int32_t pec_open(uint32_t kind, uint32_t flags);
 int32_t pec_call(struct fnd_proc *proc, uint32_t kind, uint32_t rights,
                  const fnd_msg *req, fnd_msg *rep, uint32_t cap);
@@ -134,6 +174,7 @@ void sys_thread_exit(struct fnd_thread *thread, int32_t code);
 #define FND_IRQC_ENABLE 0xFFFF0044u
 #define FND_IRQ_VSYNC 0u
 #define FND_IRQ_TIMER 4u
+#define FND_IRQ_PEC 3u /* PeC input and UART RX (doc/spec_SLINK.md §11.2) */
 #define FND_IRQ_IDC 2u
 
 /* blk.c: blk_io (§10.4). */

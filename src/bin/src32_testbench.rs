@@ -412,13 +412,19 @@ fn main() {
         uart.wait_for_connection();
     }
     let started = Instant::now();
+    // With a live UART peer the guest's clock follows the host's.
+    let mut due = Instant::now();
     for frame in 0..frame_count {
         if uart_tcp.is_some() {
             if !uart.is_connected() {
                 break;
             }
-            let due = started + Duration::from_secs(frame as u64) / 60;
-            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            let now = Instant::now();
+            std::thread::sleep(due.saturating_duration_since(now));
+            // A slow stretch is not made up for: running ahead afterwards would
+            // expire the guest's timeouts before the peer can answer.
+            due = due.max(now.checked_sub(Duration::from_millis(100)).unwrap_or(now))
+                + Duration::from_secs(1) / 60;
         }
         if profile_pc_reset_frame == Some(frame) {
             let _ = cpu.take_pc_profile();

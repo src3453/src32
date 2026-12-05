@@ -562,7 +562,7 @@ static int decode(uint32_t event, fnd_key_t *key) {
  * reader of the PeC event FIFO and applies the /dev/input GRAB filter); 0 when it is empty.
  * The console service polls this between messages. */
 int con_pcg_poll_key(fnd_key_t *key) {
-#if defined(FND_CON_UART_ONLY) || defined(FND_CON_TANG)
+#if defined(FND_CON_UART_ONLY)
     (void)key;
     return 0;
 #else

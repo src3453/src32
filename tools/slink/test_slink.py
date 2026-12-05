@@ -21,7 +21,8 @@ for path in (HERE, HERE.parent / 'l3p', HERE.parent / 'cfp-server'):
     sys.path.insert(0, str(path))
 import slink  # noqa: E402
 import slinkd  # noqa: E402
-import slinkfs  # noqa: E402
+import slinkfs
+import slinkinput  # noqa: E402
 
 
 class Clock:
@@ -198,6 +199,30 @@ class SwitchTests(unittest.TestCase):
         self.assertGreaterEqual(sent[1][0] - sent[0][0], 0.0099)
 
 
+class InputMessages(unittest.TestCase):
+    def test_events_use_the_pec_encoding(self):
+        self.assertEqual(slinkinput.mouse_move(5, -3), bytes.fromhex('00 21000005 2101fffd'.replace(' ', '')))
+        self.assertEqual(slinkinput.mouse_wheel(-120), bytes.fromhex('0031' + '00ff88'))
+        self.assertEqual(slinkinput.mouse_position(700, -4), bytes.fromhex('01027f0000'))
+        self.assertEqual(slinkinput.pad_plug(1, True), bytes([2, 1, 7]))
+
+    def test_xinput_state_becomes_changes(self):
+        idle = (0, (0,) * 6)
+        state = slinkinput.pad_values(0x1000 | 0x0010, 255, 0, 100, 32767, -32768, -32768)
+        self.assertEqual(state, (1 | 1 << 9, (100, -32767, -32768, 32767, 65535, 0)))
+        words, sent = slinkinput.pad_changes(2, idle, state)
+        self.assertIn(slinkinput.event(slinkinput.PAD_BUTTON, 4, 0, 1), words)
+        self.assertIn(slinkinput.event(slinkinput.PAD_AXIS, 4, 4, 65535), words)
+        self.assertEqual(sent[1][0], 0)  # below the dead zone: not sent, still pending
+        self.assertEqual(slinkinput.pad_changes(2, sent, state), ([], sent))
+
+    def test_key_tables_use_distinct_positions(self):
+        for table in (slinkinput.windows_keys(), slinkinput.x11_keys()):
+            letters = sorted(v for v in table.values() if 4 <= v <= 39)
+            self.assertEqual(sorted(set(letters)), list(range(4, 40)))
+            self.assertTrue(all(0 < v < 256 for v in table.values()))
+
+
 class FakeBoard(threading.Thread):
     """Legacy echo until the switch command, then a Foundation-like link whose
     console echoes in upper case and whose FILE channel is a CfpServer."""
@@ -301,7 +326,7 @@ class DaemonTests(unittest.TestCase):
     def daemon(self, *extra):
         args = slinkd.parser().parse_args(
             ['--port', f'tcp:127.0.0.1:{self.board.port}', '--term', '0', '--aux', '0', '--api', '0',
-             '--token-file', str(self.token_file), *extra])
+             '--input', '0', '--token-file', str(self.token_file), *extra])
         daemon = slinkd.Daemon(args)
         thread = threading.Thread(target=daemon.run, daemon=True)
         thread.start()
@@ -346,6 +371,30 @@ class DaemonTests(unittest.TestCase):
         stop()
         time.sleep(0.1)
         self.assertEqual(self.board.byes, 1)
+
+    def test_input_and_clock_go_to_the_board(self):
+        def received():
+            return [p for c, p in self.board.received if c == slink.CH_PERIPH]
+
+        def wait_for(count):
+            deadline = time.monotonic() + 5
+            while len(received()) < count:
+                self.assertLess(time.monotonic(), deadline, received())
+                time.sleep(0.01)
+
+        daemon, _ = self.daemon()
+        client = slinkinput.InputClient(daemon.input.port, token_file=self.token_file)
+        client.send(slinkinput.key(4, True))
+        client.send(slinkinput.mouse_position(10, 20))
+        wait_for(3)
+        kind, seconds, nanoseconds = struct.unpack('>BQI', received()[0])
+        self.assertEqual(kind, 4)
+        self.assertLess(abs(seconds - time.time()), 10)
+        self.assertLess(nanoseconds, 10**9)
+        self.assertEqual(received()[1:], [bytes.fromhex('0000040001'), bytes.fromhex('01000a0014')])
+        client.close()
+        wait_for(4)
+        self.assertEqual(received()[3], slinkinput.RESET_ALL)  # nothing stays held
 
     def test_bad_token_is_refused(self):
         daemon, _ = self.daemon()

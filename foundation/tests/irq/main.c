@@ -56,7 +56,7 @@ static uint32_t on_tick(uint32_t ticks) {
         check(owner->exit_code == 42 && owner->fault_epc == 0);
         check(unpriv->state == FND_PROC_EXITED && unpriv->exit_code == 42);
         check((observed & 63u) == 63u && retained > 0);
-        check((FND_REG16(FND_IRQC_ENABLE) & 0x1FE9u) == 0);
+        check((FND_REG16(FND_IRQC_ENABLE) & 0x1FE1u) == 0);
         /* VSync may latch again while disabled after exit; ENABLE and the
          * binding, rather than the next frame's PENDING, prove release. */
         check(sys_irq_ack(keeper, 0) == FND_E_NOT_FOUND);

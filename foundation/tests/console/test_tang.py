@@ -43,7 +43,7 @@ class TangConsoleTests(unittest.TestCase):
         self.assertIn((0x10020000, 0x10022000, 3), grants)
         self.assertIn((0x10012c00, 0x10012cc0, 3), grants)
         self.assertFalse(any(a <= 0x80040034 < b or a <= 0x10200000 < b for a, b, _ in grants))
-        self.assertEqual(module.console_grants(uart_only=True), [(0x80040000, 0x80040010, 3)])
+        self.assertEqual(module.console_grants(uart_only=True), [])
 
 
 if __name__ == '__main__':

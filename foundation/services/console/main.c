@@ -17,6 +17,7 @@
 #define STREAMS 16u
 #define PENDING 16u
 #define KEYS 256u /* type-ahead; as deep as the PeC event FIFO */
+#define FULL_TICKS 50u
 #define LINE_MAX 1023u
 #define LOOKUP_BADGE 0x80000000u
 
@@ -218,8 +219,17 @@ static void poll_keys(void) {
     fnd_key_t k;
     while (con_pcg_poll_key(&k)) accept_key(&k);
     uint32_t now = (uint32_t)fnd_sys_time_get(FND_TIME_TICK_LO);
-    /* Cap serial work so a continuous sender cannot starve IPC or the keyboard. */
-    for (uint32_t n = 0; n < KEYS && con_uart_poll_key(&k, now); ++n) accept_key(&k);
+    /* Cap serial work so a continuous sender cannot starve IPC or the keyboard.
+     * A full queue leaves the rest in the line, where SLINK flow control holds
+     * the host back. Once nothing has taken a key for FULL_TICKS the line is
+     * read again, dropping keys, so that Ctrl+C still arrives. */
+    static uint32_t room_at;
+    for (uint32_t n = 0; n < KEYS; ++n) {
+        if (key_count < KEYS) room_at = now;
+        else if (now - room_at < FULL_TICKS) break;
+        if (!con_uart_poll_key(&k, now)) break;
+        accept_key(&k);
+    }
     dispatch();
 }
 

@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SLINK</title>
+</head>
+<body>
+  <header>
+    <h1>SLINK</h1>
+    <span id="state" class="badge off">停止</span>
+    <span id="detail"></span>
+    <span id="notice" role="status"></span>
+  </header>
+
+  <aside>
+    <form id="config">
+      <label>ポート
+        <input name="port" list="ports" required placeholder="COM5 / tcp:127.0.0.1:5700" autocomplete="off">
+        <datalist id="ports"></datalist>
+      </label>
+      <label>ボーレート <input name="baud" type="number" value="3000000" min="1"></label>
+      <label class="check"><input name="slink" type="checkbox" checked> 起動後すぐ SLINK に切り替える</label>
+      <label class="check"><input name="no_time" type="checkbox"> ボードの時計を合わせない</label>
+
+      <details>
+        <summary>CNET</summary>
+        <label>UDP の相手（1 行に 1 つ） <textarea name="peer" rows="2" placeholder="127.0.0.1:32041"></textarea></label>
+        <label>マルチキャスト <input name="multicast" placeholder="GROUP:PORT"></label>
+        <label>待ち受け <input name="bind" value="0.0.0.0:32032"></label>
+        <label>セグメント ID <input name="segment_id" type="number" value="0" min="0"></label>
+        <label>ネットワーク番号 <input name="net" value="0"></label>
+        <label>ノード番号 <input name="node" placeholder="自動"></label>
+      </details>
+
+      <details>
+        <summary>ローカルのポートとログ</summary>
+        <label>端末 <input name="term" type="number" value="5760" min="0" max="65535"></label>
+        <label>AUX <input name="aux" type="number" value="5761" min="0" max="65535"></label>
+        <label>ファイル <input name="api" type="number" value="5762" min="0" max="65535"></label>
+        <label>入力 <input name="input" type="number" value="5763" min="0" max="65535"></label>
+        <label>ログファイル <input name="log_file" placeholder="保存しない"></label>
+      </details>
+
+      <div class="buttons">
+        <button type="submit" id="start" class="primary">起動</button>
+        <button type="button" id="stop">停止</button>
+        <button type="button" id="switch">SLINK へ切替</button>
+        <button type="button" id="rescan">ポート再検索</button>
+      </div>
+    </form>
+    <dl id="info"></dl>
+  </aside>
+
+  <main>
+    <nav>
+      <button data-tab="term" class="active">端末</button>
+      <button data-tab="aux">AUX</button>
+      <button data-tab="files">ファイル</button>
+      <button data-tab="input">入力</button>
+      <button data-tab="log">ログ</button>
+    </nav>
+
+    <section id="term" class="active"><div class="terminal"></div></section>
+
+    <section id="aux">
+      <div class="toolbar">
+        <button id="aux-toggle">接続</button>
+        <span>/dev/uart0。接続すると SLINK モードに切り替わります。</span>
+      </div>
+      <div class="terminal"></div>
+    </section>
+
+    <section id="files">
+      <div class="toolbar">
+        <button id="up">上へ</button>
+        <form id="go"><input id="path" value="/" aria-label="パス"></form>
+        <button id="refresh">更新</button>
+        <button id="mkdir">フォルダ作成</button>
+        <label class="button">アップロード<input id="upload" type="file" multiple hidden></label>
+        <span id="busy"></span>
+      </div>
+      <div id="drop">
+        <table>
+          <thead><tr><th>名前</th><th class="size">サイズ</th><th></th></tr></thead>
+          <tbody id="entries"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="input">
+      <div class="toolbar">
+        <button id="input-toggle">開始</button>
+        <span id="input-state">下の領域にフォーカスがある間、キー・マウス・ゲームパッドをボードへ送ります。</span>
+      </div>
+      <div id="pad" tabindex="0">ここをクリック</div>
+      <p class="hint">Ctrl+W など、ブラウザが先に処理するキーは送れません。</p>
+    </section>
+
+    <section id="log">
+      <div class="toolbar">
+        <label class="check"><input type="checkbox" data-source="board" checked> ボード (LOG)</label>
+        <label class="check"><input type="checkbox" data-source="slinkd" checked> slinkd</label>
+        <label class="check"><input type="checkbox" data-source="gui" checked> GUI</label>
+        <button id="clear-log">消去</button>
+      </div>
+      <pre id="lines"></pre>
+    </section>
+  </main>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

@@ -202,6 +202,8 @@ void sched_tick(void) {
     FND_REG32(TIMER_ACK) = 1u;
     ++ticks;
     input_poll();
+    slink_tick();
+    cnet_soft_tick();
     ipc_pec_poll();
     for (unsigned i = 0; i < FND_MAX_THREADS; ++i) {
         struct fnd_thread *thread = &threads[i];

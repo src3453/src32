@@ -18,7 +18,7 @@
 #define SERVICE_NAME_MAX 31u
 #define LOOKUP_BADGE 0x80000000u
 #define TOKEN_INDEX_BITS 8u
-#define BINDABLE_IRQS 0x1FE9u /* §10.2: 0, 3, 5..12 */
+#define BINDABLE_IRQS 0x1FE1u /* §10.2: 0, 5..12 */
 
 struct fnd_port {
     uint32_t used, refs;
@@ -135,6 +135,7 @@ static void chan_last_closed(struct fnd_chan *chan) {
         if (chan->kernel == KDEV_VPU) vpu_close();
         if (chan->kernel == KDEV_CNET) cnet_close(chan->badge);
         if (chan->kernel == KDEV_INPUT || chan->kernel == KDEV_CONINPUT) input_close(chan->kernel);
+        if (chan->kernel == KDEV_CONSERIAL || chan->kernel == KDEV_SLINKFS) slink_dev_close(chan->kernel);
         chan->used = 0;
         return;
     }
@@ -506,11 +507,11 @@ int32_t sys_ipc_call(struct fnd_thread *thread, uint32_t ch, uint32_t req, uint3
             uint32_t kind = chan->kernel + 1u;
             status = FND_E_UNSUPPORTED;
             if (msg.op == FND_DEV_OPEN)
-                status = kind == KDEV_CNET ? cnet_open(msg.a0) : kind == KDEV_VPU ? vpu_open(msg.a0) : kind >= KDEV_INPUT ? input_open(kind, proc, msg.a0) : kind >= KDEV_TRNG ? pec_open(kind, msg.a0) : kind == 4u ? sgu_open(msg.a0) : kind == 6u ? sgc_open(msg.a0) : fb_open(msg.a0);
+                status = kind >= KDEV_CONSERIAL ? slink_dev_open(kind, proc, msg.a0) : kind == KDEV_CNET ? cnet_open(msg.a0) : kind == KDEV_VPU ? vpu_open(msg.a0) : kind >= KDEV_INPUT ? input_open(kind, proc, msg.a0) : kind >= KDEV_TRNG ? pec_open(kind, msg.a0) : kind == 4u ? sgu_open(msg.a0) : kind == 6u ? sgc_open(msg.a0) : fb_open(msg.a0);
             if (status == FND_OK) {
                 int32_t h = kernel_channel(proc, kind);
                 if (h < 0) {
-                    if (kind == 4u) sgu_close(); else if (kind == 6u) sgc_close(); else if (kind == KDEV_VPU) vpu_close(); else if (kind == 2u) fb_close(); else if (kind >= KDEV_INPUT) input_close(kind);
+                    if (kind >= KDEV_CONSERIAL) slink_dev_close(kind); else if (kind == 4u) sgu_close(); else if (kind == 6u) sgc_close(); else if (kind == KDEV_VPU) vpu_close(); else if (kind == 2u) fb_close(); else if (kind >= KDEV_INPUT) input_close(kind);
                     status = h;
                 } else {
                     ((struct fnd_chan *)proc->handles[h - 1u].object)->badge = msg.a0;
@@ -531,7 +532,8 @@ int32_t sys_ipc_call(struct fnd_thread *thread, uint32_t ch, uint32_t req, uint3
                 return FND_OK;
             }
         } else {
-            status = chan->kernel == KDEV_VPU ? vpu_call(proc, &msg, &r, cap) :
+            status = chan->kernel >= KDEV_CONSERIAL ? slink_dev_call(proc, chan->kernel, &msg, &r, cap) :
+                chan->kernel == KDEV_VPU ? vpu_call(proc, &msg, &r, cap) :
                 chan->kernel >= KDEV_INPUT ? input_call(proc, chan->kernel, &msg, &r, cap) :
                 chan->kernel >= KDEV_TRNG ? pec_call(proc, chan->kernel, chan->badge, &msg, &r, cap) :
                 chan->kernel == 4u ? sgu_call(proc, &msg, &r, cap) :
@@ -539,7 +541,7 @@ int32_t sys_ipc_call(struct fnd_thread *thread, uint32_t ch, uint32_t req, uint3
         }
         int vsync_wait = chan->kernel == 2u && msg.op == FND_FB_WAIT_VSYNC && msg.a1 != 0;
         int vpu_wait = chan->kernel == KDEV_VPU && msg.op == FND_VPU_WAIT_IDLE && msg.a1 != 0;
-        if (status == FND_E_WOULD_BLOCK && ((chan->kernel >= KDEV_TRNG && chan->kernel <= KDEV_UART0) || vsync_wait || vpu_wait)) {
+        if (status == FND_E_WOULD_BLOCK && ((chan->kernel >= KDEV_TRNG && chan->kernel <= KDEV_UART0) || chan->kernel == KDEV_SLINKFS || vsync_wait || vpu_wait)) {
             thread->req = msg;
             thread->req.a3 = chan->badge; /* saved stream rights */
             thread->badge = chan->kernel;
@@ -694,6 +696,7 @@ int32_t sys_svc_register(struct fnd_proc *proc, uint32_t name_addr, uint32_t h) 
     if (name_equal(name, "dev.vpu")) return FND_E_EXISTS;
     if (name_equal(name, "dev.input") || name_equal(name, "dev.coninput")) return FND_E_EXISTS;
     if (name_equal(name, "dev.cnet")) return FND_E_EXISTS;
+    if (name_equal(name, "dev.conserial") || name_equal(name, "dev.slinkfs")) return FND_E_EXISTS;
     struct fnd_handle_entry *e = entry(proc, h);
     if (!e || e->kind != FND_OBJ_PORT)
         return FND_E_BAD_HANDLE;
@@ -725,15 +728,16 @@ int32_t sys_svc_lookup(struct fnd_proc *proc, uint32_t name_addr) {
     if (name_equal(name, "dev.fb0")) return kernel_channel(proc, 1u);
     if (name_equal(name, "dev.sgu")) return kernel_channel(proc, 3u);
     if (name_equal(name, "dev.sgc") || name_equal(name, "dev.vpu") ||
-        name_equal(name, "dev.trng") || name_equal(name, "dev.prng") ||
-        name_equal(name, "dev.cnet")) return FND_E_UNSUPPORTED;
+        name_equal(name, "dev.trng") || name_equal(name, "dev.prng")) return FND_E_UNSUPPORTED;
 #else
     if (name_equal(name, "dev.fb0")) return kernel_channel(proc, 1u);
     if (name_equal(name, "dev.sgu")) return kernel_channel(proc, 3u);
     if (name_equal(name, "dev.trng")) return kernel_channel(proc, KDEV_TRNG - 1u);
     if (name_equal(name, "dev.prng")) return kernel_channel(proc, KDEV_PRNG - 1u);
-    if (name_equal(name, "dev.cnet")) return kernel_channel(proc, KDEV_CNET - 1u);
 #endif
+    if (name_equal(name, "dev.cnet")) return kernel_channel(proc, KDEV_CNET - 1u);
+    if (name_equal(name, "dev.conserial")) return kernel_channel(proc, KDEV_CONSERIAL - 1u);
+    if (name_equal(name, "dev.slinkfs")) return kernel_channel(proc, KDEV_SLINKFS - 1u);
     if (name_equal(name, "dev.uart0")) return kernel_channel(proc, KDEV_UART0 - 1u);
     if (name_equal(name, "dev.sgc")) return kernel_channel(proc, 5u);
     if (name_equal(name, "dev.vpu")) return kernel_channel(proc, KDEV_VPU - 1u);
@@ -876,6 +880,9 @@ void ipc_pec_poll(void) {
             if (status == CNET_PARK) continue;
         } else if (t->badge == 2u) {
             status = fb_call(t->proc, &t->req, &r, t->rep_cap);
+            if (status == FND_E_WOULD_BLOCK) continue;
+        } else if (t->badge == KDEV_SLINKFS) {
+            status = slink_dev_call(t->proc, KDEV_SLINKFS, &t->req, &r, t->rep_cap);
             if (status == FND_E_WOULD_BLOCK) continue;
         } else if (t->badge == KDEV_VPU) {
             status = vpu_call(t->proc, &t->req, &r, t->rep_cap);

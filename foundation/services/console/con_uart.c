@@ -1,21 +1,24 @@
-/* Serial terminal clone. No UART configuration changes or IRQ ownership.
- * DATA accepts queued writes, like kernel/debug_write; do not spin on TX_READY. */
+/* Serial terminal clone: ANSI output and key parsing. The bytes go through the
+ * kernel (con_serial.c), which carries them raw or on SLINK's CONSOLE channel. */
 #include "con_uart.h"
-#ifndef CON_UART_READ8
-#define CON_UART_READ8(a) (*(volatile uint8_t *)(uintptr_t)(a))
-#define CON_UART_WRITE8(a, v) (*(volatile uint8_t *)(uintptr_t)(a) = (v))
-#endif
 
 static uint32_t utf, minimum, left, escape, parameter, deadline;
 static int after_cr, output_cr;
 
 void con_uart_write(const uint8_t *text, uint32_t len) {
+    uint8_t out[256];
+    uint32_t n = 0;
     for (uint32_t i = 0; i < len; ++i) {
         uint8_t b = text[i];
-        if (b == '\n' && !output_cr) CON_UART_WRITE8(0x80040000u, '\r');
-        CON_UART_WRITE8(0x80040000u, b);
+        if (n + 2u > sizeof out) {
+            con_serial_write(out, n);
+            n = 0;
+        }
+        if (b == '\n' && !output_cr) out[n++] = '\r';
+        out[n++] = b;
         output_cr = b == '\r';
     }
+    if (n) con_serial_write(out, n);
 }
 
 static void number(uint32_t n) {
@@ -42,7 +45,8 @@ int con_uart_poll_key(fnd_key_t *key, uint32_t now) {
     *key = (fnd_key_t){0};
     /* Bound work per call, including malformed/unknown input. */
     for (uint32_t count = 0; count < 256; ++count) {
-        if (!(CON_UART_READ8(0x80040001u) & 2u)) {
+        int32_t got = con_serial_getc();
+        if (got < 0) {
             if (escape && (int32_t)(now - deadline) >= 0) {
                 uint32_t old = escape;
                 escape = 0;
@@ -50,7 +54,7 @@ int con_uart_poll_key(fnd_key_t *key, uint32_t now) {
             }
             return 0;
         }
-        uint8_t b = CON_UART_READ8(0x80040000u);
+        uint8_t b = (uint8_t)got;
         if (escape) {
             uint32_t old = escape;
             escape = 0;
