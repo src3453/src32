@@ -1,6 +1,6 @@
 # pkcl 仕様（POSIX Kernel Compatibility Layer）v0.1
 
-pkcl（発音は paxel）は、POSIX の関数呼び出しを Foundation の IPC・libfnd 呼び出しへ**コンパイル時にリンクして**変換する層です。Fuchsia の fdio に相当します。POSIX のコード（最終目標は BusyBox）を、カーネルや fs を POSIX 化せずに Foundation 上で動かすために置きます。
+pkcl（発音は pickle）は、POSIX の関数呼び出しを Foundation の IPC・libfnd 呼び出しへ**コンパイル時にリンクして**変換する層です。Fuchsia の fdio に相当します。POSIX のコード（最終目標は BusyBox）を、カーネルや fs を POSIX 化せずに Foundation 上で動かすために置きます。
 
 状態：v0.1 は設計と最小実装（M0、§10）です。この文書の「実装済み」と書いた部分だけが動きます。
 

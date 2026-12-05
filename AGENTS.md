@@ -37,6 +37,15 @@ GitHub の Issue や PR の検索・作成・更新には、利用可能な GitH
 
 ## 変更時に保つべき契約
 
+### エンディアン（問題が起きやすいので必ず確認する）
+
+**SRC32／CPT32 は big-endian** です（`doc/spec_CPU.md`）。開発機（x86-64、Arm）やよく移植する対象（RISC-V、ほとんどの外部の C コード、多くのファイル形式）は little-endian なので、ゲスト側のコードでは次を確認します。
+
+- 外部の C／Rust コードを移植するときは、まず little-endian の前提を探します。整数をポインタのキャストや `union`、`memcpy`、byte 配列の添字で分解・合成している箇所、構造体をそのままファイルや MMIO の内容として読む箇所、`len` byte の値をより大きい整数の先頭に置く箇所が典型です。コンパイルとリンクが通っても、実行して初めて壊れます。
+- ファイル、通信、他 ISA のメモリのバイト順は、その形式の定義に合わせて明示的に変換します（byte 単位の組み立てか `__builtin_bswap32`）。ホストの並びをそのまま使いません。CPT32 側の形式（WAX、FS2、MMIO レジスタ、IPC など）は各仕様の指定（ほとんどは big-endian）に従います。
+- 例: `tools/riscvem` は little-endian の RISC-V のメモリを big-endian の SRC32 で扱うため、ゲスト RAM を 4 byte ごとに反転して持ち、上流の `pmp.c`／`clint.c` は置き換えています。
+- ホスト（little-endian）で通るテストは、バイト順の正しさを保証しません。`src32_testbench` で実行して確かめます。
+
 ### sol と VS Code 拡張
 
 - 言語仕様は `doc/spec_sol.md`、実際の挙動は `tools/solc/` のコンパイラ／VMを確認してから変更します。
@@ -74,6 +83,7 @@ GitHub の Issue や PR の検索・作成・更新には、利用可能な GitH
 - Foundation ディスク起動（BIOS → stage1 → FNDBOOT、testbench）: `python3 -m unittest discover -s foundation/tests/disk`（`src32_testbench` と Clang が必要）
 - libstb（`foundation/lib/stb`、WAL `stb`）: `python3 -m unittest discover -s foundation/tests/stb`（Clang と `src32_testbench` が必要）。vendor か export 一覧を変えたら `foundation/lib/stb/gen_abi.py` を実行する
 - libobj（`foundation/lib/obj`、WAL `obj`）と `objview`: `python3 -m unittest discover -s foundation/tests/objview`（Clang と `src32_testbench` が必要。`/dev/vpu` を変えたら `foundation/tests/vpu` も）
+- rvemu（`tools/riscvem`、外部の GPL-3.0 の riscv_em。ソースはリポジトリに含めない）: `SRC32_RISCV_EM_SOURCE` と `SRC32_NEWLIB_SOURCE` を指定して `python3 -m unittest discover -s foundation/tests/rvemu`（指定がなければ skip）
 - FS2 ホストツール: `python3 -m unittest discover -s tools/fs2`
 - Rust ゲスト（`tools/llvm-src32/cargo_src32.py`、`sdk/rust`）: `python3 -m unittest discover -s tools/llvm-src32 -p test_rust.py` と `python3 -m unittest discover -s foundation/tests/rust`（Cargo、`rust-src`、llvmlite と LLVM メジャー版が同じ rustc が必要。なければ skip するので、skip を通過と報告しない）。rustc の IR だけが使う lowering は `test_toolchain.py` の `test_rustc_intrinsics_and_constants` が Rust なしで確かめる
 - WASM SDK package builder: `python3 -m unittest discover -s sdk/wasm-expansion-card -p 'test_*.py' -v`

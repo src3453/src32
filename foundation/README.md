@@ -68,6 +68,8 @@ CPT32 用の OS です。契約は [Foundation 仕様](../doc/spec_Foundation.md
 CHIP-8 エミュレータの起動・キー配列・互換性は [CHIP-8 仕様と使い方](../doc/spec_Foundation_chip8.md) を参照してください。
 Uxn/Varvara 仮想マシンの ROM、デバイス、制限は [Uxn 仕様と使い方](../doc/spec_Foundation_uxn.md) を参照してください。
 外部 DOOMGeneric と手元の WAD から `doom` をビルド・起動する手順は [DOOMGeneric 移植](../doc/spec_Foundation_doom.md) を参照してください。
+
+外部の riscv_em（GPL-3.0）を組んだ RISC-V エミュレータ `rvemu` と、その上で動く Buildroot Linux の手順は [tools/riscvem](../tools/riscvem/README.md) を参照してください。
 `/dev/sgc` は SGC の2Dコマンド FIFO を公開します（[API §9.3](../doc/spec_Foundation_API.md#93-sgc-2d-コマンド-fifo-devsgc)）。
 
 `/dev/cnet` は CNET ネットワークカード（拡張スロット）のデータグラムソケットを公開し、WAL `libcnet`（`/lib/cnet.1.wal`）とシェルコマンド `cnet`（`cnet ping 0001.0020` など）から使えます（[API §9.6](../doc/spec_Foundation_API.md#96-cnet-ネットワーク-devcnet)、[CNET 仕様](../doc/spec_NET.md)）。2 台のエミュレータでのチャットのデモは [`examples/cnet-chat`](../examples/cnet-chat/README.md)（`python examples/cnet-chat/run_demo.py`）。ホストの [TCP ブリッジ](../tools/cnet-bridge/README.md)（`tools/cnet-bridge/cnet_bridge.py`）を同じセグメントに置くと、`telnet HOST` と `ssh USER@HOST` で外部の telnet・SSH サーバーに接続できます（[仕様](../doc/spec_NET_bridge.md)）。検証は `python -m unittest discover -s foundation/tests/cnet -v`（testbench・Clang・Cargo と wasm32 ターゲット・localhost UDP が必要）。
@@ -406,9 +408,9 @@ src32_testbench /absolute/path/target/foundation-wax/test.wax 42 --cpu pipeline 
 
 `libstb`（画像の読み書きと拡大縮小、TrueType、Ogg Vorbis ほか、[API の libstb](../doc/spec_Foundation_API.md)）は `/lib/stb.1.wal` として同様に含まれ、`fnd` WAL を import します。ソースと上流の版は [`lib/stb`](lib/stb) にあります。
 
-### 圧縮ライブラリ共通 API「conde」
-
 `libobj`（Wavefront OBJ/MTL の読み込み、[API の libobj](../doc/spec_Foundation_API.md)、[`lib/obj`](lib/obj)）は `/lib/obj.1.wal` です。OBJ ビュアー `objview` は libobj、libstb の stb_image、`/dev/vpu` を使います（[実行例](../examples/foundation-objview/README.md)）。
+
+### 圧縮ライブラリ共通 API「conde」
 
 圧縮ライブラリ（lzma、rle、今後追加するもの）は conde（compression-decompression）に従います。規約は [`include/foundation/conde.h`](include/foundation/conde.h) に書いてあります。関数は `cpt_<algo>_compress`／`cpt_<algo>_decompress`／`cpt_<algo>_compress_bound` の形に揃え、戻り値は `CONDE_*`、`*dst_size` は容量を入力して実長を返し、作業領域は呼出側が渡します（不要なアルゴリズムは NULL／0 でよい）。WAL 間では関数ポインタを渡せないため、共通化は名前・シグネチャ・コードで行います。
 

@@ -1,0 +1,74 @@
+/dts-v1/;
+
+/* tools/riscvem/rvemu_foundation.c の仮想マシン。memory の大きさは rvemu -m と合わせる。 */
+/ {
+    #address-cells = <1>;
+    #size-cells = <1>;
+    compatible = "riscv-virtio";
+    model = "foundation,rvemu";
+
+    chosen {
+        bootargs = "console=ttyS0 earlycon";
+        stdout-path = "/soc/serial@10000000";
+    };
+
+    cpus {
+        #address-cells = <1>;
+        #size-cells = <0>;
+        /* mtime は実行した命令数。 */
+        timebase-frequency = <10000000>;
+
+        cpu@0 {
+            device_type = "cpu";
+            reg = <0>;
+            compatible = "riscv";
+            riscv,isa = "rv32ima_zicsr_zifencei";
+            riscv,isa-base = "rv32i";
+            riscv,isa-extensions = "i", "m", "a", "zicsr", "zifencei";
+            mmu-type = "riscv,sv32";
+
+            intc: interrupt-controller {
+                #interrupt-cells = <1>;
+                compatible = "riscv,cpu-intc";
+                interrupt-controller;
+            };
+        };
+    };
+
+    memory@80000000 {
+        device_type = "memory";
+        reg = <0x80000000 0x4000000>;
+    };
+
+    soc {
+        #address-cells = <1>;
+        #size-cells = <1>;
+        compatible = "simple-bus";
+        ranges;
+
+        clint@2000000 {
+            compatible = "riscv,clint0";
+            reg = <0x2000000 0x10000>;
+            interrupts-extended = <&intc 3>, <&intc 7>;
+        };
+
+        plic: interrupt-controller@c000000 {
+            compatible = "riscv,plic0";
+            reg = <0xc000000 0x4000000>;
+            #address-cells = <0>;
+            #interrupt-cells = <1>;
+            interrupt-controller;
+            interrupts-extended = <&intc 9>, <&intc 11>;
+            riscv,ndev = <31>;
+            riscv,max-priority = <7>;
+        };
+
+        serial@10000000 {
+            compatible = "ns16550a";
+            reg = <0x10000000 0x100>;
+            interrupt-parent = <&plic>;
+            interrupts = <10>;
+            clock-frequency = <3686400>;
+        };
+    };
+};
