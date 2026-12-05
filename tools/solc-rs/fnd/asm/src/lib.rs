@@ -1,6 +1,8 @@
 //! `/bin/asm`: the SRC32 assembler on Foundation.
 #![no_std]
 
+mod heap;
+
 fnd::main!(run);
 
 fn run() -> i32 {

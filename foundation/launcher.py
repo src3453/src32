@@ -44,6 +44,7 @@ DESCRIPTIONS = {
     "uxn": "Uxn/Varvara エミュレータ（libsgc が必要）", "bmpview": "BMP 画像の表示",
     "objview": "OBJ 3D モデルの表示（libstb と libobj が必要）",
     "sgubplay": "SGUB 音楽の再生", "wavplay": "WAV の再生",
+    "cc": "C コンパイラと /usr/sdk", "asm": "アセンブラ（Rust ツールチェーンが必要）", "disasm": "逆アセンブラ",
     "lzma": "LZMA 圧縮・展開（conde）", "rle": "PackBits RLE（conde）", "code": "文字コード変換",
     "crypt": "ChaCha20 / Poly1305", "sgc": "libsgc（SGC 2D 描画）", "gui": "libgui（即時モード GUI コア）",
     "stb": "libstb（画像・フォント・Vorbis ほか）", "obj": "libobj（OBJ/MTL の読み込み）",
@@ -73,7 +74,7 @@ class Catalog:
     @classmethod
     def from_build(cls, build=None):
         build = build or load_build_module()
-        return cls(build.COMMANDS, build.LIBS, build.SGC_COMMANDS, build.STB_COMMANDS, build.OBJ_COMMANDS)
+        return cls(build.COMMANDS + build.TOOLCHAIN, build.LIBS, build.SGC_COMMANDS, build.STB_COMMANDS, build.OBJ_COMMANDS)
 
     def toggle(self, selected, kind, name, on):
         """Return the selection after switching one module, keeping dependencies consistent.

@@ -560,6 +560,7 @@ persist.
   - `JAL func`
   - `LDIH R5, 0x1234`
   - `LDIL R5, 0x5678`
+- Where a label is accepted as a value (`.DWORD`, `LDIH`, `LDIL`), `label+N` and `label-N` name the address `N` bytes from it.
 - `LDIH`/`LDIL` accept a label as the immediate: `LDIH` loads its upper 16 bits and `LDIL` loads its lower 16 bits. Use both to construct a 32-bit absolute address.
 - Directives:
   - `.ORG <address>`
@@ -568,6 +569,7 @@ persist.
   - `.DWORD <value>` (32-bit)
   - `.DB <v1>, <v2>, ...` (numbers or quoted strings)
   - `.STRING "text"`
+  - `.ZERO <n>`: `n` zero bytes.
   - `.PERM <rwx>`: bytes emitted after it start a new block with these R/W/X permissions (letters from `rwx`, e.g. `rx`). Only a `.PROTECTED` image uses the masks.
   - `.PROTECTED <stack_top>, <stack_size>`: once per source; makes the `.wax` output a PROTECTED image with this user stack. Every emitted byte must then follow a `.PERM`. A raw (non-`.wax`) output with `.PROTECTED` is an error.
 

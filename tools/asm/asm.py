@@ -474,9 +474,19 @@ class Assembler:
 
         return preprocess_source(text, source, base_dir)
 
-    def parse_imm_or_label(self, token: str, lineno: int) -> int:
+    def symbol_value(self, token: str) -> int | None:
+        """The address a label or `label+N` / `label-N` operand refers to."""
         if token in self.symbols:
             return self.symbols[token]
+        match = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)([+-][0-9]+)", token)
+        if match and match[1] in self.symbols:
+            return (self.symbols[match[1]] + int(match[2])) & 0xFFFF_FFFF
+        return None
+
+    def parse_imm_or_label(self, token: str, lineno: int) -> int:
+        value = self.symbol_value(token)
+        if value is not None:
+            return value
         try:
             return parse_number(token)
         except Exception as exc:
@@ -560,6 +570,14 @@ class Assembler:
             raise ValueError(f"invalid label '{label}'")
         return label, rest.strip()
 
+    def _zero_count(self, tokens: list[str], lineno: int) -> int:
+        if len(tokens) != 2:
+            raise ValueError(f"line {lineno}: .ZERO expects 1 operand")
+        count = parse_number(tokens[1])
+        if not 0 <= count <= 0x1000000:
+            raise ValueError(f"line {lineno}: .ZERO count out of range: {count}")
+        return count
+
     def pass1(self) -> None:
         self.pc = 0
         self.symbols = {}
@@ -598,6 +616,9 @@ class Assembler:
                 continue
             if op == ".DWORD":
                 self.pc += 4
+                continue
+            if op == ".ZERO":
+                self.pc += self._zero_count(tokens, entry.lineno)
                 continue
             if op == ".DB":
                 for item in tokens[1:]:
@@ -775,6 +796,11 @@ class Assembler:
             if op == ".DWORD":
                 self.emit32(self.parse_imm_or_label(tokens[1], entry.lineno))
                 continue
+            if op == ".ZERO":
+                count = self._zero_count(tokens, entry.lineno)
+                self.output += bytes(count)
+                self.pc += count
+                continue
             if op == ".DB":
                 for item in tokens[1:]:
                     if item.startswith('"') and item.endswith('"'):
@@ -844,7 +870,7 @@ class Assembler:
                 rd = parse_reg(tokens[1], entry.lineno)
                 imm = self.parse_imm_or_label(tokens[2], entry.lineno)
                 if op in {"LDIH", "LDIL"}:
-                    if tokens[2] in self.symbols:
+                    if self.symbol_value(tokens[2]) is not None:
                         imm = (imm >> 16) & 0xFFFF if op == "LDIH" else imm & 0xFFFF
                     if not -0x8000 <= imm <= 0xFFFF:
                         raise ValueError(f"line {entry.lineno}: immediate out of 16-bit range: {imm}")

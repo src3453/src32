@@ -1,0 +1,14 @@
+; Exits with 1 + 2 + ... + 10 = 55.
+;   asm sum.a -o sum.wax
+;   ./sum.wax; echo $?
+.PROTECTED 0x00C00000, 0x00010000
+.PERM rx
+.ORG 0x00800000
+_start:
+    ADDI R2, R0, 10
+    ADDI R1, R0, 0
+loop:
+    ADD R1, R1, R2
+    ADDI R2, R2, -1
+    BNE R2, R0, loop
+    SYSCALL 0x11        ; proc_exit(R1)

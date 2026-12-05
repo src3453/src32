@@ -76,12 +76,17 @@ FNDBOOT_STAGING = 0x00200000  # where stage1 stages FNDBOOT (§11)
 # Disk defaults: 8 MiB, with the reserved boot area sized for the largest
 # FNDBOOT stage1 accepts (2 MiB), so a bigger kernel never needs a re-format.
 DISK_BLOCKS = 16384
+TOOLCHAIN_DISK_BLOCKS = 32768  # with /usr/sdk and room to compile on the system disk
 BOOT_BLOCKS = fndboot.MAX_SIZE // fs2.BLOCK
-DISK_INODES = 256
+DISK_INODES = 512  # /usr/sdk alone has about 200 files
 MODE_EXEC = 0x003D  # owner RWX, other RX (doc/spec_FS2.md §8): /bin and /lib
 
 COMMANDS = ["cat", "clear", "cp", "echo", "free", "hex", "keymap", "ls", "mkdir", "mode", "mv", "ps", "pwd", "rm", "rmdir", "top",
-            "tree", "uname", "tinybasic", "pika", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "netfs", "desktop", "calc", "about", "terminal", "files", "waxinfo", "objview", "edit"]
+            "tree", "uname", "tinybasic", "pika", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "netfs", "desktop", "calc", "about", "terminal", "files", "waxinfo", "objview", "edit", "disasm"]
+# The C development tools (doc/spec_Foundation_cc.md), built by their own
+# scripts: cc (lib/cc/build.py, with /usr/sdk) and asm (tools/solc-rs, which
+# needs the Rust toolchain; skipped with a message without it).
+TOOLCHAIN = ["cc", "asm"]
 
 INCLUDES = ["-I", str(ROOT / "sdk/cpt32/include"), "-I", str(FOUNDATION / "include"),
             "-I", str(FOUNDATION / "lib/fnd")]
@@ -231,6 +236,32 @@ def parse_selection(parser, option, text, available):
     return [name for name in available if name in names]
 
 
+def load_script(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def build_toolchain(tools, out, fnd, args):
+    """/bin/cc.wax with /usr/sdk, and /bin/asm.wax."""
+    root = out / "root"
+    if "cc" in tools:
+        cc_build = load_script("cc_build", FOUNDATION / "lib/cc/build.py")
+        cc_build.build_sdk(root / "usr/sdk")
+        cc_build.build_command(root / "bin/cc.wax", Path(fnd), args.clang)
+    if "asm" in tools:
+        sys.path.insert(0, str(ROOT / "tools/llvm-src32"))
+        import cargo_src32
+        problem = cargo_src32.toolchain_problem()
+        if problem:
+            print(f"Skipping /bin/asm.wax (cc needs it to write programs): {problem}", flush=True)
+            (root / "bin/asm.wax").unlink(missing_ok=True)
+            return
+        solc_build = load_script("solc_rs_build", ROOT / "tools/solc-rs/build.py")
+        solc_build.build_command("asm", root / "bin/asm.wax", Path(fnd).resolve(), args.clang)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("out", type=Path)
@@ -253,11 +284,12 @@ def main(argv=None):
                         help="add direct *.wax children to /bin after --root; repeatable, later directories win")
     parser.add_argument("--commands", metavar="LIST",
                         help="comma-separated /bin commands to build (default: all; empty for none). "
-                             "The shell is always built. Available: " + ", ".join(COMMANDS))
+                             "The shell is always built. Available: " + ", ".join(COMMANDS + TOOLCHAIN))
     parser.add_argument("--libs", metavar="LIST",
                         help="comma-separated optional /lib WALs to build (default: all; empty for none). "
                              "fnd is always built. Available: " + ", ".join(LIBS))
-    parser.add_argument("--disk-blocks", type=int, default=DISK_BLOCKS, help=f"disk size in blocks (default {DISK_BLOCKS})")
+    parser.add_argument("--disk-blocks", type=int,
+                        help=f"disk size in blocks (default {DISK_BLOCKS}; {TOOLCHAIN_DISK_BLOCKS} with cc)")
     level = parser.add_mutually_exclusive_group()
     for n in range(3):
         level.add_argument(f"-O{n}", dest="optimization", action="store_const", const=f"-O{n}")
@@ -268,7 +300,14 @@ def main(argv=None):
         parser.error('--root-drive microsd requires --platform tang-console')
     if args.console == "uart" and not fpga:
         parser.error("--console uart requires --platform tang-console")
-    commands = parse_selection(parser, "--commands", args.commands, COMMANDS)
+    commands = parse_selection(parser, "--commands", args.commands, COMMANDS + TOOLCHAIN)
+    if fpga and args.commands is None:
+        # The RAM disk of the board is loaded over the UART: the C toolchain only on request.
+        commands = [name for name in commands if name not in TOOLCHAIN]
+    tools = [name for name in commands if name in TOOLCHAIN]
+    if args.disk_blocks is None:
+        args.disk_blocks = TOOLCHAIN_DISK_BLOCKS if "cc" in tools else DISK_BLOCKS
+    commands = [name for name in commands if name not in TOOLCHAIN]
     libs = parse_selection(parser, "--libs", args.libs, LIBS)
     for name in commands:
         if name in SGC_COMMANDS and "sgc" not in libs:
@@ -313,6 +352,10 @@ def main(argv=None):
     # OUT is reused between builds: drop what an earlier build left for modules that are not selected now.
     for name in set(COMMANDS) - set(commands):
         (root / "bin" / f"{name}.wax").unlink(missing_ok=True)
+    for name in set(TOOLCHAIN) - set(tools):
+        (root / "bin" / f"{name}.wax").unlink(missing_ok=True)
+    if "cc" not in tools:
+        shutil.rmtree(root / "usr/sdk", ignore_errors=True)
     for name in set(LIBS) - set(libs):
         (root / "lib" / f"{name}.1.wal").unlink(missing_ok=True)
     services = FOUNDATION / "services"
@@ -484,6 +527,8 @@ def main(argv=None):
                       ("pika", pika_job), ("stb", stb_job), ("obj", obj_job), ("tcon", tcon_job)):
         if job is not None:
             shutil.copyfile(job.result(), root / f"lib/{name}.1.wal")
+    if tools:
+        program_jobs.append(pool.submit(build_toolchain, tools, out, fnd, args))
     for job in program_jobs:
         job.result()
     modules = [dict(spec, image=spec["image"].result().read_bytes()) for spec in specs]

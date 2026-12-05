@@ -21,18 +21,23 @@ HEAP_BYTES = 0x200000
 STACK_BYTES = 0x40000  # nested if/while recurse in the compiler
 
 
+def build_command(name, output, wal, clang=None):
+    """One of the commands, "solc" or "asm"."""
+    command = [sys.executable, str(ROOT / "tools/llvm-src32/cargo_src32.py"),
+               "--manifest-path", str(HERE / "fnd" / name / "Cargo.toml"),
+               "--build-std", "core,alloc", "--foundation-wal", str(wal), "-O1",
+               "--heap-hint", hex(HEAP_BYTES), "--user-stack-size", hex(STACK_BYTES),
+               "--image-id", name, "-o", str(output)]
+    if clang:
+        command += ["--clang", str(clang)]
+    subprocess.run(command, check=True)
+
+
 def build(out, wal, clang=None):
     out = Path(out).resolve()
     (out / "bin").mkdir(parents=True, exist_ok=True)
     for name in ("solc", "asm"):
-        command = [sys.executable, str(ROOT / "tools/llvm-src32/cargo_src32.py"),
-                   "--manifest-path", str(HERE / "fnd" / name / "Cargo.toml"),
-                   "--build-std", "core,alloc", "--foundation-wal", str(wal), "-O1",
-                   "--heap-hint", hex(HEAP_BYTES), "--user-stack-size", hex(STACK_BYTES),
-                   "--image-id", name, "-o", str(out / "bin" / f"{name}.wax")]
-        if clang:
-            command += ["--clang", str(clang)]
-        subprocess.run(command, check=True)
+        build_command(name, out / "bin" / f"{name}.wax", wal, clang)
     library = out / "root/lib/sol"
     shutil.rmtree(library, ignore_errors=True)
     for target, source in LIBRARIES.items():

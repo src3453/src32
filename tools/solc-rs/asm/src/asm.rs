@@ -455,6 +455,18 @@ fn memory(token: &str, line: u32) -> Result<(&str, Cow<'_, str>)> {
     Ok((base, offset))
 }
 
+/// The operand of `.ZERO`: a number of zero bytes.
+fn zero_count(operands: &[&str], line: u32) -> Result<i64> {
+    let [text] = operands else {
+        bail!("line {line}: .ZERO expects 1 operand");
+    };
+    match parse_number(text) {
+        Some(count @ 0..=0x100_0000) => Ok(count),
+        Some(count) => Err(error!("line {line}: .ZERO count out of range: {count}")),
+        None => Err(error!("line {line}: invalid .ZERO count '{text}'")),
+    }
+}
+
 fn ranged(value: i64, min: i64, max: i64, line: u32, what: &str, kind: &str) -> Result<u32> {
     if value < min || value > max {
         bail!("line {line}: {what} out of {kind} range: {value}");
@@ -603,6 +615,7 @@ impl<'a> Assembler<'a> {
                 ".BYTE" => self.pc += 1,
                 ".WORD" => self.pc += 2,
                 ".DWORD" => self.pc += 4,
+                ".ZERO" => self.pc += zero_count(&tokens[1..], number)?,
                 ".DB" => {
                     for item in &tokens[1..] {
                         self.pc += quoted(item).map_or(1, |t| t.len() as i64);
@@ -745,8 +758,24 @@ impl<'a> Assembler<'a> {
         Ok(())
     }
 
+    /// The address a label or `label+N` / `label-N` operand refers to.
+    fn symbol_value(&self, token: &str) -> Option<i64> {
+        if let Some(value) = self.symbol(token) {
+            return Some(value);
+        }
+        let at = token.find(['+', '-'])?;
+        let (name, offset) = token.split_at(at);
+        if offset.len() < 2 || !offset[1..].bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        // Not `str::parse`: its overflow check needs an i64 multiplication
+        // intrinsic that the SRC32 backend lacks.
+        let offset = parse_number(offset)?;
+        Some(self.symbol(name)?.wrapping_add(offset) & 0xFFFF_FFFF)
+    }
+
     fn value(&self, token: &str, line: u32) -> Result<i64> {
-        self.symbol(token)
+        self.symbol_value(token)
             .or_else(|| parse_number(token))
             .ok_or_else(|| error!("line {line}: undefined symbol '{token}'"))
     }
@@ -889,6 +918,12 @@ impl<'a> Assembler<'a> {
                 }
                 return Ok(());
             }
+            ".ZERO" => {
+                let count = zero_count(operands, number)?;
+                self.output.resize(self.output.len() + count as usize, 0);
+                self.pc += count;
+                return Ok(());
+            }
             ".DB" => {
                 for item in operands {
                     match quoted(item) {
@@ -956,7 +991,7 @@ impl<'a> Assembler<'a> {
                 arity(2)?;
                 let rd = register(operands[0], number)?;
                 let mut value = self.value(operands[1], number)?;
-                if self.symbols.contains_key(operands[1]) {
+                if self.symbol_value(operands[1]).is_some() {
                     value = if mnemonic == "LDIH" { value >> 16 } else { value } & 0xFFFF;
                 }
                 if !(-0x8000..=0xFFFF).contains(&value) {

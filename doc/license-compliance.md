@@ -25,6 +25,7 @@ CPT32 のオリジナル実装・ドキュメントにはルートの `LICENSE`�
 | VS Code sol 拡張 | package-lock の production 依存8パッケージ（Language Client / Protocol / Types / JSON-RPC / semver 等）を収録。拡張フォルダーにも LICENSE と通知全文を配置。開発ツールを配布する場合は別途その依存も対象になる。 |
 | Unicode CaseFolding 16.0.0 | `tools/fs2/CaseFolding-16.0.0-CF.txt` は Unicode, Inc. のデータ（C と F の行だけを抜き出したもの）。Unicode License V3 の著作権・許諾表示をファイル先頭に保持。FS2 の名前照合（spec_FS2.md §6）に使う。 |
 | Berkeley SoftFloat 3e | BSD-3-Clause。既存の COPYING、ソースのヘッダー、UPSTREAM.md を保持。ゲストバイナリだけを配る場合も通知全文を同梱する。 |
+| chibicc | MIT、Copyright (c) 2019 Rui Ueyama。`tools/chibicc/` に収録して SRC32 向けに変更し、`LICENSE` と `UPSTREAM.md` を保持する。Foundation の `/bin/cc.wax` に含まれ、通知は `/usr/sdk/LICENSES.txt` にも収録する。`cc` が作るプログラムには SDK のライブラリ（CPT32 の libc は MIT、浮動小数点は Berkeley SoftFloat の BSD-3-Clause）がリンクされるので、そのプログラムを配る場合も該当する通知を同梱する。tcc（LGPL）は使わない。 |
 | LZMA SDK 26.05 | Igor Pavlov による public domain の C 部分を `foundation/lib/lzma/vendor/` に収録。原文 `lzma-sdk.txt`、各ソースの宣言、取得元・アーカイブ SHA-256 を保持。CPT32 のアダプターと区別し、SDK を MIT に再ライセンスしない。 |
 | UNSCII-8 | 上流の PD / CC0 宣言を保存。CGA.F08 を削除し、UNSCII.F08 に置換。CP437 の256スロット、1文字8 byte、合計2048 byte。図柄は変わるが、文字コード・VRAM・MMIOの契約は変更しない。上流にない4文字（0x0F、0x7F、0xA9、0xF9）は `?` で代替。 |
 | Jiskan16 | パブリックドメイン。X.Org font-jis-misc 1.0.4 の未変更BDFと COPYING を同梱。JIS X 0208 の6,877字形を共通ROMへ上書き。出典・SHA-256は `assets/JISKAN16-LICENSE.txt` を参照。 |

@@ -8,5 +8,5 @@ publish = false
 path = "src/lib.rs"
 
 [dependencies]
-fnd = { path = "../../../../sdk/rust/fnd", features = ["global-allocator"] }
+fnd = { path = "../../../../sdk/rust/fnd" }
 src32-asm = { path = "../../asm" }

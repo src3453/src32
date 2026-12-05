@@ -234,6 +234,19 @@ python foundation/run.py --bin-dir target/foundation-doom --bin-dir target/busyb
 python foundation/run.py --commands ls,cat,tinybasic --libs ""
 ```
 
+## C 開発環境（cc・asm・disasm）
+
+Foundation 上で C とアセンブリのプログラムを作れます（[仕様](../doc/spec_Foundation_cc.md)）。`/bin/cc.wax`（chibicc の SRC32 版、`tools/chibicc`）、`/bin/asm.wax`（`tools/solc-rs`、ビルドに Rust ツールチェーンが必要）、`/bin/disasm.wax` と、セルフホスト用の SDK `/usr/sdk`（ソースは `lib/cc`、例は `lib/cc/sdk/examples`）です。
+
+```
+/> mkdir /work; cd /work
+/work> cp /usr/sdk/examples/hello.c .
+/work> cc hello.c -o hello.wax
+/work> ./hello.wax world
+```
+
+テストは `python -m unittest discover -s foundation/tests/cc`（testbench で数分以上）。
+
 ## GUI ランチャー
 
 `python foundation/launcher.py`（Python 3.10+、Tkinter、標準ライブラリのみ）は、上のモジュールの選択と起動オプションをリストとチェックボックスで設定して `run.py` を実行します。`tools/cpt32-launcher`（任意のゲストを起動する汎用ランチャー）とは別物で、Foundation のビルドと起動だけを扱います。
@@ -244,7 +257,7 @@ python foundation/run.py --commands ls,cat,tinybasic --libs ""
 
 検証：`python -m unittest discover -s foundation/tests/launcher -v`（表示不要。一覧の依存、コマンドライン、保存状態、`build.py`／`run.py` の選択の検証）。
 
-RAM は `--ram-mib N`（既定 16、16〜256）、ディスクは `--disk-blocks N`（512-byte block、既定 16384 = 8 MiB）で設定できます。例えば DOOM 用の WAX と WAD を追加する場合：
+RAM は `--ram-mib N`（既定 16、16〜256）、ディスクは `--disk-blocks N`（512-byte block、既定は `cc` を含むとき 32768 = 16 MiB、含まないとき 16384 = 8 MiB）で設定できます。例えば DOOM 用の WAX と WAD を追加する場合：
 
 ```powershell
 New-Item -ItemType Directory -Force target/doom-root | Out-Null
@@ -298,7 +311,7 @@ python foundation/run.py --cache-dir target/foundation-artifacts
 2. stage1 は superblock（LBA 1）を検査し（magic、version、flags = 0 なので DIRTY = 0、`total_blocks` ≤ 容量、`boot_start` = 2、`bitmap_start` = 2 + `boot_blocks` ≤ `data_start` ≤ `total_blocks`、0 < `boot_size` ≤ 2 MiB、予約領域に収まること）、予約ブート領域から FNDBOOT を `0x00200000` に読みます。FNDBOOT のヘッダを検査してカーネルを `0x00010000` へコピーし、R1 = drive、R2 = `0x00200000` で `kernel_entry` へ分岐します。失敗すると R1 = 1（IDENTIFY か superblock の読み込み）、2（superblock）、3（FNDBOOT）で HALT します。画面には何も出ません（510 bytes に収めるため）。
 3. カーネル（`main(drive, fndboot)`）は `boot_drive` を記録し（`sys_info`）、`fnd_boot_check` でモジュール表全体を検査してから、表の順に `fnd_boot_spawn` します。表が不正なら main が `FND_E_FORMAT` を返し、カーネルはその値を R1 に入れて HALT します。
 
-ディスクの中身は次のとおりです。既定は 8 MiB（16384 blocks、inode 256）で、予約ブート領域は stage1 が受け付ける最大の 2 MiB（4096 blocks）です。FNDBOOT が大きくなっても再 format は要りません。
+ディスクの中身は次のとおりです。既定は 16 MiB（32768 blocks、`cc` を含まないときは 8 MiB）、inode 512 で、予約ブート領域は stage1 が受け付ける最大の 2 MiB（4096 blocks）です。FNDBOOT が大きくなっても再 format は要りません。
 
 | 場所 | 中身 |
 |---|---|

@@ -87,7 +87,7 @@ def main():
     parser.add_argument("--newlib-source", type=Path, default=os.environ.get("SRC32_NEWLIB_SOURCE"),
                         metavar="DIR", help="Newlib source tree (e.g. newlib-4.4.0.20231231)")
     parser.add_argument("--ram-mib", type=int, default=16, help="Main RAM in MiB (default: 16)")
-    parser.add_argument("--disk-blocks", type=int, help="boot disk size in 512-byte blocks (default: 16384)")
+    parser.add_argument("--disk-blocks", type=int, help="boot disk size in 512-byte blocks (default: 32768, or 16384 without cc)")
     parser.add_argument("--disk", action="store_true",
                         help="boot foundation.img through the BIOS and stage1 instead of loading the WAX")
     parser.add_argument("--arg", nargs=argparse.REMAINDER, default=[], metavar="ARG",

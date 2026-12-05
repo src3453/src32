@@ -1,0 +1,146 @@
+; The system call of <foundation/sys.h> for programs built by cc: a table of
+; SYSCALL n; JR R31 pairs, one per number. SYSCALL keeps every register but R1.
+_cpt32_syscall:
+    LD R5, [R28]
+    LD R1, [R28 + 8]
+    LD R2, [R28 + 12]
+    LD R3, [R28 + 16]
+    LD R4, [R28 + 20]
+    ADDI R6, R0, 63
+    AND R5, R5, R6
+    ADD R5, R5, R5
+    ADD R5, R5, R5
+    ADD R5, R5, R5
+    LDIH R6, Lcc_syscall_table
+    LDIL R6, Lcc_syscall_table
+    ADD R6, R6, R5
+    JR R6
+Lcc_syscall_table:
+    SYSCALL 0
+    JR R31
+    SYSCALL 1
+    JR R31
+    SYSCALL 2
+    JR R31
+    SYSCALL 3
+    JR R31
+    SYSCALL 4
+    JR R31
+    SYSCALL 5
+    JR R31
+    SYSCALL 6
+    JR R31
+    SYSCALL 7
+    JR R31
+    SYSCALL 8
+    JR R31
+    SYSCALL 9
+    JR R31
+    SYSCALL 10
+    JR R31
+    SYSCALL 11
+    JR R31
+    SYSCALL 12
+    JR R31
+    SYSCALL 13
+    JR R31
+    SYSCALL 14
+    JR R31
+    SYSCALL 15
+    JR R31
+    SYSCALL 16
+    JR R31
+    SYSCALL 17
+    JR R31
+    SYSCALL 18
+    JR R31
+    SYSCALL 19
+    JR R31
+    SYSCALL 20
+    JR R31
+    SYSCALL 21
+    JR R31
+    SYSCALL 22
+    JR R31
+    SYSCALL 23
+    JR R31
+    SYSCALL 24
+    JR R31
+    SYSCALL 25
+    JR R31
+    SYSCALL 26
+    JR R31
+    SYSCALL 27
+    JR R31
+    SYSCALL 28
+    JR R31
+    SYSCALL 29
+    JR R31
+    SYSCALL 30
+    JR R31
+    SYSCALL 31
+    JR R31
+    SYSCALL 32
+    JR R31
+    SYSCALL 33
+    JR R31
+    SYSCALL 34
+    JR R31
+    SYSCALL 35
+    JR R31
+    SYSCALL 36
+    JR R31
+    SYSCALL 37
+    JR R31
+    SYSCALL 38
+    JR R31
+    SYSCALL 39
+    JR R31
+    SYSCALL 40
+    JR R31
+    SYSCALL 41
+    JR R31
+    SYSCALL 42
+    JR R31
+    SYSCALL 43
+    JR R31
+    SYSCALL 44
+    JR R31
+    SYSCALL 45
+    JR R31
+    SYSCALL 46
+    JR R31
+    SYSCALL 47
+    JR R31
+    SYSCALL 48
+    JR R31
+    SYSCALL 49
+    JR R31
+    SYSCALL 50
+    JR R31
+    SYSCALL 51
+    JR R31
+    SYSCALL 52
+    JR R31
+    SYSCALL 53
+    JR R31
+    SYSCALL 54
+    JR R31
+    SYSCALL 55
+    JR R31
+    SYSCALL 56
+    JR R31
+    SYSCALL 57
+    JR R31
+    SYSCALL 58
+    JR R31
+    SYSCALL 59
+    JR R31
+    SYSCALL 60
+    JR R31
+    SYSCALL 61
+    JR R31
+    SYSCALL 62
+    JR R31
+    SYSCALL 63
+    JR R31

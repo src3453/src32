@@ -222,3 +222,9 @@ def test_cli_rejects_protected_directive_for_raw_output(tmp_path, monkeypatch):
         assert exc.code == 2
     else:
         raise AssertionError("raw output must reject .PROTECTED")
+
+
+def test_label_offsets_and_zero_directive():
+    source = "LDIH R1, data+6\nLDIL R1, data+6\n.DWORD data+2\n.DWORD data-4\ndata:\n.ZERO 3\n.BYTE 7"
+    assert assemble_hex(source) == "3c200000" "3c200000"[:0] + assemble_hex(
+        "LDIH R1, 0\nLDIL R1, 22") + "00000012" "0000000c" "00000007"
