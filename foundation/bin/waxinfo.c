@@ -1,4 +1,4 @@
-/* waxinfo [-ahlSdsrm] path... : show the structure of WAX/WAL files, like
+/* waxinfo [-ahlSdsrmDx] path... : show the structure of WAX/WAL files, like
  * readelf (doc/spec_Foundation_shell.md section 10.3). Reads WAX v2
  * (doc/spec_WAX.md), v3 (doc/spec_WAX_v3.md) and v4 (doc/spec_WAX_v4.md).
  *
@@ -8,8 +8,14 @@
  * large library costs no more memory than its tables. Every offset, count
  * and string is checked against what was read; a malformed field is shown
  * as such instead of being trusted. This is a viewer, not a loader: it does
- * not reject what the kernel would reject. */
+ * not reject what the kernel would reject.
+ *
+ * -D and -x are the exceptions to "payloads are never read": they read one
+ * block or segment at a time to disassemble code (the listing of /bin/disasm)
+ * or to dump bytes (the format of /bin/hexdump). */
 #include "cmd.h"
+#include "disasm_core.h"
+#include "hexdump_core.h"
 
 /* Keep the many output calls as calls: inlined, they make the image several
  * times larger (llvm-src32 expands each one). */
@@ -22,13 +28,16 @@
 #define OPT_SYMBOLS 0x10u
 #define OPT_RELOCS 0x20u
 #define OPT_METADATA 0x40u
-#define OPT_ALL 0x7Fu
+#define OPT_ALL 0x7Fu /* -a: the structure; -D and -x are asked for by name */
+#define OPT_DISASM 0x80u
+#define OPT_DUMP 0x100u
+#define MAX_PAYLOAD 0x00200000u /* the largest block -D and -x show */
 #define OPT_DEFAULT (OPT_HEADER | OPT_SEGMENTS | OPT_DEPENDS)
 
 #define MAX_RANGES 16u
 #define MAX_TABLE 0x00100000u /* refuse to allocate a table larger than 1 MiB */
 #define V4_MAX_SECTIONS 64u
-#define USAGE "waxinfo [-ahlSdsrm] path..."
+#define USAGE "waxinfo [-ahlSdsrmDx] path..."
 
 /* ---- buffered STDOUT ---- */
 
@@ -46,6 +55,9 @@ static NOINLINE void out_char(char c) {
 static NOINLINE void out(const char *s) {
     while (*s) out_char(*s++);
 }
+/* The text sinks of the listing and dump writers. */
+static void dis_puts(const char *s) { out(s); }
+static void hd_puts(const char *s) { out(s); }
 static NOINLINE void out_hex(uint32_t value, uint32_t digits) {
     out("0x");
     for (uint32_t i = 0; i < digits; ++i)
@@ -156,6 +168,35 @@ static int usable(const struct table *t) {
     return 0;
 }
 
+/* ---- payloads (-D, -x) ---- */
+
+/* Shows one block or segment: the instructions of a code one for -D, the bytes
+ * for -x. `address` is where the bytes are loaded (0 for v4, which is position
+ * independent). Reads only this payload; a compressed one is not expanded. */
+static void show_payload(const char *path, uint32_t opts, const char *what, uint32_t index,
+                         uint32_t offset, uint32_t size, uint32_t address, int code, uint32_t codec) {
+    int disassemble = (opts & OPT_DISASM) && code, dump = (opts & OPT_DUMP) != 0;
+    if (!disassemble && !dump) return;
+    out("\n"); out(what); out(" #"); out_dec(index); out(" at "); out_hex8(address);
+    out(" ("); out_dec(size); out(" bytes):\n");
+    if (codec) { out("  (compressed: not shown)\n"); return; }
+    if (!size) return;
+    if (offset > file_size || size > file_size - offset) { out("  (outside the file)\n"); return; }
+    if (size > MAX_PAYLOAD) { out("  (too large to show)\n"); return; }
+    uint8_t *bytes = fnd_mem_alloc(size);
+    uint8_t *marks = disassemble ? fnd_mem_alloc(size) : 0;
+    struct range r = {offset, size, bytes};
+    fnd_status status = bytes && (!disassemble || marks) ? fetch(path, &r, 1) : FND_E_NO_MEMORY;
+    if (status != FND_OK) {
+        out("  ("); out(status == FND_E_NO_MEMORY ? "out of memory" : "unreadable"); out(")\n");
+    } else {
+        if (dump) { if (disassemble) out("Hex dump:\n"); hd_dump(bytes, size, address); }
+        if (disassemble) { if (dump) out("Disassembly:\n"); dis_code(bytes, size, address, marks, 1); }
+    }
+    if (bytes) fnd_mem_free(bytes);
+    if (marks) fnd_mem_free(marks);
+}
+
 /* ---- strings (v3 section 2.1) ---- */
 
 static struct table strings;
@@ -233,6 +274,13 @@ static int32_t show_v2(const char *path, const uint8_t *h, uint32_t opts) {
                 if (protected_image && entry_size >= 16u) { out("  "); out_perm(word(&blocks, i, 3)); }
                 out("\n");
             }
+        }
+    }
+    if ((opts & (OPT_DISASM | OPT_DUMP)) && blocks.data) {
+        for (uint32_t i = 0; i < blocks.count; ++i) {
+            uint32_t perm = protected_image && entry_size >= 16u ? word(&blocks, i, 3) : 7u;
+            show_payload(path, opts, "Block", i, word(&blocks, i, 1), word(&blocks, i, 2),
+                         word(&blocks, i, 0), (perm & 4u) != 0, 0);
         }
     }
     release(&blocks);
@@ -327,6 +375,11 @@ static int32_t show_v3(const char *path, const uint8_t *h, uint32_t opts) {
         if (flags & 4u) show_v3_relocs(&relocs);
         else out("\nRelocations (0):\n");
     }
+    if ((opts & (OPT_DISASM | OPT_DUMP)) && blocks.data) {
+        for (uint32_t i = 0; i < blocks.count; ++i)
+            show_payload(path, opts, "Block", i, word(&blocks, i, 1), word(&blocks, i, 2),
+                         word(&blocks, i, 0), (word(&blocks, i, 4) & 4u) != 0, 0);
+    }
 done:
     release(&blocks); release(&deps); release(&exports); release(&imports);
     release(&strings); release(&relocs);
@@ -393,7 +446,7 @@ static int32_t show_v4(const char *path, const uint8_t *h, uint32_t opts) {
      * file, but each is read with its spec size so word() stays in range. */
     static const uint32_t spec_entry[S_KNOWN] = {0, 48, 1, 32, 16, 24, 24, 8, 4, 4, 1, 1};
     uint32_t need = (1u << S_INFO) | (1u << S_STRINGS);
-    if (opts & OPT_SEGMENTS) need |= 1u << S_SEGMENTS;
+    if (opts & (OPT_SEGMENTS | OPT_DISASM | OPT_DUMP)) need |= 1u << S_SEGMENTS;
     if (opts & OPT_DEPENDS) need |= 1u << S_DEPENDS | 1u << S_INIT | 1u << S_FINI;
     if (opts & OPT_SYMBOLS) need |= 1u << S_DEPENDS | 1u << S_EXPORTS | 1u << S_IMPORTS;
     if (opts & OPT_RELOCS) need |= 1u << S_RELOCS | 1u << S_IMPORTS;
@@ -523,6 +576,14 @@ static int32_t show_v4(const char *path, const uint8_t *h, uint32_t opts) {
         }
     }
     if (opts & OPT_METADATA) show_metadata(&t[S_METADATA]);
+    if (opts & (OPT_DISASM | OPT_DUMP)) {
+        const struct table *seg = &t[S_SEGMENTS];
+        if (usable(seg)) {
+            for (uint32_t i = 0; i < seg->count; ++i)
+                show_payload(path, opts, segment_name(word(seg, i, 0)), i, word(seg, i, 2), word(seg, i, 3),
+                             0, word(seg, i, 0) == 1u, word(seg, i, 6));
+        }
+    }
 done:
     release(&sections);
     for (uint32_t i = 0; i < S_KNOWN; ++i) release(&t[i]);
@@ -582,12 +643,14 @@ static int32_t waxinfo(uint32_t argc) {
             case 's': opts |= OPT_SYMBOLS; break;
             case 'r': opts |= OPT_RELOCS; break;
             case 'm': opts |= OPT_METADATA; break;
+            case 'D': opts |= OPT_DISASM; break;
+            case 'x': opts |= OPT_DUMP; break;
             default: return cmd_usage(USAGE);
             }
         }
     }
     if (first >= argc) return cmd_usage(USAGE);
-    if (!opts) opts = OPT_DEFAULT;
+    if (!opts) opts = OPT_DEFAULT; /* -D or -x alone shows only the payloads */
     int32_t result = FND_OK;
     for (uint32_t i = first; i < argc; ++i) {
         if (i > first) { out("\n"); flush(); }

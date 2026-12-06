@@ -647,6 +647,56 @@ class ShellTests(unittest.TestCase):
             self.assertIn(b'fnd_write\x00', image)  # an import
             self.assertNotIn(b'needs fsck', image)  # strerror lives in fnd
 
+    def test_hexdump_and_waxinfo_payloads(self):
+        # hexdump (canonical dump, -s/-n, several files, errors) and waxinfo
+        # -x/-D, which show the payloads with the same writers.
+        sys.path.insert(0, str(ROOT / 'tools/wax'))
+        import wax
+        import wax4
+        v2 = wax.pack(0x100, 0, [(0x100, bytes(8))])
+        v4 = wax4.build('wal', image_id='demo.four', text=wax4.Segment(bytes(8)),
+                        data=wax4.Segment(b'ABC\x00' + bytes(12), memory_size=16)).data
+        original = self.disk
+        try:
+            vol = fs2.Volume(bytearray(self.disk))
+            for name, data in (('d.bin', bytes(range(40)) + b'Hi'), ('v2.wax', v2), ('v4.wal', v4)):
+                vol.put('/' + name, bytes(data), mode=0x24)
+            self.disk = bytes(vol.img)
+            rows = self.screen('hexdump d.bin > h1.txt\\n', 'hexdump -s 0x10 -n 5 d.bin > h2.txt\\n',
+                               'hexdump d.bin v2.wax > h3.txt\\n', 'waxinfo -x /v4.wal > x4.txt\\n',
+                               'waxinfo -Dx /v2.wax > x2.txt\\n', 'waxinfo -D /v4.wal > d4.txt\\n',
+                               'hexdump nope\\n', 'hexdump\\n', step=20)
+        finally:
+            self.disk = original
+        self.assertEqual(rows[-5:], ['/> hexdump nope', 'hexdump: nope: not found (-10)',
+                                     '/> hexdump', 'usage: hexdump [-s OFFSET] [-n LENGTH] FILE...', '/>'])
+        vol = fs2.Volume(bytearray((self.last_run / 'disk.img').read_bytes()), allow_dirty=True)
+
+        def text(path):
+            return vol.read(vol.resolve(path)).decode('utf-8')
+
+        self.assertEqual(text('/h1.txt'), '\n'.join([
+            '00000000  00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F  |................|',
+            '00000010  10 11 12 13 14 15 16 17  18 19 1A 1B 1C 1D 1E 1F  |................|',
+            '00000020  20 21 22 23 24 25 26 27  48 69                    | !"#$%&\'Hi|',
+            '0000002A', '']))
+        self.assertEqual(text('/h2.txt'), '\n'.join([
+            '00000010  10 11 12 13 14                                    |.....|',
+            '00000015', '']))
+        self.assertIn('d.bin:\n00000000  00 01', text('/h3.txt'))
+        self.assertIn('\nv2.wax:\n00000000  57 41 58 00', text('/h3.txt'))
+        x4 = text('/x4.txt')
+        self.assertIn('\nTEXT #0 at 0x00000000 (8 bytes):\n00000000  00 00 00 00 00 00 00 00 ', x4)
+        self.assertIn('\nDATA #1 at 0x00000000 (16 bytes):\n00000000  41 42 43 00 ', x4)
+        x2 = text('/x2.txt')
+        self.assertIn('\nBlock #0 at 0x00000100 (8 bytes):\n', x2)
+        self.assertIn('Hex dump:\n00000100  00 00 00 00 00 00 00 00 ', x2)
+        self.assertIn('Disassembly:\n', x2)
+        d4 = text('/d4.txt')
+        self.assertIn('\nTEXT #0 at 0x00000000 (8 bytes):\n', d4)
+        self.assertNotIn('DATA #1', d4)  # -D shows code only
+        self.assertNotIn('Segments', d4)  # no structure unless asked
+
     def test_waxinfo(self):
         # §10.3 waxinfo: v2, v3 and v4 files on the disk, output redirected to
         # files so that long listings are compared whole.
@@ -679,14 +729,14 @@ class ShellTests(unittest.TestCase):
             rows = self.screen('waxinfo -a /v2.wax > /o2.txt\\n', 'waxinfo -a /v3.wal > /o3.txt\\n',
                                'waxinfo -a /v4.wal > /o4.txt\\n', 'waxinfo -s /lib/fnd.1.wal > /fnd.txt\\n',
                                'waxinfo /bin/echo.wax > /echo.txt\\n',
-                               'waxinfo bad.bin\\n', 'waxinfo nope\\n', 'waxinfo -x a\\n', 'waxinfo\\n', step=20)
+                               'waxinfo bad.bin\\n', 'waxinfo nope\\n', 'waxinfo -z a\\n', 'waxinfo\\n', step=20)
         finally:
             self.disk = original
         self.assertEqual(rows[-9:], [
             '/> waxinfo bad.bin', 'waxinfo: bad.bin: not a WAX file',
             '/> waxinfo nope', 'waxinfo: nope: not found (-10)',
-            '/> waxinfo -x a', 'usage: waxinfo [-ahlSdsrm] path...',
-            '/> waxinfo', 'usage: waxinfo [-ahlSdsrm] path...', '/>'])
+            '/> waxinfo -z a', 'usage: waxinfo [-ahlSdsrmDx] path...',
+            '/> waxinfo', 'usage: waxinfo [-ahlSdsrmDx] path...', '/>'])
         vol = fs2.Volume(bytearray((self.last_run / 'disk.img').read_bytes()), allow_dirty=True)
 
         def text(path):
