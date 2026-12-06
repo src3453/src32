@@ -6,6 +6,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::devices::gpu_timing::{
+    CommandTimer, PixelShader, vpu_command_cycles, vpu_geometry_cycles, vpu_raster_cycles,
+};
+
 pub(crate) const VPU_MMIO_BASE: u32 = 0x80030000;
 pub(crate) const VPU_MMIO_SIZE: u32 = 0x10000;
 pub const VPU_WIDTH: usize = 320;
@@ -69,6 +73,10 @@ pub struct Vpu {
     /// DISPLAY_BASE: VRAM offset the VDP scans out. Always a valid surface.
     display_base: u32,
     display_latch: u32,
+    /// RTL cycle accounting (`gpu_timing: rtl`); `None` runs commands in zero time.
+    timer: Option<CommandTimer>,
+    /// Cycles the current command has been charged so far (geometry and rasterizer).
+    work_cycles: u64,
 }
 
 /// Color and depth targets, validated to lie inside VRAM without overlapping.
@@ -170,7 +178,51 @@ impl Vpu {
             target,
             display_base: VPU_DEFAULT_COLOR_BASE,
             display_latch: VPU_DEFAULT_COLOR_BASE,
+            timer: None,
+            work_cycles: 0,
         }
+    }
+
+    /// Charge every command the cycles the RTL needs, on the bus clock.
+    pub fn enable_timing(&mut self, clock: std::rc::Rc<std::cell::Cell<u64>>) {
+        self.timer = Some(CommandTimer::new(clock));
+    }
+
+    pub(crate) fn timing_enabled(&self) -> bool {
+        self.timer.is_some()
+    }
+
+    /// STATUS as the guest reads it: BUSY also covers a command that is still running.
+    pub(crate) fn status_now(&self) -> u32 {
+        self.status | u32::from(self.timer.as_ref().is_some_and(|t| t.is_busy()))
+    }
+
+    /// FIFO words visible to the guest: the partial command plus the commands that have not started.
+    pub(crate) fn fifo_depth(&self) -> u32 {
+        self.fifo.len() as u32 + self.timer.as_ref().map_or(0, |t| t.queued_words())
+    }
+
+    /// Forget the command in flight (FIFO reset).
+    pub(crate) fn reset_timing(&mut self) {
+        if let Some(timer) = &self.timer {
+            timer.reset();
+        }
+    }
+
+    /// Clips a triangle against the six frustum planes and charges the T&L microprogram.
+    /// `lit` is `Some(gouraud)` when lighting runs.
+    fn clip_triangle(&mut self, vertices: [ClipVertex; 3], lit: Option<bool>) -> Option<Vec<ClipVertex>> {
+        let mut polygon = vertices.to_vec();
+        for plane in 0..6 {
+            polygon = clip_polygon(polygon, plane);
+            if polygon.len() < 3 {
+                self.work_cycles += vpu_geometry_cycles(lit, 0, 0);
+                return None;
+            }
+        }
+        let lights = self.lights.iter().filter(|light| light.enabled).count() as u32;
+        self.work_cycles += vpu_geometry_cycles(lit, lights, polygon.len());
+        Some(polygon)
     }
 
     pub fn width(&self) -> usize {
@@ -256,7 +308,7 @@ impl Vpu {
     }
 
     pub(crate) fn push(&mut self, word: u32) {
-        if self.fifo.len() == FIFO_CAPACITY {
+        if self.fifo_depth() as usize >= FIFO_CAPACITY {
             self.status |= 1 << 5;
             return;
         }
@@ -302,6 +354,7 @@ impl Vpu {
         let mem: &mut [u8] = &mut vram.borrow_mut();
         let opcode = self.command[0] as u8;
         let p = self.command[1..].to_vec();
+        self.work_cycles = 0;
         match opcode {
             0x04 if p.len() == 3 => {
                 let flags = p[0];
@@ -385,6 +438,21 @@ impl Vpu {
             0x01 | 0x02 | 0x03 | 0x10 | 0x11 | 0x13 | 0x15 => self.status |= 1 << 3,
             _ => self.status |= 1 << 3,
         }
+        if let Some(timer) = &self.timer {
+            let clear_pixels = if opcode == 0x04 && p.len() == 3 {
+                let (w, h) = self.target.size();
+                (w * h) as u64 * u64::from(p[0] & 3).count_ones() as u64
+            } else {
+                0
+            };
+            let words = p.len() + 1;
+            let cycles = if self.work_cycles != 0 {
+                self.work_cycles
+            } else {
+                vpu_command_cycles(opcode, words, clear_pixels)
+            };
+            timer.schedule(words as u32, cycles);
+        }
         self.expected = None;
         self.command.clear();
     }
@@ -417,6 +485,8 @@ impl Vpu {
         if max_x < min_x as i32 || max_y < min_y as i32 {
             return;
         }
+        let bbox = (max_x as u64 - min_x as u64 + 1) * (max_y as u64 - min_y as u64 + 1);
+        let mut covered = 0u64;
         for py in min_y..=max_y as usize {
             for px in min_x..=max_x as usize {
                 let px_i = px as i32;
@@ -432,6 +502,7 @@ impl Vpu {
                 if !inside {
                     continue;
                 }
+                covered += 1;
                 let d = ((w0 * z[0] as i64 + w1 * z[1] as i64 + w2 * z[2] as i64) / area) as i32;
                 // The Z word is compared and written as a signed integer.
                 if d < target.depth_bits(mem, px, py) as i32 {
@@ -440,6 +511,7 @@ impl Vpu {
                 }
             }
         }
+        self.work_cycles += vpu_raster_cycles(PixelShader::Flat, bbox, covered);
     }
 
     fn draw_transformed_triangle(&mut self, mem: &mut [u8], p: &[u32]) {
@@ -551,13 +623,14 @@ impl Vpu {
                 );
             }
         }
-        let mut polygon = vertices.to_vec();
-        for plane in 0..6 {
-            polygon = clip_polygon(polygon, plane);
-            if polygon.len() < 3 {
-                return;
-            }
-        }
+        let lit = match (self.lighting_enabled, mode) {
+            (true, 1) => Some(false),
+            (true, 2) => Some(true),
+            _ => None,
+        };
+        let Some(polygon) = self.clip_triangle(vertices, lit) else {
+            return;
+        };
         let flat_color = vertices[0].color;
         for i in 1..polygon.len() - 1 {
             self.rasterize_textured_triangle(
@@ -654,13 +727,14 @@ impl Vpu {
                 );
             }
         }
-        let mut polygon = vertices.to_vec();
-        for plane in 0..6 {
-            polygon = clip_polygon(polygon, plane);
-            if polygon.len() < 3 {
-                return;
-            }
-        }
+        let lit = match (self.lighting_enabled, mode) {
+            (true, 1) => Some(false),
+            (true, 2) => Some(true),
+            _ => None,
+        };
+        let Some(polygon) = self.clip_triangle(vertices, lit) else {
+            return;
+        };
         let flat_color = vertices[0].color;
         for i in 1..polygon.len() - 1 {
             self.rasterize_textured_triangle(
@@ -810,6 +884,8 @@ impl Vpu {
         if maxx < minx as i32 || maxy < miny as i32 {
             return;
         }
+        let bbox = (maxx as u64 - minx as u64 + 1) * (maxy as u64 - miny as u64 + 1);
+        let mut covered = 0u64;
         for y in miny..=maxy as usize {
             for x in minx..=maxx as usize {
                 let weights = [
@@ -823,6 +899,7 @@ impl Vpu {
                 {
                     continue;
                 }
+                covered += 1;
                 let b = weights.map(|w| w / area);
                 let z = b[0] * depth[0] + b[1] * depth[1] + b[2] * depth[2];
                 if z < 0.0 || z > 1.0 || z >= f32::from_bits(target.depth_bits(mem, x, y)) {
@@ -858,6 +935,12 @@ impl Vpu {
                 target.write_pixel(mem, x, y, rgba);
             }
         }
+        let shader = if mode == 2 {
+            PixelShader::TexturedGouraud
+        } else {
+            PixelShader::Textured
+        };
+        self.work_cycles += vpu_raster_cycles(shader, bbox, covered);
     }
 
     fn draw_transformed_triangle_impl(&mut self, mem: &mut [u8], p: &[u32], has_normal: bool) {
@@ -946,13 +1029,10 @@ impl Vpu {
             }
         }
         let flat_color = vertices[0].color;
-        let mut polygon = vertices.to_vec();
-        for plane in 0..6 {
-            polygon = clip_polygon(polygon, plane);
-            if polygon.len() < 3 {
-                return;
-            }
-        }
+        let lit = (has_normal && self.lighting_enabled).then_some(self.shading_mode != 0);
+        let Some(polygon) = self.clip_triangle(vertices, lit) else {
+            return;
+        };
         for i in 1..polygon.len() - 1 {
             let tri = [polygon[0], polygon[i], polygon[i + 1]];
             let color = if self.shading_mode == 0 {
@@ -1022,6 +1102,8 @@ impl Vpu {
         if max_x < min_x as i32 || max_y < min_y as i32 {
             return;
         }
+        let bbox = (max_x as u64 - min_x as u64 + 1) * (max_y as u64 - min_y as u64 + 1);
+        let mut covered = 0u64;
         for y in min_y..=max_y as usize {
             for x in min_x..=max_x as usize {
                 let px = x as f32 + 0.5;
@@ -1035,6 +1117,7 @@ impl Vpu {
                 if !inside {
                     continue;
                 }
+                covered += 1;
                 let bary = weights.map(|weight| weight / area);
                 let z = bary[0] * depth[0] + bary[1] * depth[1] + bary[2] * depth[2];
                 if z < 0.0 || z > 1.0 || z >= f32::from_bits(target.depth_bits(mem, x, y)) {
@@ -1059,6 +1142,12 @@ impl Vpu {
                 target.write_pixel(mem, x, y, rgba);
             }
         }
+        let shader = if flat.is_some() {
+            PixelShader::Flat
+        } else {
+            PixelShader::Gouraud
+        };
+        self.work_cycles += vpu_raster_cycles(shader, bbox, covered);
     }
 }
 

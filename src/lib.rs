@@ -23,6 +23,7 @@ pub mod devices {
     pub mod dmac {
         pub mod dmac;
     }
+    pub mod gpu_timing;
     pub mod ram;
     pub mod irqc {
         pub mod irqc;

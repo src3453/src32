@@ -369,7 +369,9 @@ fn main() {
     connect_bmc_dmac(&mut bus);
     let sound = cpt32::devices::sgu::sgu::connect_sound_with_version(&mut bus, sgu_version);
     let (sgus, si22) = (sound.sgus, sound.si22);
-    let vdp = cpt32::devices::vdp::vdp::connect_vdp_with_vram_size(&mut bus, vram_size);
+    let gpu_timing = cpt32::devices::gpu_timing::gpu_timing_from_config(Path::new("config.yaml"))
+        .expect("Invalid gpu_timing configuration");
+    let vdp = cpt32::devices::vdp::vdp::connect_vdp_with_timing(&mut bus, vram_size, gpu_timing);
     connect_idc_from_config(&mut bus).expect("Invalid disk configuration");
     cpt32::devices::expansion::load_expansion_cards(Path::new("config.yaml"), &mut bus)
         .expect("Invalid expansion-card configuration");

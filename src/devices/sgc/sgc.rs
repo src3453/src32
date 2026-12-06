@@ -4,6 +4,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
+use crate::devices::gpu_timing::{ClipBox, CommandTimer, sgc_command_cycles};
+
 use crate::devices::vdp::chr_rom::{lookup_row, UNIFONT_BMP_ROM};
 
 pub const SGC_MMIO_BASE: u32 = 0x8001_0000;
@@ -64,6 +66,8 @@ pub struct Sgc {
     surface_stride: u32,
     clip_min: u32,
     clip_max: u32,
+    /// RTL cycle accounting (`gpu_timing: rtl`); `None` runs commands in zero time.
+    timer: Option<CommandTimer>,
 }
 
 impl Sgc {
@@ -88,7 +92,22 @@ impl Sgc {
             surface_stride: 0,
             clip_min: 0,
             clip_max: u32::MAX,
+            timer: None,
         }
+    }
+
+    /// Charge every command the cycles the RTL needs, on the bus clock.
+    pub fn enable_timing(&mut self, clock: Rc<Cell<u64>>) {
+        self.timer = Some(CommandTimer::new(clock));
+    }
+
+    pub(crate) fn timing_enabled(&self) -> bool {
+        self.timer.is_some()
+    }
+
+    /// FIFO words visible to the guest: the partial command plus the commands that have not started.
+    fn fifo_depth(&self) -> u32 {
+        self.fifo.borrow().len() as u32 + self.timer.as_ref().map_or(0, |t| t.queued_words())
     }
 
     /// Native plane size selected by the RESOLUTION register.
@@ -381,6 +400,16 @@ impl Sgc {
             for word in words.iter_mut().take(length) {
                 *word = fifo.pop_front().expect("FIFO length checked");
             }
+            if let Some(timer) = &self.timer {
+                let clip = self.clip();
+                let bounds = ClipBox {
+                    x0: clip.x0,
+                    y0: clip.y0,
+                    x1: clip.x1,
+                    y1: clip.y1,
+                };
+                timer.schedule(length as u32, sgc_command_cycles(&words[..length], bounds));
+            }
             match opcode {
                 OP_SET_COLOR => {
                     let reserved = if self.index8 { 0x00ff_ff00 } else { 0x00ff_ffc0 };
@@ -491,13 +520,15 @@ impl Sgc {
 
     pub fn read_register(&self, addr: u32) -> u8 {
         let aligned = addr & !3;
-        let fifo_len = self.fifo.borrow().len() as u32;
+        let fifo_len = self.fifo_depth();
         let value = match aligned {
             0x00 => 0x5347_4331,
             0x04 => self.enabled as u32,
             0x08 => {
                 (self.status.get() & !STATUS_BUSY)
-                    | if self.enabled && fifo_len != 0 {
+                    | if self.enabled
+                        && (fifo_len != 0 || self.timer.as_ref().is_some_and(|t| t.is_busy()))
+                    {
                         STATUS_BUSY
                     } else {
                         0
@@ -587,6 +618,10 @@ impl Sgc {
                         self.fifo.borrow_mut().clear();
                         self.fifo_write_latch = 0;
                         self.fifo_write_mask = 0;
+                        // FIFO_CLEAR also aborts the command in flight.
+                        if let Some(timer) = &self.timer {
+                            timer.reset();
+                        }
                     }
                     if value & !1 != 0 {
                         self.set_error(STATUS_INVALID_CONFIG);
@@ -627,8 +662,9 @@ impl Sgc {
             let word = self.fifo_write_latch;
             self.fifo_write_latch = 0;
             self.fifo_write_mask = 0;
+            let queued = self.timer.as_ref().map_or(0, |t| t.queued_words()) as usize;
             let mut fifo = self.fifo.borrow_mut();
-            if fifo.len() == FIFO_CAPACITY {
+            if fifo.len() + queued >= FIFO_CAPACITY {
                 self.set_error(STATUS_FIFO_FULL);
             } else {
                 fifo.push_back(word);
@@ -652,6 +688,9 @@ impl Sgc {
         self.output_gp = 1;
         self.status.set(0);
         self.fifo.borrow_mut().clear();
+        if let Some(timer) = &self.timer {
+            timer.reset();
+        }
         self.fifo_write_latch = 0;
         self.fifo_write_mask = 0;
         self.color_index.set(0);

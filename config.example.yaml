@@ -13,6 +13,10 @@
 #  model: exact      # off, simple (average cost) or exact (clock-accurate)
 #  clock_mhz: 48     # 1..166; clocks both the SDRAM and the CPU
 
+# SGC/VPU execution time (doc/spec_gpu_timing.md). Commands still draw at once;
+# with rtl, BUSY and the FIFO registers follow the cycle counts measured on the RTL.
+#gpu_timing: rtl   # off (default) or rtl
+
 # Log verbosity: trace, debug, info, warn, error, or off (default: info).
 # logging:
 #   level: debug
