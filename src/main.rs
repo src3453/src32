@@ -2998,7 +2998,13 @@ impl ApplicationHandler for GuiApp {
                 if now < self.next_frame_deadline {
                     return;
                 }
-                self.next_frame_deadline = now + FRAME_INTERVAL;
+                // Advance from the previous deadline, not from `now`: a late wakeup
+                // must not stretch the average rate below FRAME_RATE, because audio is
+                // produced as a fixed sample count per frame. Re-sync after a long stall.
+                self.next_frame_deadline += FRAME_INTERVAL;
+                if self.next_frame_deadline + FRAME_INTERVAL * 3 < now {
+                    self.next_frame_deadline = now + FRAME_INTERVAL;
+                }
                 let mut profile = self
                     .frame_profiler
                     .as_ref()
