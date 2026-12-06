@@ -12,3 +12,10 @@
 - 検証: `cargo test --lib devices::sgc`、`python -m unittest discover -s foundation/tests/sgc`（`FND_MM=nommu` も）。ゲストの `sgccheck i`（表示）と `ic`（引数検査だけ、終了する）。
 - **未解決の懸念（guisrv を SGC へ移す前に決める）**: SGC の FIFO は VDP tick（フレームに 1 回）に最大 256 語を消費する。GLYPH は 4 語なので 1 フレームに約 60 文字、RECT は 5 語。窓ごとに描画先を切り替えるには BUSY が解けるのを待つので、窓 1 枚につき 1 フレームかかる。端末窓（64×20 字）の再描画は 20 フレーム以上になり、CPU のソフト描画より遅い可能性が高い。FIFO を 1 tick で消費する語数の増加（またはコマンドごとに即時実行）が前提になる。
 - まだ: `FB_BLIT` の COPY は fb0 内のみ（窓プールからの複写がない）、libsgc の 8 ビット色、guisrv の移行、RTL。
+
+## 第3段: FIFO を即時実行にした（速度対策）
+
+- 前段の懸念（フレーム 1 回・256 語）への対策として、SGC は**コマンドの最後の語が届いた時点（enable した時点も）で実行する**。FIFO に残るのは途中までのコマンドだけで、FIFO_FULL は enable=0 で保持している間だけ起こる。`tick` は同じ処理を呼ぶだけで残した。BUSY は途中コマンドがある間だけ立つので、窓ごとの描画先の切り替えにフレーム待ちは要らない。
+- テストの前提が変わった箇所: Rust の FIFO 満杯テストは enable=0 で行う。`foundation/tests/sgc/guest.c` の「FIFO を満杯にして WOULD_BLOCK」は、264 語が一度に通ることの確認へ変えた。`fnd_sgc_submit` は 256 語ずつ分けて何度も書くので、以前は 256 語で止まっていた。
+- `foundation/tests/chip8` の `test_devices_and_held_keys` はこの変更の前から失敗している（キー入力の混ざりで `echo` が `12echo` になる）。
+- RTL には SGC がないので影響しない（確認済みではなく、FPGA 版は SGC 未実装という前提）。

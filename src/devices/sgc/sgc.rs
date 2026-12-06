@@ -541,6 +541,7 @@ impl Sgc {
                         self.set_error(STATUS_INVALID_CONFIG);
                     }
                     self.enabled = value & 1 != 0;
+                    self.tick();
                 }
             }
             0x08 => self
@@ -632,6 +633,10 @@ impl Sgc {
             } else {
                 fifo.push_back(word);
             }
+            drop(fifo);
+            // The rasterizer outruns the bus: a command runs as soon as its
+            // last word arrives, so the FIFO only holds a partial command.
+            self.tick();
         }
     }
 
@@ -1138,6 +1143,22 @@ mod tests {
         assert_eq!(read_word(&sgc, 0x48), u32::MAX);
     }
 
+    #[test]
+    fn long_command_streams_run_without_waiting_for_a_frame() {
+        let mut sgc = enabled_sgc();
+        sgc.write_register(0x1f, 1);
+        // 400 rectangles (2000 words) in one go: far more than the FIFO holds.
+        push_word(&mut sgc, 0x0100_0001);
+        for i in 0..400u32 {
+            push_word(&mut sgc, 0x1100_0000);
+            for v in [i, 0, i + 1, 1] {
+                push_word(&mut sgc, v);
+            }
+        }
+        assert_eq!(read_word(&sgc, 0x08) & (STATUS_FIFO_FULL | STATUS_BUSY), 0);
+        assert_eq!(sgc.render_frame()[399], [240, 20, 10, 255]);
+    }
+
     fn set_word(sgc: &mut Sgc, offset: u32, value: u32) {
         for (lane, byte) in value.to_be_bytes().into_iter().enumerate() {
             sgc.write_register(offset + lane as u32, byte);
@@ -1178,8 +1199,8 @@ mod tests {
         push_word(&mut sgc, 2);
         push_word(&mut sgc, 3);
 
-        assert_eq!(read_word(&sgc, 0x24), 0x0006_00fa);
-        sgc.tick();
+        // The command ran when its last word arrived; no tick is needed.
+        assert_eq!(read_word(&sgc, 0x24), 0x0000_0100);
         let frame = sgc.render_frame();
         assert_eq!(frame[1 * 320], [240, 20, 10, 255]);
         assert_eq!(frame[2 * 320 + 1], [240, 20, 10, 255]);
@@ -1296,6 +1317,7 @@ mod tests {
     #[test]
     fn fifo_overflow_is_sticky_and_dropped_word_does_not_change_accepted_commands() {
         let mut sgc = enabled_sgc();
+        sgc.write_register(0x07, 0); // disabled: the FIFO holds its words
         for _ in 0..FIFO_CAPACITY {
             push_word(&mut sgc, 0xff00_0000);
         }

@@ -452,7 +452,7 @@ close（強制終了を含む）は従来通り全chを消音・停止します�
 
 - WRITE 付き open でレジスタ（CONTROL、SAT_BASE、SPRITE_COUNT、OUTPUT_GP）を保存し、SGC を soft reset して有効化します（FIFO 空、描画面は透明、出力 GP 1、現在色0）。最後の参照が閉じる（正常終了・fault・kill・ハンドル確保失敗を含む）と、soft reset で FIFO と描画済み画素を捨て、保存したレジスタを戻します。READ だけの open は SGC を変更しません。
 - `ST_WRITE` は SGC の FIFO word 列（big-endian、[SGC §7](spec_SGC.md)）を投入します。長さは4の倍数で、そうでなければ BAD_ARG。FIFO の空きに入る分だけ（word 単位）を投入し、`a0` に投入した byte 数を返します。要求より少ない場合があります（短い書き込み）。空きがなければ WOULD_BLOCK で、待ちません。コマンドの途中でも分割して投入できます。コマンドの内容はカーネルが検査せず、不正なコマンドは SGC の FIFO_ERROR になります。
-- FIFO は VDP の1フレームにつき1回、完全なコマンドが消費されます（最大256 word で、満杯でも描画は進みます）。描画面はフレームをまたいで保持されるので、変化した部分だけを送れます。
+- FIFO のコマンドは、最後の word が届いた時点で実行されます（[SGC 仕様 §6](spec_SGC.md)）。1 回の書き込みは FIFO の大きさ（256 word）で切られますが、続けて何度でも書けます。残るのは途中までのコマンドだけです。描画面はフレームをまたいで保持されるので、変化した部分だけを送れます。
 - `ST_STAT` は DEVICE、mode `0x0036`、size 0（READ だけなら READ_ONLY）。`ST_SYNC` は即時成功で描画完了を保証しません。`ST_READ`、`ST_SEEK`、`ST_TRUNCATE` は UNSUPPORTED。
 
 | op | 名前 | 要求 | 応答 |
