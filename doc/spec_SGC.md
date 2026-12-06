@@ -79,12 +79,17 @@ SGC MMIO baseは `0x80010000`、sizeは64 KiB。レジスタは32-bit big-endian
 | `0x0028` | FIFO_CONTROL | RW | bit0 FIFO clear pulse |
 | `0x002C` | SURFACE_BASE | RW | コマンドを描く面のVRAM相対byte offset（4の倍数、reset値`0x658000`） |
 | `0x0030` | DISPLAY_BASE | RW | 表示する面のVRAM相対byte offset（4の倍数、reset値`0x658000`） |
+| `0x0034` | SURFACE_FORMAT | RW | 描画面と表示面の画素形式。0=RGBA8888（reset値）、1=INDEX8。他の値は現在値を維持しINVALID_CONFIGを記録。変更すると現在の`SURFACE_BASE`と`DISPLAY_BASE`の面を（新しい形式の大きさで）0に戻す |
 
 FIFOは最大256 wordを保持する。FIFO_DATAへの書込みは、空きがない場合にバスを待たせず、そのwordを破棄してFIFO_FULLをstickyに記録する。SGCは各VDP `tick`でFIFO内の完全なコマンドを投入順に消費し、CONTROLのenable=0では内容を保持する。STATUSのBUSYはenable中にFIFOにwordが残っている場合に立つ。soft resetまたはFIFO clearはFIFOと未完コマンドを破棄する。FIFO clear時にFIFO wordまたは書込み途中のbyte laneが残っていればFIFO_ERRORを記録する。FIFO clearは既に描画したコマンド画素を消去しない。soft resetはFIFO、未完word latchを消去し、`SURFACE_BASE`と`DISPLAY_BASE`をreset値に戻してその面（320×240）を透明にする。それ以外のVRAMは変更しない。
 
 コマンド画素はVRAM上の描画面に保持され、後続コマンドが不透明画素を上書きする。描画面は`SURFACE_BASE`から始まる`RESOLUTION`の解像度のRGBA8888で、画素はメモリ上でR, G, B, Aの順、strideは`width * 4`、大きさは320×240で300 KiB、640×480で1200 KiBである。A=0は透明で、CPUとDMACは描画面を通常のVRAMとして読み書きできる。FIFOコマンドは`SURFACE_BASE`の面に描き、VDPへは`DISPLAY_BASE`の面（同じ形式と大きさ）を出す。どちらを変えても面の内容は変えず、直ちに反映する。整列していないかVRAMに収まらない`SURFACE_BASE`ではINVALID_CONFIGを記録し、コマンドは消費するが画素を捨てる。`DISPLAY_BASE`が同様に不正な場合はINVALID_CONFIGを記録し、描画面を出力しない（spriteは出力する）。リセット時の面（`0x658000`〜、640×480で末尾`0x784000`）はVPUの既定ターゲット（[VPU仕様 §5.1](spec_VPU.md)）と重ならない。各frameでspriteを再ラスタライズしてからこのplaneを重ねる。`RESOLUTION`を変更すると座標系をまたいで画素を保持できないため、現在の`SURFACE_BASE`と`DISPLAY_BASE`の面は透明に戻る（FIFOは保持する）。SGC disabled中はFIFOを消費せず、描画planeも出力しない。
 
-RESET後はSGC disabled、sprite count=0、SAT base=0、output GP=1、`RESOLUTION`=0、`SURFACE_BASE`=`DISPLAY_BASE`=`0x658000`、FIFO空、status clear、描画plane透明。reserved control bitは0を書き、1を書いた場合はINVALID_CONFIGを記録する。設定値は即時反映し、frame latch/double bufferingは初版に含めない。
+RESET後はSGC disabled、sprite count=0、SAT base=0、output GP=1、`RESOLUTION`=0、`SURFACE_BASE`=`DISPLAY_BASE`=`0x658000`、`SURFACE_FORMAT`=0、FIFO空、status clear、描画plane透明。reserved control bitは0を書き、1を書いた場合はINVALID_CONFIGを記録する。設定値は即時反映し、frame latch/double bufferingは初版に含めない。
+
+### INDEX8 面
+
+`SURFACE_FORMAT`=1のとき、描画面と表示面は1画素1 byteのCLUT indexで、strideは`width`、大きさは320×240で75 KiB、640×480で300 KiBである（RGBA8888の1/4。既定の8 MiBでも640×480の面を複数置ける）。index 0は透明で、`SET_COLOR`は`bit7:0`のindex（0〜255、`bit23:8`は0）を取り、色を0にしたコマンドは面の画素を0（透明）に書く。`SCREEN_FILL`も同様で、色0なら面全体が透明になる。それ以外の画素規則（clip、LINE、RECT、TRIANGLE、ELLIPSE、GLYPH）はRGBA8888と同じで、書き込む値がindexになるだけである。表示するときは各index（0以外）をVDPのCLUT（256色）で引いて不透明にし、spriteの上に重ねる。CLUTはGP・SGC共有で、spriteが使うのは先頭64色のままである。RGBA8888のときの`SET_COLOR`は従来どおり`bit5:0`（0〜63）である。`SURFACE_BASE`とINDEX8の面は4の倍数で整列し、VRAMに収まる必要がある。CPUとDMACは面を通常のVRAMとして読み書きでき、INDEX8の面はVDPのINDEX8ビットマップ（640×480は[VDP仕様](spec_VDP.md)のモード3）と同じ並びなので、DMACのBitBltでビットマップへ複写できる。
 
 ### ダブルバッファ
 

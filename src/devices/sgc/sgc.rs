@@ -56,6 +56,8 @@ pub struct Sgc {
     surface_base: u32,
     /// VRAM byte offset of the surface composited to the screen (DISPLAY_BASE).
     display_base: u32,
+    /// SURFACE_FORMAT: false = RGBA8888, true = INDEX8 (0 transparent).
+    index8: bool,
 }
 
 impl Sgc {
@@ -74,6 +76,7 @@ impl Sgc {
             hi_res: false,
             surface_base: SGC_DEFAULT_SURFACE_BASE,
             display_base: SGC_DEFAULT_SURFACE_BASE,
+            index8: false,
         }
     }
 
@@ -120,9 +123,25 @@ impl Sgc {
     /// aligned or does not fit in VRAM.
     fn surface_range(&self, base: u32, vram_len: usize) -> Option<std::ops::Range<usize>> {
         let start = base as usize;
-        let bytes = (self.frame_width() * self.frame_height()) as usize * 4;
+        let bytes = (self.frame_width() * self.frame_height()) as usize * self.bytes_per_pixel();
         let end = start.checked_add(bytes)?;
         (start % 4 == 0 && end <= vram_len).then_some(start..end)
+    }
+
+    fn bytes_per_pixel(&self) -> usize {
+        if self.index8 {
+            1
+        } else {
+            4
+        }
+    }
+
+    fn set_index8(&mut self, index8: bool) {
+        if self.index8 == index8 {
+            return;
+        }
+        self.index8 = index8;
+        self.clear_surface();
     }
 
     fn clear_surface(&self) {
@@ -254,9 +273,18 @@ impl Sgc {
             self.set_error(STATUS_INVALID_CONFIG);
             return output;
         };
-        for (out, src) in output.iter_mut().zip(vram[range].chunks_exact(4)) {
-            if src[3] != 0 {
-                *out = [src[0], src[1], src[2], src[3]];
+        if self.index8 {
+            for (out, &index) in output.iter_mut().zip(&vram[range]) {
+                if index != 0 {
+                    let clut = CLUT_START + index as usize * 3;
+                    *out = [vram[clut], vram[clut + 1], vram[clut + 2], 255];
+                }
+            }
+        } else {
+            for (out, src) in output.iter_mut().zip(vram[range].chunks_exact(4)) {
+                if src[3] != 0 {
+                    *out = [src[0], src[1], src[2], src[3]];
+                }
             }
         }
         output
@@ -273,7 +301,7 @@ impl Sgc {
         let mut discarded = Vec::new();
         if range.is_none() && !fifo.is_empty() {
             self.set_error(STATUS_INVALID_CONFIG);
-            discarded = vec![0; (width * height) as usize * 4];
+            discarded = vec![0; (width * height) as usize * self.bytes_per_pixel()];
         }
         loop {
             let Some(&header) = fifo.front() else { break };
@@ -294,18 +322,18 @@ impl Sgc {
             }
             match opcode {
                 OP_SET_COLOR => {
-                    if header & 0x00ff_ffc0 != 0 {
+                    let reserved = if self.index8 { 0x00ff_ff00 } else { 0x00ff_ffc0 };
+                    if header & reserved != 0 {
                         self.set_error(STATUS_FIFO_ERROR);
                     } else {
-                        self.color_index.set((header & 0x3f) as u8);
+                        self.color_index.set(header as u8 & if self.index8 { 0xff } else { 0x3f });
                     }
                 }
                 OP_SCREEN_FILL => {
                     if header & 0x00ff_ffff != 0 {
                         self.set_error(STATUS_FIFO_ERROR);
                     } else {
-                        let color = color_rgba(&vram, self.color_index.get());
-                        surface(&mut vram, &range, &mut discarded).fill(color);
+                        self.paint(&mut vram, &range, &mut discarded, Paint::Fill);
                     }
                 }
                 OP_LINE | OP_RECT => {
@@ -317,15 +345,12 @@ impl Sgc {
                         self.set_error(STATUS_FIFO_ERROR);
                         continue;
                     };
-                    let color = color_rgba(&vram, self.color_index.get());
                     if opcode == OP_LINE {
-                        let pixels = surface(&mut vram, &range, &mut discarded);
-                        draw_line(pixels, width, height, coords, color);
+                        self.paint(&mut vram, &range, &mut discarded, Paint::Line(coords));
                     } else if coords[2] <= coords[0] || coords[3] <= coords[1] {
                         self.set_error(STATUS_FIFO_ERROR);
                     } else {
-                        let pixels = surface(&mut vram, &range, &mut discarded);
-                        draw_rect(pixels, width, height, coords, color);
+                        self.paint(&mut vram, &range, &mut discarded, Paint::Rect(coords));
                     }
                 }
                 OP_TRIANGLE => {
@@ -337,9 +362,7 @@ impl Sgc {
                         self.set_error(STATUS_FIFO_ERROR);
                         continue;
                     };
-                    let color = color_rgba(&vram, self.color_index.get());
-                    let pixels = surface(&mut vram, &range, &mut discarded);
-                    if !draw_triangle(pixels, width, height, coords, color) {
+                    if !self.paint(&mut vram, &range, &mut discarded, Paint::Triangle(coords)) {
                         self.set_error(STATUS_FIFO_ERROR);
                     }
                 }
@@ -354,15 +377,8 @@ impl Sgc {
                         self.set_error(STATUS_FIFO_ERROR);
                         continue;
                     }
-                    let color = color_rgba(&vram, self.color_index.get());
-                    draw_ellipse(
-                        surface(&mut vram, &range, &mut discarded),
-                        width,
-                        height,
-                        coords,
-                        color,
-                        opcode == OP_FILL_ELLIPSE,
-                    );
+                    let paint = Paint::Ellipse(coords, opcode == OP_FILL_ELLIPSE);
+                    self.paint(&mut vram, &range, &mut discarded, paint);
                 }
                 OP_GLYPH => {
                     if header & 0x00ff_ffff != 0
@@ -376,9 +392,8 @@ impl Sgc {
                     let code_unit = words[1] as u16;
                     let x0 = words[2] as u16 as i16 as i32;
                     let y0 = words[3] as u16 as i16 as i32;
-                    let color = color_rgba(&vram, self.color_index.get());
-                    let pixels = surface(&mut vram, &range, &mut discarded);
-                    draw_glyph(pixels, width, height, code_unit, x0, y0, color);
+                    let paint = Paint::Glyph(code_unit, x0, y0);
+                    self.paint(&mut vram, &range, &mut discarded, paint);
                 }
                 OP_NOP => {
                     if header & 0x00ff_ffff != 0 {
@@ -387,6 +402,29 @@ impl Sgc {
                 }
                 _ => self.set_error(STATUS_FIFO_ERROR),
             }
+        }
+    }
+
+    /// Draws one primitive with the current color into the command surface in
+    /// its format. Returns false for a degenerate triangle.
+    fn paint(
+        &self,
+        vram: &mut [u8],
+        range: &Option<std::ops::Range<usize>>,
+        discarded: &mut [u8],
+        paint: Paint,
+    ) -> bool {
+        let (width, height) = (self.frame_width(), self.frame_height());
+        if self.index8 {
+            let color = self.color_index.get();
+            let pixels = match range {
+                Some(range) => &mut vram[range.clone()],
+                None => discarded,
+            };
+            paint.run(pixels, width, height, color)
+        } else {
+            let color = color_rgba(vram, self.color_index.get());
+            paint.run(surface(vram, range, discarded), width, height, color)
         }
     }
 
@@ -413,6 +451,7 @@ impl Sgc {
             0x28 => 0,
             0x2c => self.surface_base,
             0x30 => self.display_base,
+            0x34 => self.index8 as u32,
             _ => 0,
         };
         let shift = (3 - (addr & 3)) * 8;
@@ -489,6 +528,19 @@ impl Sgc {
             }
             0x2c => Self::write_u32_byte(&mut self.surface_base, addr, value),
             0x30 => Self::write_u32_byte(&mut self.display_base, addr, value),
+            0x34 => {
+                if addr & 3 != 3 {
+                    if value != 0 {
+                        self.set_error(STATUS_INVALID_CONFIG);
+                    }
+                } else {
+                    match value {
+                        0 => self.set_index8(false),
+                        1 => self.set_index8(true),
+                        _ => self.set_error(STATUS_INVALID_CONFIG),
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -530,11 +582,35 @@ impl Sgc {
         self.hi_res = false;
         self.surface_base = SGC_DEFAULT_SURFACE_BASE;
         self.display_base = SGC_DEFAULT_SURFACE_BASE;
+        self.index8 = false;
         self.clear_surface();
     }
 
     fn set_error(&self, bit: u32) {
         self.status.set(self.status.get() | bit);
+    }
+}
+
+enum Paint {
+    Fill,
+    Line([i32; 6]),
+    Rect([i32; 6]),
+    Triangle([i32; 6]),
+    Ellipse([i32; 6], bool),
+    Glyph(u16, i32, i32),
+}
+
+impl Paint {
+    fn run<P: Copy>(self, pixels: &mut [P], width: i32, height: i32, color: P) -> bool {
+        match self {
+            Paint::Fill => pixels.fill(color),
+            Paint::Line(c) => draw_line(pixels, width, height, c, color),
+            Paint::Rect(c) => draw_rect(pixels, width, height, c, color),
+            Paint::Triangle(c) => return draw_triangle(pixels, width, height, c, color),
+            Paint::Ellipse(c, filled) => draw_ellipse(pixels, width, height, c, color, filled),
+            Paint::Glyph(code, x, y) => draw_glyph(pixels, width, height, code, x, y, color),
+        }
+        true
     }
 }
 
@@ -567,7 +643,7 @@ fn color_rgba(vram: &[u8], index: u8) -> [u8; 4] {
     [vram[offset], vram[offset + 1], vram[offset + 2], 255]
 }
 
-fn draw_line(pixels: &mut [[u8; 4]], width: i32, height: i32, coords: [i32; 6], color: [u8; 4]) {
+fn draw_line<P: Copy>(pixels: &mut [P], width: i32, height: i32, coords: [i32; 6], color: P) {
     let (mut x0, mut y0, x1, y1) = (coords[0], coords[1], coords[2], coords[3]);
     let dx = (x1 - x0).abs();
     let sx = if x0 < x1 { 1 } else { -1 };
@@ -591,7 +667,7 @@ fn draw_line(pixels: &mut [[u8; 4]], width: i32, height: i32, coords: [i32; 6], 
     }
 }
 
-fn draw_rect(pixels: &mut [[u8; 4]], width: i32, height: i32, coords: [i32; 6], color: [u8; 4]) {
+fn draw_rect<P: Copy>(pixels: &mut [P], width: i32, height: i32, coords: [i32; 6], color: P) {
     let x0 = coords[0].clamp(0, width);
     let y0 = coords[1].clamp(0, height);
     let x1 = coords[2].clamp(0, width);
@@ -607,12 +683,12 @@ fn edge(a: (i32, i32), b: (i32, i32), p: (i32, i32)) -> i64 {
     (b.0 - a.0) as i64 * (p.1 - a.1) as i64 - (b.1 - a.1) as i64 * (p.0 - a.0) as i64
 }
 
-fn draw_triangle(
-    pixels: &mut [[u8; 4]],
+fn draw_triangle<P: Copy>(
+    pixels: &mut [P],
     width: i32,
     height: i32,
     coords: [i32; 6],
-    color: [u8; 4],
+    color: P,
 ) -> bool {
     let a = (coords[0], coords[1]);
     let b = (coords[2], coords[3]);
@@ -650,12 +726,12 @@ fn draw_triangle(
 /// Integer samples of rx/ry ellipse. Outline is the inside pixels having at
 /// least one outside four-neighbor in the UNCLIPPED ellipse. No floating point,
 /// and clipping does not manufacture an outline along the display boundary.
-fn draw_ellipse(
-    pixels: &mut [[u8; 4]],
+fn draw_ellipse<P: Copy>(
+    pixels: &mut [P],
     width: i32,
     height: i32,
     coords: [i32; 6],
-    color: [u8; 4],
+    color: P,
     filled: bool,
 ) {
     let (cx, cy, rx, ry) = (coords[0], coords[1], coords[2], coords[3]);
@@ -686,14 +762,14 @@ fn draw_ellipse(
     }
 }
 
-fn draw_glyph(
-    pixels: &mut [[u8; 4]],
+fn draw_glyph<P: Copy>(
+    pixels: &mut [P],
     width: i32,
     height: i32,
     code_unit: u16,
     x0: i32,
     y0: i32,
-    color: [u8; 4],
+    color: P,
 ) {
     for row in 0..16 {
         let bits = lookup_row(UNIFONT_BMP_ROM, code_unit, row).expect("row is in glyph bounds");
@@ -705,7 +781,7 @@ fn draw_glyph(
     }
 }
 
-fn put_pixel(pixels: &mut [[u8; 4]], width: i32, height: i32, x: i32, y: i32, color: [u8; 4]) {
+fn put_pixel<P: Copy>(pixels: &mut [P], width: i32, height: i32, x: i32, y: i32, color: P) {
     if (0..width).contains(&x) && (0..height).contains(&y) {
         pixels[y as usize * width as usize + x as usize] = color;
     }
@@ -874,6 +950,51 @@ mod tests {
         assert_eq!(read_word(&sgc, 0x2c), SGC_DEFAULT_SURFACE_BASE);
         assert_eq!(read_word(&sgc, 0x30), SGC_DEFAULT_SURFACE_BASE);
         assert_eq!(&sgc.vram.borrow()[first..first + 4], &[0; 4]);
+    }
+
+    #[test]
+    fn index8_surface_draws_indices_and_displays_through_the_clut() {
+        let mut sgc = enabled_sgc();
+        sgc.write_register(0x1f, 1); // 640x480
+        sgc.vram.borrow_mut()[CLUT_START + 200 * 3..CLUT_START + 200 * 3 + 3]
+            .copy_from_slice(&[7, 8, 9]);
+        // Format change clears and shrinks the surface to 1 byte per pixel.
+        sgc.vram.borrow_mut()[SGC_DEFAULT_SURFACE_BASE as usize + 640] = 5;
+        sgc.write_register(0x37, 1);
+        assert_eq!(read_word(&sgc, 0x34), 1);
+        assert_eq!(sgc.vram.borrow()[SGC_DEFAULT_SURFACE_BASE as usize + 640], 0);
+        sgc.write_register(0x37, 2);
+        assert_ne!(read_word(&sgc, 0x08) & STATUS_INVALID_CONFIG, 0);
+        assert_eq!(read_word(&sgc, 0x34), 1);
+
+        push_word(&mut sgc, 0x0100_00c8); // color 200 needs 8 bits
+        push_word(&mut sgc, 0x1100_0000);
+        for v in [2, 1, 4, 3] {
+            push_word(&mut sgc, v);
+        }
+        sgc.tick();
+        let base = SGC_DEFAULT_SURFACE_BASE as usize;
+        {
+            let vram = sgc.vram.borrow();
+            assert_eq!(vram[base + 640 + 2], 200);
+            assert_eq!(vram[base + 2 * 640 + 3], 200);
+            assert_eq!(vram[base + 640 + 4], 0);
+            assert_eq!(vram[base + 3 * 640 + 2], 0);
+        }
+        let frame = sgc.render_frame();
+        assert_eq!(frame[640 + 2], [7, 8, 9, 255]);
+        assert_eq!(frame[640 + 4], [0; 4]); // index 0 is transparent
+
+        // Index 0 erases; reserved bits above bit 7 are an error.
+        push_word(&mut sgc, 0x0100_0000);
+        push_word(&mut sgc, 0x1400_0000);
+        push_word(&mut sgc, 0x0100_0100);
+        sgc.tick();
+        assert_ne!(read_word(&sgc, 0x08) & STATUS_FIFO_ERROR, 0);
+        assert!(sgc.render_frame().iter().all(|p| p[3] == 0));
+
+        sgc.write_register(0x07, 3);
+        assert_eq!(read_word(&sgc, 0x34), 0);
     }
 
     fn set_word(sgc: &mut Sgc, offset: u32, value: u32) {
