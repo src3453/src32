@@ -216,7 +216,7 @@ class ShellTests(unittest.TestCase):
             '/> echo a; ; echo b',
             'shell: syntax error: invalid argument (-2)',
             '/> echo a | b',
-            "shell: '|': not supported (-13)",
+            'b: command not found (-10)',
             '/> echo a &',
             "shell: '&': not supported (-13)",
             '/> echo a &&',
@@ -696,6 +696,47 @@ class ShellTests(unittest.TestCase):
         self.assertIn('\nTEXT #0 at 0x00000000 (8 bytes):\n', d4)
         self.assertNotIn('DATA #1', d4)  # -D shows code only
         self.assertNotIn('Segments', d4)  # no structure unless asked
+
+    def test_pipes(self):
+        # §6a: stages run at once; STDOUT of one is STDIN of the next, $? is the last stage's.
+        original = self.disk
+        try:
+            vol = fs2.Volume(bytearray(self.disk))
+            vol.put('/in.txt', b'one\ntwo\nthree\n', mode=0x24)
+            self.disk = bytes(vol.img)
+            rows = self.screen('echo hi | cat\\n', 'cat in.txt | cat | cat > out.txt\\n', 'cat out.txt\\n',
+                               'echo x | cd /\\n', 'echo a |\\n', 'echo a | | cat\\n',
+                               'cat nope | cat; echo $?\\n', step=15)
+        finally:
+            self.disk = original
+        self.assertEqual(rows[len(BANNER):], [
+            '/> echo hi | cat', 'hi',
+            '/> cat in.txt | cat | cat > out.txt',
+            '/> cat out.txt', 'one', 'two', 'three',
+            '/> echo x | cd /', 'cd: built-in command in a pipeline: not supported (-13)',
+            '/> echo a |', 'shell: syntax error: invalid argument (-2)',
+            '/> echo a | | cat', 'shell: syntax error: invalid argument (-2)',
+            '/> cat nope | cat; echo $?', 'cat: nope: not found (-10)', '0',
+            '/>'])
+
+    def test_more_pages(self):
+        # more shows a page, waits for a key and ends at the end of the text; it reads a
+        # file or a pipe, and just copies when STDOUT is redirected.
+        original = self.disk
+        try:
+            vol = fs2.Volume(bytearray(self.disk))
+            vol.put('/n.txt', ''.join(f'line {i}\n' for i in range(1, 11)).encode(), mode=0x24)
+            self.disk = bytes(vol.img)
+            rows = self.screen('more -n 4 n.txt\\n', ' ', '\\n', 'q', 'cat n.txt | more -n 3 > c.txt\\n',
+                               'cat c.txt\\n', step=25)
+        finally:
+            self.disk = original
+        shown = rows[len(BANNER):]
+        self.assertEqual(shown[:5], ['/> more -n 4 n.txt', 'line 1', 'line 2', 'line 3', 'line 4'])
+        self.assertIn('line 8', shown)  # the space key paged on
+        self.assertIn('line 9', shown)  # Enter went on by one row
+        self.assertNotIn('line 10', shown[:20])  # q quit before it
+        self.assertEqual(shown[-11:-1], [f'line {i}' for i in range(1, 11)])  # cat c.txt: a plain copy
 
     def test_waxinfo(self):
         # §10.3 waxinfo: v2, v3 and v4 files on the disk, output redirected to

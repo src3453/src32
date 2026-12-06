@@ -201,7 +201,7 @@ static int32_t var_set(const char *name, uint32_t len, const char *value, uint32
 
 /* ---- lexing (§3) ---- */
 
-enum { TK_WORD, TK_SEMI, TK_AND, TK_OR, TK_IN, TK_OUT, TK_APPEND, TK_ERR, TK_ERR_APPEND, TK_ERR_DUP };
+enum { TK_WORD, TK_SEMI, TK_AND, TK_OR, TK_PIPE, TK_IN, TK_OUT, TK_APPEND, TK_ERR, TK_ERR_APPEND, TK_ERR_DUP };
 enum { SEG_TEXT, SEG_VAR, SEG_SPECIAL };
 
 /* A word is a run of segments: text bytes in pool, or a variable whose name
@@ -386,7 +386,9 @@ static int32_t lex(const char *line, uint32_t len) {
             kind = TK_AND, width = 2;
         } else if (c == '|' && n1 == '|') {
             kind = TK_OR, width = 2;
-        } else if (c == '&' || c == '|' || c == '(' || c == ')' || c == '`') {
+        } else if (c == '|') {
+            kind = TK_PIPE;
+        } else if (c == '&' || c == '(' || c == ')' || c == '`') {
             static char reserved[4] = "'x'";
             reserved[1] = c;
             lex_error = reserved;
@@ -420,7 +422,7 @@ static int32_t lex(const char *line, uint32_t len) {
 
 /* ---- syntax (§4) ---- */
 
-enum { LINK_SEQ, LINK_AND, LINK_OR };
+enum { LINK_SEQ, LINK_AND, LINK_OR, LINK_PIPE };
 
 struct command {
     uint16_t link;          /* how it follows the previous command */
@@ -451,7 +453,7 @@ static int32_t parse(void) {
             }
             continue;
         }
-        /* ;, &&, || or the end of the line */
+        /* ;, &&, ||, | or the end of the line */
         if (words == 0) {
             int at_end = i == token_count;
             if (at_end && start == i && (cmd_count == 0 || link == LINK_SEQ))
@@ -462,7 +464,7 @@ static int32_t parse(void) {
         if (cmd_count == CMDS_MAX)
             return FND_E_LIMIT;
         cmds[cmd_count++] = (struct command){(uint16_t)link, (uint16_t)start, (uint16_t)(i - start)};
-        link = kind == TK_AND ? LINK_AND : kind == TK_OR ? LINK_OR : LINK_SEQ;
+        link = kind == TK_AND ? LINK_AND : kind == TK_OR ? LINK_OR : kind == TK_PIPE ? LINK_PIPE : LINK_SEQ;
         words = 0;
         start = i + 1u;
     }
@@ -731,10 +733,11 @@ static void report_fault(const char *name, int32_t code) {
 }
 
 /* §9.3: the break thread waits for Ctrl+C on the console and kills the
- * running program. child_proc is its PROCESS handle while one runs, else 0;
+ * running program. child_procs holds the PROCESS handles while programs run, else 0;
  * the shell clears it before closing the handle, so the thread only ever
  * kills a live program or fails with BAD_HANDLE. */
-static volatile uint32_t child_proc, break_hit;
+#define PIPE_MAX 4u /* the stages of one pipeline (§6a) */
+static volatile uint32_t child_procs[PIPE_MAX], break_hit;
 static uint32_t break_stack[512] __attribute__((aligned(8)));
 
 static void break_thread(void) {
@@ -742,9 +745,11 @@ static void break_thread(void) {
         fnd_status status = fnd_call(fnd_console(), FND_CON_BREAK_WAIT, 0, 0, 0, 0, 0, 0);
         if (status == FND_OK) {
             break_hit = 1;
-            uint32_t h = child_proc;
-            if (h)
-                fnd_sys_proc_kill(h);
+            for (uint32_t i = 0; i < PIPE_MAX; ++i) {
+                uint32_t h = child_procs[i];
+                if (h)
+                    fnd_sys_proc_kill(h);
+            }
         } else if (status == FND_E_BAD_HANDLE || status == FND_E_PEER_GONE) {
             fnd_sys_thread_exit(0); /* no console to watch */
         } else {
@@ -757,40 +762,83 @@ static void start_break_thread(void) {
     fnd_sys_thread_create(break_thread, &break_stack[512] - 2, 0);
 }
 
-/* §7.2: runs the program at found with argv and waits for it. */
-static int32_t run_program(uint32_t argc, char **argv) {
+/* §7.2: starts the program at found with argv; *slot is its PROCESS handle
+ * (also published in child_procs for Ctrl+C). It does not wait. */
+static int32_t spawn_program(uint32_t argc, char **argv, volatile uint32_t *slot) {
     if (has_suffix(found, ".fsh"))
         return report(argv[0], 0, FND_E_UNSUPPORTED); /* scripts: not yet */
     if (!has_suffix(found, ".wax"))
         return report(argv[0], 0, FND_E_FORMAT);
     fnd_exec_t ex = {argc, (const char *const *)argv, 0, cur_in, cur_out, cur_err, 0};
     fnd_handle proc;
-    break_hit = 0;
     fnd_status status = fnd_proc_exec(found, &ex, &proc);
     if (status != FND_OK)
         return report(argv[0], 0, status);
-    int32_t code = 0;
-    child_proc = proc;
+    *slot = proc;
     if (break_hit)
         fnd_sys_proc_kill(proc); /* Ctrl+C came while it was starting */
-    status = fnd_sys_wait(proc, FND_FOREVER, &code);
-    child_proc = 0;
-    /* A program that ended in RAW_NOBREAK must not leave Ctrl+C disabled (§9.3). */
-    (void)fnd_con_set_mode(FND_CON_LINE);
-    if (break_hit) {
-        /* A killed TUI cannot restore its terminal. Cancel a partial ANSI
-         * sequence and clear from its cursor so shell lines do not overlay
-         * old table cells. Use CONSOLE even when STDERR is redirected. */
-        const char reset[] = "\030\033[0m\033[?25h\033[J";
-        (void)fnd_write(fnd_console(), reset, sizeof reset - 1u, 0);
-        err("^C\n"); /* §9.3 */
-        fnd_sys_handle_close(proc);
-        return FND_E_KILLED;
-    }
-    if (status == FND_OK && code <= -256)
-        report_fault(argv[0], code);
+    return FND_OK;
+}
+
+/* Waits for the program in *slot and returns its code (a fault is reported). */
+static int32_t wait_program(const char *name, volatile uint32_t *slot) {
+    fnd_handle proc = *slot;
+    int32_t code = 0;
+    fnd_status status = fnd_sys_wait(proc, FND_FOREVER, &code);
+    *slot = 0;
+    if (status == FND_OK && code <= -256 && !break_hit)
+        report_fault(name, code);
     fnd_sys_handle_close(proc);
-    return status == FND_OK ? code : report(argv[0], 0, status);
+    return status == FND_OK ? code : report(name, 0, status);
+}
+
+/* After the last program of a command ended: a program that ended in
+ * RAW_NOBREAK must not leave Ctrl+C disabled (§9.3), and a killed TUI cannot
+ * restore its terminal. Returns FND_E_KILLED after Ctrl+C, else keep. */
+static int32_t after_programs(int32_t keep) {
+    (void)fnd_con_set_mode(FND_CON_LINE);
+    if (!break_hit)
+        return keep;
+    /* Cancel a partial ANSI sequence and clear from its cursor so shell lines
+     * do not overlay old table cells. Use CONSOLE even when STDERR is redirected. */
+    const char reset[] = "\030\033[0m\033[?25h\033[J";
+    (void)fnd_write(fnd_console(), reset, sizeof reset - 1u, 0);
+    err("^C\n"); /* §9.3 */
+    return FND_E_KILLED;
+}
+
+/* §7.2: runs the program at found with argv and waits for it. */
+static int32_t run_program(uint32_t argc, char **argv) {
+    break_hit = 0;
+    int32_t status = spawn_program(argc, argv, &child_procs[0]);
+    if (status != FND_OK)
+        return status;
+    int32_t code = wait_program(argv[0], &child_procs[0]);
+    return after_programs(code);
+}
+
+/* §6a: one end pair of the pipe service. */
+static int32_t make_pipe(fnd_handle *r, fnd_handle *w) {
+    int32_t svc = fnd_sys_svc_lookup("pipe");
+    if (svc <= 0)
+        return FND_E_NOT_FOUND;
+    uint32_t a[4] = {0, 0, 0, 0};
+    fnd_msg rep;
+    fnd_status st = fnd_call((fnd_handle)svc, FND_PIPE_OPEN, a, 0, 0, 0, 0, &rep);
+    if (st != FND_OK || !(rep.flags & FND_MSG_XFER_HANDLE)) {
+        fnd_close((fnd_handle)svc);
+        return st != FND_OK ? st : FND_E_FORMAT;
+    }
+    *r = rep.a3;
+    uint32_t b[4] = {1, rep.a0, 0, 0};
+    st = fnd_call((fnd_handle)svc, FND_PIPE_OPEN, b, 0, 0, 0, 0, &rep);
+    fnd_close((fnd_handle)svc);
+    if (st != FND_OK || !(rep.flags & FND_MSG_XFER_HANDLE)) {
+        fnd_close(*r);
+        return st != FND_OK ? st : FND_E_FORMAT;
+    }
+    *w = rep.a3;
+    return FND_OK;
 }
 
 /* §6: opens one redirection target. */
@@ -802,13 +850,20 @@ static int32_t open_target(uint32_t kind, const char *path, fnd_handle *h) {
     return fnd_file_open(path, flags, FND_MODE_DEFAULT, h);
 }
 
-static int32_t run_command(const struct command *c) {
+/* One command. For a pipeline stage (stage != 0) in/out replace STDIN/STDOUT
+ * when nonzero and an external program is only started: *stage is its
+ * PROCESS handle and name gets argv[0] (§6a). */
+static int32_t run_command(const struct command *c, fnd_handle in, fnd_handle out, volatile uint32_t *stage, char *name) {
     char *argv[WORDS_MAX + 1u];
     uint32_t argc = 0;
     fnd_handle opened[8];
     uint32_t open_count = 0;
     int32_t status = FND_OK;
     args_len = 0;
+    if (in)
+        cur_in = in;
+    if (out)
+        cur_out = out;
     for (uint32_t i = 0; i < c->count && status == FND_OK; ++i) {
         const struct token *t = &tokens[c->first + i];
         if (is_redirect(t->kind)) {
@@ -861,10 +916,21 @@ static int32_t run_command(const struct command *c) {
             has_slash |= *p == '/';
         if (!has_slash)
             b = find_builtin(argv[0]);
-        if (b)
+        if (b && stage)
+            status = report(argv[0], "built-in command in a pipeline", FND_E_UNSUPPORTED);
+        else if (b)
             status = b->fn(argc, argv);
-        else if ((status = resolve(argv[0])) == FND_OK)
-            status = run_program(argc, argv);
+        else if ((status = resolve(argv[0])) == FND_OK) {
+            if (stage) {
+                uint32_t k = 0;
+                for (; k < 15u && argv[0][k]; ++k)
+                    name[k] = argv[0][k];
+                name[k] = 0;
+                status = spawn_program(argc, argv, stage);
+            } else {
+                status = run_program(argc, argv);
+            }
+        }
     }
     for (uint32_t i = 0; i < open_count; ++i)
         fnd_close(opened[i]); /* §6: closed when the command ends */
@@ -872,6 +938,44 @@ static int32_t run_command(const struct command *c) {
     cur_out = fnd_std_out();
     cur_err = fnd_std_err();
     return status;
+}
+
+/* §6a: n stages joined by pipes run at once. Each stage's STDOUT is the write
+ * end of a pipe and the next STDIN its read end; the shell closes its own
+ * copies right after starting the stage so that EOF and a broken pipe work.
+ * $? is the code of the last stage. */
+static int32_t run_pipeline(const struct command *c, uint32_t n) {
+    char names[PIPE_MAX][16] = {{0}};
+    fnd_handle prev = 0;
+    int32_t status = FND_OK;
+    uint32_t started = 0;
+    if (n > PIPE_MAX)
+        return report("shell", "too many commands in a pipeline", FND_E_LIMIT);
+    break_hit = 0;
+    for (uint32_t i = 0; i < n && status == FND_OK; ++i) {
+        fnd_handle rd = 0, wr = 0;
+        if (i + 1u < n && (status = make_pipe(&rd, &wr)) != FND_OK) {
+            report("shell", "pipe", status);
+            break;
+        }
+        status = run_command(&c[i], prev, wr, &child_procs[i], names[i]);
+        if (prev)
+            fnd_close(prev);
+        if (wr)
+            fnd_close(wr);
+        prev = rd;
+        if (status == FND_OK)
+            started = i + 1u;
+    }
+    if (prev)
+        fnd_close(prev);
+    int32_t last = status;
+    for (uint32_t i = 0; i < started; ++i) {
+        int32_t code = wait_program(names[i], &child_procs[i]);
+        if (i + 1u == n)
+            last = code;
+    }
+    return after_programs(last);
 }
 
 static int valid_utf8(const char *s, uint32_t len) {
@@ -926,7 +1030,11 @@ static void run_line(const char *line, uint32_t len) {
     for (uint32_t i = 0; i < cmd_count && !exit_requested; ++i) {
         if ((cmds[i].link == LINK_AND && last_status != 0) || (cmds[i].link == LINK_OR && last_status == 0))
             continue; /* not run: $? stays */
-        last_status = run_command(&cmds[i]);
+        uint32_t n = 1;
+        while (i + n < cmd_count && cmds[i + n].link == LINK_PIPE)
+            ++n;
+        last_status = n == 1 ? run_command(&cmds[i], 0, 0, 0, 0) : run_pipeline(&cmds[i], n);
+        i += n - 1u;
     }
 }
 
