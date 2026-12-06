@@ -118,7 +118,7 @@ STB_COMMANDS = {"objview"}
 # Commands that import /lib/obj.1.wal (libobj) as well as fnd.
 OBJ_COMMANDS = {"objview"}
 # Commands that import /lib/tcon.1.wal (libtcon) as well as fnd.
-TCON_COMMANDS = {"edit"}
+TCON_COMMANDS = {"edit", "hex"}
 TCON_DIR = FOUNDATION / "lib/tcon"
 EDITOR_DIR = FOUNDATION / "editor"
 # Optional WALs under /lib (fnd is always built). Selected with --libs.
