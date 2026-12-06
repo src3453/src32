@@ -14,7 +14,8 @@ import fs2  # noqa: E402
 
 # The Tang RAM disk is 16 MiB: drop programs a doom session does not need.
 SLIM_REMOVE = ("/bin/tinybasic.wax", "/bin/chip8.wax", "/bin/hex.wax", "/bin/sgubplay.wax",
-               "/bin/wavplay.wax", "/bin/bmpview.wax", "/lib/lzma.1.wal")
+               "/bin/wavplay.wax", "/bin/bmpview.wax", "/lib/lzma.1.wal",
+               "/lib/stb.1.wal")
 
 
 def install(disk, executable, wad, slim=False):

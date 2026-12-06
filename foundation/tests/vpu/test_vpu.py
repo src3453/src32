@@ -23,9 +23,9 @@ class VpuTests(unittest.TestCase):
         guest = cls.work / 'vpucheck.wax'
         command = [sys.executable, str(ROOT / 'tools/llvm-src32/driver.py'), str(HERE / 'guest.c'),
                    '-I', str(ROOT / 'foundation/include'), '-I', str(ROOT / 'sdk/cpt32/include'),
-                   '-O1', '--wax3', '--page-align', '--image-id', 'test.vpu',
+                   '-O1', '--wax4', '--image-id', 'test.vpu',
                    '--import-wal', str(cls.work / 'root/lib/fnd.1.wal'),
-                   '--origin', '0x800000', '--stack-top', '0xC00000', '-o', str(guest)]
+                   '-o', str(guest)]
         if os.environ.get('CLANG'):
             command += ['--clang', os.environ['CLANG']]
         subprocess.run(command, check=True, capture_output=True, text=True, timeout=120)
@@ -42,7 +42,7 @@ class VpuTests(unittest.TestCase):
         run.mkdir()
         (run / 'disk.img').write_bytes(self.disk)
         (run / 'config.yaml').write_text(
-            'memory:\n  ram_mib: 16\n  vram_mib: 4\n'
+            'memory:\n  ram_mib: 16\n  vram_mib: 8\n'
             'disk:\n  - slot: 0\n    type: hdd\n    image: disk.img\n    read_only: false\n', encoding='utf-8')
         command = [str(self.harness), str(self.image), '42', '--frames', str(frames), '--dump-pcg',
                    '--cpu', os.environ.get('FOUNDATION_TEST_CPU', cpu)]
@@ -64,6 +64,16 @@ class VpuTests(unittest.TestCase):
         # The triangle covers (0,0)-(319,0)-(0,239) in red; the VPU is on GP 7.
         self.run_guest('vpucheck t\\n', frames=200, running=True,
                        pixels=[(50, 50, 0xFF0000), (100, 100, 0xFF0000), (200, 100, 0)])
+
+    def test_hidden_buffer_is_not_shown(self):
+        # 'd' draws blue into the hidden buffer: the red triangle stays on screen.
+        self.run_guest('vpucheck d\\n', frames=200, running=True,
+                       pixels=[(10, 10, 0xFF0000), (100, 100, 0xFF0000)])
+
+    def test_flip_shows_the_hidden_buffer(self):
+        # 'f' flips: the blue triangle on the cleared (transparent) second buffer.
+        self.run_guest('vpucheck f\\n', frames=200, running=True,
+                       pixels=[(10, 10, 0x0000FF), (100, 100, 0)])
 
 
 if __name__ == '__main__':

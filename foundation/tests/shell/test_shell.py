@@ -97,7 +97,7 @@ class ShellTests(unittest.TestCase):
         run = Path(tempfile.mkdtemp(dir=self.work))
         (run / 'disk.img').write_bytes(self.disk)
         (run / 'config.yaml').write_text(
-            (config or 'memory:\n  ram_mib: 16\n  vram_mib: 4\n') +
+            (config or 'memory:\n  ram_mib: 16\n  vram_mib: 8\n') +
             'disk:\n  - slot: 0\n    type: "hdd"\n    image: "disk.img"\n    read_only: false\n',
             encoding='utf-8')
         cpu = os.environ.get('FOUNDATION_TEST_CPU', cpu)
@@ -135,7 +135,7 @@ class ShellTests(unittest.TestCase):
             '/> free',
             '   16384 KiB total',
             self.free_line(4096),
-            '    4096 KiB VRAM',
+            '    8192 KiB VRAM',
             '    1024 KiB PCMRAM',
             '/>',
         ])
@@ -216,7 +216,7 @@ class ShellTests(unittest.TestCase):
             '/> echo a; ; echo b',
             'shell: syntax error: invalid argument (-2)',
             '/> echo a | b',
-            "shell: '|': not supported (-13)",
+            'b: command not found (-10)',
             '/> echo a &',
             "shell: '&': not supported (-13)",
             '/> echo a &&',
@@ -633,17 +633,246 @@ class ShellTests(unittest.TestCase):
 
 
     def test_programs_import_libfnd(self):
-        # The shell and the commands are WAX v3 that import the WAL fnd from
-        # /lib (build.py, Foundation §9.5).
+        # The shell and the commands are WAX v4 that import the WAL fnd from
+        # /lib (build.py, Foundation §9.5); every file under root is v4.
         root = self.work / 'root'
         fnd = (root / 'lib/fnd.1.wal').read_bytes()
-        self.assertEqual(fnd[4:8], b'\x00\x03\x00\x02')  # v3 WAL
+        self.assertEqual(fnd[4:8], b'\x00\x04\x00\x02')  # v4 WAL
         self.assertIn(b'needs fsck', fnd)
+        for path in [*root.glob('bin/*.wax'), *root.glob('lib/*.wal')]:
+            self.assertEqual(path.read_bytes()[4:6], b'\x00\x04', path.name)
         for name in ('shell', 'echo', 'ps'):
             image = (root / 'bin' / f'{name}.wax').read_bytes()
-            self.assertEqual(image[4:8], b'\x00\x03\x00\x01', name)  # v3 WAX
+            self.assertEqual(image[4:8], b'\x00\x04\x00\x01', name)  # v4 WAX
             self.assertIn(b'fnd_write\x00', image)  # an import
             self.assertNotIn(b'needs fsck', image)  # strerror lives in fnd
+
+    def test_hexdump_and_waxinfo_payloads(self):
+        # hexdump (canonical dump, -s/-n, several files, errors) and waxinfo
+        # -x/-D, which show the payloads with the same writers.
+        sys.path.insert(0, str(ROOT / 'tools/wax'))
+        import wax
+        import wax4
+        v2 = wax.pack(0x100, 0, [(0x100, bytes(8))])
+        v4 = wax4.build('wal', image_id='demo.four', text=wax4.Segment(bytes(8)),
+                        data=wax4.Segment(b'ABC\x00' + bytes(12), memory_size=16)).data
+        original = self.disk
+        try:
+            vol = fs2.Volume(bytearray(self.disk))
+            for name, data in (('d.bin', bytes(range(40)) + b'Hi'), ('v2.wax', v2), ('v4.wal', v4)):
+                vol.put('/' + name, bytes(data), mode=0x24)
+            self.disk = bytes(vol.img)
+            rows = self.screen('hexdump d.bin > h1.txt\\n', 'hexdump -s 0x10 -n 5 d.bin > h2.txt\\n',
+                               'hexdump d.bin v2.wax > h3.txt\\n', 'waxinfo -x /v4.wal > x4.txt\\n',
+                               'waxinfo -Dx /v2.wax > x2.txt\\n', 'waxinfo -D /v4.wal > d4.txt\\n',
+                               'hexdump nope\\n', 'hexdump\\n', step=20)
+        finally:
+            self.disk = original
+        self.assertEqual(rows[-5:], ['/> hexdump nope', 'hexdump: nope: not found (-10)',
+                                     '/> hexdump', 'usage: hexdump [-s OFFSET] [-n LENGTH] FILE...', '/>'])
+        vol = fs2.Volume(bytearray((self.last_run / 'disk.img').read_bytes()), allow_dirty=True)
+
+        def text(path):
+            return vol.read(vol.resolve(path)).decode('utf-8')
+
+        self.assertEqual(text('/h1.txt'), '\n'.join([
+            '00000000  00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F  |................|',
+            '00000010  10 11 12 13 14 15 16 17  18 19 1A 1B 1C 1D 1E 1F  |................|',
+            '00000020  20 21 22 23 24 25 26 27  48 69                    | !"#$%&\'Hi|',
+            '0000002A', '']))
+        self.assertEqual(text('/h2.txt'), '\n'.join([
+            '00000010  10 11 12 13 14                                    |.....|',
+            '00000015', '']))
+        self.assertIn('d.bin:\n00000000  00 01', text('/h3.txt'))
+        self.assertIn('\nv2.wax:\n00000000  57 41 58 00', text('/h3.txt'))
+        x4 = text('/x4.txt')
+        self.assertIn('\nTEXT #0 at 0x00000000 (8 bytes):\n00000000  00 00 00 00 00 00 00 00 ', x4)
+        self.assertIn('\nDATA #1 at 0x00000000 (16 bytes):\n00000000  41 42 43 00 ', x4)
+        x2 = text('/x2.txt')
+        self.assertIn('\nBlock #0 at 0x00000100 (8 bytes):\n', x2)
+        self.assertIn('Hex dump:\n00000100  00 00 00 00 00 00 00 00 ', x2)
+        self.assertIn('Disassembly:\n', x2)
+        d4 = text('/d4.txt')
+        self.assertIn('\nTEXT #0 at 0x00000000 (8 bytes):\n', d4)
+        self.assertNotIn('DATA #1', d4)  # -D shows code only
+        self.assertNotIn('Segments', d4)  # no structure unless asked
+
+    def test_pipes(self):
+        # §6a: stages run at once; STDOUT of one is STDIN of the next, $? is the last stage's.
+        original = self.disk
+        try:
+            vol = fs2.Volume(bytearray(self.disk))
+            vol.put('/in.txt', b'one\ntwo\nthree\n', mode=0x24)
+            self.disk = bytes(vol.img)
+            rows = self.screen('echo hi | cat\\n', 'cat in.txt | cat | cat > out.txt\\n', 'cat out.txt\\n',
+                               'echo x | cd /\\n', 'echo a |\\n', 'echo a | | cat\\n',
+                               'cat nope | cat; echo $?\\n', step=15)
+        finally:
+            self.disk = original
+        self.assertEqual(rows[len(BANNER):], [
+            '/> echo hi | cat', 'hi',
+            '/> cat in.txt | cat | cat > out.txt',
+            '/> cat out.txt', 'one', 'two', 'three',
+            '/> echo x | cd /', 'cd: built-in command in a pipeline: not supported (-13)',
+            '/> echo a |', 'shell: syntax error: invalid argument (-2)',
+            '/> echo a | | cat', 'shell: syntax error: invalid argument (-2)',
+            '/> cat nope | cat; echo $?', 'cat: nope: not found (-10)', '0',
+            '/>'])
+
+    def test_tab_completion(self):
+        # §9.2: Tab completes a command name at the start of a command and a path
+        # elsewhere; a unique match gets "/" (directory) or a space, an ambiguous
+        # one is extended to the common prefix and then listed.
+        original = self.disk
+        try:
+            vol = fs2.Volume(bytearray(self.disk))
+            vol.put('/alpha.txt', b'A\n', mode=0x24)
+            vol.put('/alpine.txt', b'B\n', mode=0x24)
+            vol.put('/zeta.txt', b'Z\n', mode=0x24)
+            self.disk = bytes(vol.img)
+            rows = self.screen('ech\\thi\\n', 'cat ze\\t\\n', 'cat al\\t', '\\C', 'cat alp\\t', '\\C', 'cat /bi\\t', '\\C',
+                               at_frames=[30, 60, 90, 150, 170, 230, 250, 310])
+        finally:
+            self.disk = original
+        self.assertEqual(rows[len(BANNER):len(BANNER) + 4], ['/> echo hi', 'hi', '/> cat zeta.txt', 'Z'])
+        self.assertIn('/> cat alp^C', rows)
+        self.assertIn('alpha.txt   alpine.txt', rows)
+        self.assertIn('/> cat /bin/^C', rows)
+
+    def test_more_pages(self):
+        # more shows a page, waits for a key and ends at the end of the text; it reads a
+        # file or a pipe, and just copies when STDOUT is redirected.
+        original = self.disk
+        try:
+            vol = fs2.Volume(bytearray(self.disk))
+            vol.put('/n.txt', ''.join(f'line {i}\n' for i in range(1, 11)).encode(), mode=0x24)
+            self.disk = bytes(vol.img)
+            rows = self.screen('more -n 4 n.txt\\n', ' ', '\\n', 'q', 'cat n.txt | more -n 3 > c.txt\\n',
+                               'cat c.txt\\n', step=25)
+        finally:
+            self.disk = original
+        shown = rows[len(BANNER):]
+        self.assertEqual(shown[:5], ['/> more -n 4 n.txt', 'line 1', 'line 2', 'line 3', 'line 4'])
+        self.assertIn('line 8', shown)  # the space key paged on
+        self.assertIn('line 9', shown)  # Enter went on by one row
+        self.assertNotIn('line 10', shown[:20])  # q quit before it
+        self.assertEqual(shown[-11:-1], [f'line {i}' for i in range(1, 11)])  # cat c.txt: a plain copy
+
+    def test_waxinfo(self):
+        # §10.3 waxinfo: v2, v3 and v4 files on the disk, output redirected to
+        # files so that long listings are compared whole.
+        sys.path.insert(0, str(ROOT / 'tools/wax'))
+        import wax
+        import wax3
+        import wax4
+        v2 = wax.pack(0x100, 0, [(0x100, bytes(8)), (0x10000, bytes(4))])
+        v3 = wax3.build('wal', image_id='demo.lib', abi_major=2, abi_minor=3,
+                        blocks=[wax3.Block(0, bytes(16), perm=wax3.PERM_RX),
+                                wax3.Block(16, bytes(16), perm=wax3.PERM_RW)],
+                        deps=[wax3.Dependency('fnd', 1, 4)],
+                        exports=[wax3.Export('f', wax3.FUNCTION, 0, 8, 'fn(u32)->u32'),
+                                 wax3.Export('g', wax3.OBJECT, 16, 4)],
+                        imports=[wax3.Import(0, 'fnd_exit', wax3.FUNCTION, 24, 0, 'fn(i32)->void')]).data
+        v4 = wax4.build('wal', image_id='demo.four', text=wax4.Segment(bytes(64)),
+                        data=wax4.Segment(bytes(32), memory_size=64),
+                        deps=[wax4.Dependency('fnd', 1, 4)],
+                        exports=[wax4.Export('f', wax4.FUNCTION, wax4.DATA, 0, 8, 'fn(u32,...)->u32')],
+                        imports=[wax4.Import(0, 'fnd_exit', wax4.FUNCTION, 0, 'fn(i32)->void', flags=wax4.WEAK)],
+                        relocs=[wax4.Reloc(0, wax4.RELOC_TEXT), wax4.Reloc(4, wax4.RELOC_DATA),
+                                wax4.Reloc(8, wax4.RELOC_IMPORT, 0)],
+                        init=[0], metadata={'app.name': 'Demo', 'app.version': '1.2'}).data
+        original = self.disk
+        try:
+            vol = fs2.Volume(bytearray(self.disk))
+            for name, data in (('v2.wax', v2), ('v3.wal', v3), ('v4.wal', v4), ('bad.bin', b'hello world')):
+                vol.put('/' + name, bytes(data), mode=0x24)
+            self.disk = bytes(vol.img)
+            rows = self.screen('waxinfo -a /v2.wax > /o2.txt\\n', 'waxinfo -a /v3.wal > /o3.txt\\n',
+                               'waxinfo -a /v4.wal > /o4.txt\\n', 'waxinfo -s /lib/fnd.1.wal > /fnd.txt\\n',
+                               'waxinfo /bin/echo.wax > /echo.txt\\n',
+                               'waxinfo bad.bin\\n', 'waxinfo nope\\n', 'waxinfo -z a\\n', 'waxinfo\\n', step=20)
+        finally:
+            self.disk = original
+        self.assertEqual(rows[-9:], [
+            '/> waxinfo bad.bin', 'waxinfo: bad.bin: not a WAX file',
+            '/> waxinfo nope', 'waxinfo: nope: not found (-10)',
+            '/> waxinfo -z a', 'usage: waxinfo [-ahlSdsrmDx] path...',
+            '/> waxinfo', 'usage: waxinfo [-ahlSdsrmDx] path...', '/>'])
+        vol = fs2.Volume(bytearray((self.last_run / 'disk.img').read_bytes()), allow_dirty=True)
+
+        def text(path):
+            return vol.read(vol.resolve(path)).decode('utf-8')
+
+        self.assertIn('  WAX v2 executable, arch 1, 100 bytes\n', text('/o2.txt'))
+        self.assertIn('Blocks (2):\n  Address     Size        Offset\n'
+                      '  0x00000100  0x00000008  0x00000058\n'
+                      '  0x00010000  0x00000004  0x00000060\n', text('/o2.txt'))
+        v3_text = text('/o3.txt')
+        for line in ('  WAL v3 library, arch 1, %d bytes' % len(v3), '  Image:        demo.lib 2.3',
+                     '  0x00000010  0x00000010  0x00000010  0x0000017C  RW-  4',
+                     '  OBJ  0x00000010  0x00000004  g',
+                     '  FUNC 0x00000018  0x00000000  fnd: fnd_exit fn(i32)->void'):
+            self.assertIn(line + '\n', v3_text)
+        self.assertEqual(text('/o4.txt'), '\n'.join([
+            'File: /v4.wal',
+            '  WAL v4 library, arch 1, %d bytes' % len(v4),
+            '  Call ABI:     2',
+            '  Image:        demo.four 1.0',
+            '  OS ABI:       foundation 1.0+',
+            '',
+            'Sections (9):',
+            '  Type      Req Offset      Size        Entry Count',
+            '  INFO       R  0x000000F8  0x00000030     48 1',
+            '  STRINGS    R  0x00000128  0x00000044      1 68',
+            '  SEGMENTS   R  0x0000016C  0x00000040     32 2',
+            '  DEPENDS    R  0x000001AC  0x00000010     16 1',
+            '  EXPORTS    R  0x000001BC  0x00000018     24 1',
+            '  IMPORTS    R  0x000001D4  0x00000018     24 1',
+            '  RELOCS     R  0x000001EC  0x00000018      8 3',
+            '  INIT       R  0x00000204  0x00000004      4 1',
+            '  METADATA   -  0x00000208  0x0000002C      1 44',
+            '',
+            'Segments (2):',
+            '  Kind Perm MemSize     RawSize     Stored      Offset      Align Codec',
+            '  TEXT R-X  0x00000040  0x00000040  0x00000040  0x00000234      4 none',
+            '  DATA RW-  0x00000040  0x00000020  0x00000020  0x00000274      4 none',
+            '',
+            'Dependencies (1):',
+            '  [0] fnd 1.4+',
+            '',
+            'INIT (1):',
+            '  DATA+0x00000000',
+            '',
+            'Exports (1):',
+            '  Kind Seg  Value       Size        Name / signature',
+            '  FUNC DATA 0x00000000  0x00000008  f fn(u32,...)->u32',
+            '',
+            'Imports (1):',
+            '  #    Kind Size        Library: name / signature',
+            '     0 FUNC 0x00000000  fnd: fnd_exit fn(i32)->void [weak]',
+            '',
+            'Relocations (3):',
+            '  Offset           Kind',
+            '  DATA+0x00000000  TEXT',
+            '  DATA+0x00000004  DATA',
+            '  DATA+0x00000008  IMPORT #0 fnd_exit',
+            '',
+            'Metadata:',
+            '  app.name = Demo',
+            '  app.version = 1.2',
+            '']))
+        # Real images from the build: every export of fnd, and echo's identity.
+        fnd = wax4.read((self.work / 'root/lib/fnd.1.wal').read_bytes())
+        fnd_text = text('/fnd.txt')
+        self.assertIn('Exports (%d):\n' % len(fnd.exports), fnd_text)
+        for export in fnd.exports:
+            self.assertIn('  FUNC DATA 0x%08X  0x00000008  %s %s\n' % (export.value, export.name, export.signature),
+                          fnd_text)
+        echo = wax4.read((self.work / 'root/bin/echo.wax').read_bytes())
+        self.assertIn('  Image:        foundation.echo 1.0\n  OS ABI:       foundation 1.0+\n'
+                      '  Entry:        TEXT+0x%08X\n  Stack:        0x%08X\n' % (echo.entry, echo.stack_size),
+                      text('/echo.txt'))
+        self.assertIn('Dependencies (1):\n  [0] fnd 1.%d+\n' % echo.deps[0].min_minor, text('/echo.txt'))
 
 
 if __name__ == '__main__':

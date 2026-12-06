@@ -3,9 +3,9 @@
     python foundation/boot/build.py OUT [--clang PATH] [-O0|-O1|-O2] [--stop-ticks N]
                                         [--root DIR] [--bin-dir DIR ...] [--disk-blocks N]
 
-The programs (doc/spec_Foundation.md §5.2). Every one is a relocatable WAX v3
-(driver --pie, doc/spec_WAX_v3.md §3.1), which the kernel loads into any free
-RAM, so none of them has an address of its own:
+The programs (doc/spec_Foundation.md §5.2). Every one is a WAX v4 (driver
+--wax4, doc/spec_WAX_v4.md), which is position independent: the kernel loads it
+into any free RAM, so none of them has an address of its own:
 
     init       starts /bin/shell.wax (services/init)
     console    the console service (services/console)
@@ -15,8 +15,8 @@ RAM, so none of them has an address of its own:
     shell      /bin/shell.wax (doc/spec_Foundation_shell.md)
     /bin/*     the standard commands (bin/, §10.3 of the shell spec)
 
-libfnd is the WAL "fnd" 1.3 (/lib/fnd.1.wal, exports in lib/fnd/fnd.exports),
-and the shell and the commands are WAX v3 that import it; fnd_proc_exec
+libfnd is the WAL "fnd" 1.4 (/lib/fnd.1.wal, exports in lib/fnd/fnd.exports),
+and the shell and the commands are WAX v4 that import it; fnd_proc_exec
 reads it from /lib when it starts them (§9.5). init and the services are
 FNDBOOT modules (§11) with libfnd linked in, since the kernel starts them
 before there is an fs.
@@ -29,7 +29,7 @@ is what a CPU without Extension V runs; otherwise it uses virtual memory when
 CPUID reports V (doc/foundation_vm_plan.md).
 
 Outputs:
-  root/           /bin/*.wax (the shell and the commands), /lib/fnd.1.wal, /lib/lzma.1.wal, /lib/rle.1.wal, /lib/code.1.wal, /lib/crypt.1.wal, /lib/sgc.1.wal, /lib/gui.1.wal, /lib/cnet.1.wal and /lib/l3p.1.wal
+  root/           /bin/*.wax (the shell and the commands), /lib/fnd.1.wal, /lib/lzma.1.wal, /lib/rle.1.wal, /lib/code.1.wal, /lib/crypt.1.wal, /lib/sgc.1.wal, /lib/gui.1.wal, /lib/cnet.1.wal, /lib/l3p.1.wal, /lib/pika.1.wal, /lib/stb.1.wal, /lib/obj.1.wal and /lib/tcon.1.wal
   foundation.wax  kernel + module-only FNDBOOT as a block at 0x200000; the host
                   loads it directly (§11 without stage1) and fs mounts IDC slot 0 as "/"
   kernel.bin      kernel raw image for 0x00010000, entered by stage1
@@ -76,12 +76,17 @@ FNDBOOT_STAGING = 0x00200000  # where stage1 stages FNDBOOT (§11)
 # Disk defaults: 8 MiB, with the reserved boot area sized for the largest
 # FNDBOOT stage1 accepts (2 MiB), so a bigger kernel never needs a re-format.
 DISK_BLOCKS = 16384
+TOOLCHAIN_DISK_BLOCKS = 32768  # with /usr/sdk and room to compile on the system disk
 BOOT_BLOCKS = fndboot.MAX_SIZE // fs2.BLOCK
-DISK_INODES = 256
+DISK_INODES = 512  # /usr/sdk alone has about 200 files
 MODE_EXEC = 0x003D  # owner RWX, other RX (doc/spec_FS2.md §8): /bin and /lib
 
 COMMANDS = ["cat", "clear", "cp", "echo", "free", "hex", "keymap", "ls", "mkdir", "mode", "mv", "ps", "pwd", "rm", "rmdir", "top",
-            "tree", "uname", "tinybasic", "pika", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "netfs", "desktop", "calc", "about", "terminal", "files"]
+            "tree", "uname", "tinybasic", "pika", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "netfs", "desktop", "calc", "about", "terminal", "files", "waxinfo", "objview", "edit", "disasm", "hexdump", "more", "less"]
+# The C development tools (doc/spec_Foundation_cc.md), built by their own
+# scripts: cc (lib/cc/build.py, with /usr/sdk) and asm (tools/solc-rs, which
+# needs the Rust toolchain; skipped with a message without it).
+TOOLCHAIN = ["cc", "asm"]
 
 INCLUDES = ["-I", str(ROOT / "sdk/cpt32/include"), "-I", str(FOUNDATION / "include"),
             "-I", str(FOUNDATION / "lib/fnd")]
@@ -108,8 +113,16 @@ L3P_DIR = FOUNDATION / "lib/l3p"
 L3P_COMMANDS = {"telnet", "ssh", "netfs"}
 # Commands that import /lib/pika.1.wal (libpika) as well as fnd.
 PIKA_COMMANDS = {"pika"}
+# Commands that import /lib/stb.1.wal (libstb) as well as fnd.
+STB_COMMANDS = {"objview"}
+# Commands that import /lib/obj.1.wal (libobj) as well as fnd.
+OBJ_COMMANDS = {"objview"}
+# Commands that import /lib/tcon.1.wal (libtcon) as well as fnd.
+TCON_COMMANDS = {"edit"}
+TCON_DIR = FOUNDATION / "lib/tcon"
+EDITOR_DIR = FOUNDATION / "editor"
 # Optional WALs under /lib (fnd is always built). Selected with --libs.
-LIBS = ["lzma", "rle", "code", "crypt", "sgc", "gui", "cnet", "l3p", "pika"]
+LIBS = ["lzma", "rle", "code", "crypt", "sgc", "gui", "cnet", "l3p", "pika", "stb", "obj", "tcon"]
 RLE_DIR = FOUNDATION / "lib/rle"
 CODE_DIR = FOUNDATION / "lib/code"
 CRYPT_DIR = FOUNDATION / "lib/crypt"
@@ -134,19 +147,19 @@ def driver(sources, output, args, *extra):
 
 
 def layout(stack=STACK, heap=0):
-    return ["--pie", "--user-stack-size", hex(stack), *(["--heap-hint", hex(heap)] if heap else [])]
+    return ["--user-stack-size", hex(stack), *(["--heap-hint", hex(heap)] if heap else [])]
 
 
 def static(sources, output, args, *extra, stack=STACK, heap=0):
-    """A WAX v3 with libfnd linked in (no imports)."""
-    return driver([*sources, *LIBFND], output, args, "--wax3", "--page-align", *layout(stack, heap), *extra)
+    """A WAX v4 with libfnd linked in (no imports)."""
+    return driver([*sources, *LIBFND], output, args, "--wax4", *layout(stack, heap), *extra)
 
 
-def program(sources, output, args, image_id, fnd, *libs, heap=0, stack=STACK):
-    """A WAX v3 that imports the WAL fnd, and any other WALs in libs."""
+def program(sources, output, args, image_id, fnd, *libs, heap=0, stack=STACK, extra=()):
+    """A WAX v4 that imports the WAL fnd, and any other WALs in libs."""
     imports = [arg for lib in (fnd, *libs) for arg in ("--import-wal", lib)]
-    return driver(sources, output, args, "--wax3", "--page-align", "--image-id", image_id, *imports,
-                  *layout(stack, heap))
+    return driver(sources, output, args, "--wax4", "--image-id", image_id, *imports,
+                  *layout(stack, heap), *extra)
 
 
 def embed(name, data):
@@ -223,6 +236,32 @@ def parse_selection(parser, option, text, available):
     return [name for name in available if name in names]
 
 
+def load_script(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def build_toolchain(tools, out, fnd, args):
+    """/bin/cc.wax with /usr/sdk, and /bin/asm.wax."""
+    root = out / "root"
+    if "cc" in tools:
+        cc_build = load_script("cc_build", FOUNDATION / "lib/cc/build.py")
+        cc_build.build_sdk(root / "usr/sdk")
+        cc_build.build_command(root / "bin/cc.wax", Path(fnd), args.clang)
+    if "asm" in tools:
+        sys.path.insert(0, str(ROOT / "tools/llvm-src32"))
+        import cargo_src32
+        problem = cargo_src32.toolchain_problem()
+        if problem:
+            print(f"Skipping /bin/asm.wax (cc needs it to write programs): {problem}", flush=True)
+            (root / "bin/asm.wax").unlink(missing_ok=True)
+            return
+        solc_build = load_script("solc_rs_build", ROOT / "tools/solc-rs/build.py")
+        solc_build.build_command("asm", root / "bin/asm.wax", Path(fnd).resolve(), args.clang)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("out", type=Path)
@@ -245,11 +284,12 @@ def main(argv=None):
                         help="add direct *.wax children to /bin after --root; repeatable, later directories win")
     parser.add_argument("--commands", metavar="LIST",
                         help="comma-separated /bin commands to build (default: all; empty for none). "
-                             "The shell is always built. Available: " + ", ".join(COMMANDS))
+                             "The shell is always built. Available: " + ", ".join(COMMANDS + TOOLCHAIN))
     parser.add_argument("--libs", metavar="LIST",
                         help="comma-separated optional /lib WALs to build (default: all; empty for none). "
                              "fnd is always built. Available: " + ", ".join(LIBS))
-    parser.add_argument("--disk-blocks", type=int, default=DISK_BLOCKS, help=f"disk size in blocks (default {DISK_BLOCKS})")
+    parser.add_argument("--disk-blocks", type=int,
+                        help=f"disk size in blocks (default {DISK_BLOCKS}; {TOOLCHAIN_DISK_BLOCKS} with cc)")
     level = parser.add_mutually_exclusive_group()
     for n in range(3):
         level.add_argument(f"-O{n}", dest="optimization", action="store_const", const=f"-O{n}")
@@ -260,7 +300,14 @@ def main(argv=None):
         parser.error('--root-drive microsd requires --platform tang-console')
     if args.console == "uart" and not fpga:
         parser.error("--console uart requires --platform tang-console")
-    commands = parse_selection(parser, "--commands", args.commands, COMMANDS)
+    commands = parse_selection(parser, "--commands", args.commands, COMMANDS + TOOLCHAIN)
+    if fpga and args.commands is None:
+        # The RAM disk of the board is loaded over the UART: the C toolchain only on request.
+        commands = [name for name in commands if name not in TOOLCHAIN]
+    tools = [name for name in commands if name in TOOLCHAIN]
+    if args.disk_blocks is None:
+        args.disk_blocks = TOOLCHAIN_DISK_BLOCKS if "cc" in tools else DISK_BLOCKS
+    commands = [name for name in commands if name not in TOOLCHAIN]
     libs = parse_selection(parser, "--libs", args.libs, LIBS)
     for name in commands:
         if name in SGC_COMMANDS and "sgc" not in libs:
@@ -273,6 +320,12 @@ def main(argv=None):
             parser.error(f"--commands {name} imports /lib/l3p.1.wal; add l3p to --libs")
         if name in PIKA_COMMANDS and "pika" not in libs:
             parser.error(f"--commands {name} imports /lib/pika.1.wal; add pika to --libs")
+        if name in STB_COMMANDS and "stb" not in libs:
+            parser.error(f"--commands {name} imports /lib/stb.1.wal; add stb to --libs")
+        if name in OBJ_COMMANDS and "obj" not in libs:
+            parser.error(f"--commands {name} imports /lib/obj.1.wal; add obj to --libs")
+        if name in TCON_COMMANDS and "tcon" not in libs:
+            parser.error(f"--commands {name} imports /lib/tcon.1.wal; add tcon to --libs")
     uart_only = fpga and args.console == "uart"
     ramdisk_bytes = 0x01000000 if args.ramdisk == "sdram0-split" else 0x02000000
     if fpga and args.disk_blocks > ramdisk_bytes // 512:
@@ -299,6 +352,10 @@ def main(argv=None):
     # OUT is reused between builds: drop what an earlier build left for modules that are not selected now.
     for name in set(COMMANDS) - set(commands):
         (root / "bin" / f"{name}.wax").unlink(missing_ok=True)
+    for name in set(TOOLCHAIN) - set(tools):
+        (root / "bin" / f"{name}.wax").unlink(missing_ok=True)
+    if "cc" not in tools:
+        shutil.rmtree(root / "usr/sdk", ignore_errors=True)
     for name in set(LIBS) - set(libs):
         (root / "lib" / f"{name}.1.wal").unlink(missing_ok=True)
     services = FOUNDATION / "services"
@@ -306,9 +363,9 @@ def main(argv=None):
     jobs = args.jobs if args.jobs > 0 else (os.cpu_count() or 1)
     pool = ThreadPoolExecutor(max_workers=jobs)
     # Every image below is an independent driver run, except that /bin programs import the fnd WAL.
-    fnd_job = pool.submit(driver, [*LIBFND, LIBFND_PROC, LIBFND_RENAME], root / "lib/fnd.1.wal", args, "--wal",
-                          "--page-align", "--image-id", "fnd",
-                          "--abi-version", "1.3", "--exports", FOUNDATION / "lib/fnd/fnd.exports")
+    fnd_job = pool.submit(driver, [*LIBFND, LIBFND_PROC, LIBFND_RENAME], root / "lib/fnd.1.wal", args, "--wal4",
+                          "--image-id", "fnd",
+                          "--abi-version", "1.4", "--exports", FOUNDATION / "lib/fnd/fnd.exports")
     # /lib/lzma.1.wal: the LZMA SDK adapter (lib/lzma, WAL "lzma" 1.0). Self-contained: it needs
     # no libfnd and no heap, so it adds nothing to the fs heap; programs that import it pass an arena.
     lzma_spec = importlib.util.spec_from_file_location("lzma_build", LZMA_DIR / "build.py")
@@ -367,7 +424,8 @@ def main(argv=None):
                                *console_options)),
         dict(name="disk", priority=FND_PRIO_SERVICE, caps=FND_CAP_DISK | FND_CAP_SVC,
              image=pool.submit(static, [services / "disk/main.c", services / "disk/cache.c"],
-                               out / "disk.wax", args)),
+                               out / "disk.wax", args,
+                               *(["-D", "DISK_CACHE_WINDOWS=4u"] if fpga else []))),
         dict(name="fs", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
              image=pool.submit(static, [*FS, FOUNDATION / "lib/fnd/name.c"], out / "fs.wax", args,
                                f"-DFS2_FULL_MOUNT_CHECK={FS2_FULL_MOUNT_CHECK}",
@@ -379,9 +437,9 @@ def main(argv=None):
              image=pool.submit(static, [services / "netfs/main.c", L3P_DIR / "l3p.c", CNET_DIR / "cnet.c"],
                                out / "netfs.wax", args)),
         # guisrv (doc/spec_Foundation_gui.md §5): the display server. It holds /dev/fb0 only while a window
-        # exists. The window buffers and the 300 KB shadow screen come from its heap.
+        # exists. The window surfaces live in the SGC window pool (VRAM).
         dict(name="guisrv", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
-             image=pool.submit(static, [services / "gui/main.c", GUI_DIR / "gui.c"], out / "guisrv.wax", args,
+             image=pool.submit(static, [services / "gui/main.c"], out / "guisrv.wax", args,
                                "-I", str(services / "gui"),
                                "-I", str(gui_font.write_header(out / "guisrv/gui_font.h").parent),
                                heap=0x200000)) if not fpga else None,
@@ -424,26 +482,53 @@ def main(argv=None):
     pika_spec.loader.exec_module(pika_build)
     pika_job = pool.submit(pika_build.build, out / "pika", fnd, args.clang, args.optimization,
                            run=cached_run) if "pika" in libs else None
+    # /lib/stb.1.wal: the stb libraries (lib/stb, WAL "stb" 1.0), which imports fnd.
+    stb_spec = importlib.util.spec_from_file_location("stb_build", FOUNDATION / "lib/stb/build.py")
+    stb_build = importlib.util.module_from_spec(stb_spec)
+    stb_spec.loader.exec_module(stb_build)
+    stb_job = pool.submit(stb_build.build, out / "stb", fnd, args.clang, args.optimization,
+                          run=cached_run) if "stb" in libs else None
+    # /lib/obj.1.wal: libobj, the OBJ/MTL loader (lib/obj, WAL "obj" 1.0), which imports fnd.
+    obj_spec = importlib.util.spec_from_file_location("obj_build", FOUNDATION / "lib/obj/build.py")
+    obj_build = importlib.util.module_from_spec(obj_spec)
+    obj_spec.loader.exec_module(obj_build)
+    obj_job = pool.submit(obj_build.build, out / "obj", fnd, args.clang, args.optimization,
+                          run=cached_run) if "obj" in libs else None
+    # /lib/tcon.1.wal: libtcon (lib/tcon, WAL "tcon" 1.0), the curses-like screen; imports fnd.
+    tcon_spec = importlib.util.spec_from_file_location("tcon_build", TCON_DIR / "build.py")
+    tcon_build = importlib.util.module_from_spec(tcon_spec)
+    tcon_spec.loader.exec_module(tcon_build)
+    tcon_job = pool.submit(tcon_build.build, out / "tcon", fnd, args.clang, args.optimization,
+                           run=cached_run) if "tcon" in libs else None
     program_jobs = [pool.submit(program, [FOUNDATION / "shell/shell.c"], root / "bin/shell.wax", args,
                                 "foundation.shell", fnd)]
     # The commands that import libsgc go last, so the others start while it builds.
-    for name in sorted(commands, key=lambda name: name in SGC_COMMANDS or name in GUI_COMMANDS or name in CNET_COMMANDS or name in L3P_COMMANDS or name in PIKA_COMMANDS):
+    for name in sorted(commands, key=lambda name: name in SGC_COMMANDS or name in GUI_COMMANDS or name in CNET_COMMANDS or name in L3P_COMMANDS or name in PIKA_COMMANDS or name in STB_COMMANDS):
         libs = ([sgc_job.result()] if name in SGC_COMMANDS else []) + ([gui_job.result()] if name in GUI_COMMANDS else []) + \
                ([cnet_job.result()] if name in CNET_COMMANDS else []) + ([l3p_job.result()] if name in L3P_COMMANDS else []) + \
-               ([pika_job.result()] if name in PIKA_COMMANDS else [])
+               ([pika_job.result()] if name in PIKA_COMMANDS else []) +                ([stb_job.result()] if name in STB_COMMANDS else []) + \
+               ([obj_job.result()] if name in OBJ_COMMANDS else []) +                ([tcon_job.result()] if name in TCON_COMMANDS else [])
         sources = [FOUNDATION / "bin" / f"{name}.c", FOUNDATION / "bin/cmd.c"]
         if name == "sgubplay":
             sources.append(ROOT / "sdk/cpt32/src/sgub.c")
         if name in L3P_COMMANDS:
             sources.append(CNET_DIR / "cnet.c")
+        if name == "edit":
+            sources += [EDITOR_DIR / "buffer.c", EDITOR_DIR / "syntax.c"]
         program_jobs.append(pool.submit(program, sources,
                                         root / "bin" / f"{name}.wax", args, f"foundation.{name}", fnd, *libs,
-                                        stack=0x20000 if name in PIKA_COMMANDS else STACK))
+                                        stack=0x20000 if name in PIKA_COMMANDS else 0x10000 if name in STB_COMMANDS else
+                                        0x8000 if name in TCON_COMMANDS else STACK,
+                                        # libstb.h needs <stdlib.h> for size_t in a program without a libc.
+                                        extra=("-I", str(FOUNDATION / "include/stb-nolibc")) if name in STB_COMMANDS else
+                                        ("-I", str(EDITOR_DIR)) if name in TCON_COMMANDS else ()))
     for name, job in (("lzma", lzma_job), ("sgc", sgc_job), ("rle", rle_job), ("code", code_job),
                       ("crypt", crypt_job), ("gui", gui_job), ("cnet", cnet_job), ("l3p", l3p_job),
-                      ("pika", pika_job)):
+                      ("pika", pika_job), ("stb", stb_job), ("obj", obj_job), ("tcon", tcon_job)):
         if job is not None:
             shutil.copyfile(job.result(), root / f"lib/{name}.1.wal")
+    if tools:
+        program_jobs.append(pool.submit(build_toolchain, tools, out, fnd, args))
     for job in program_jobs:
         job.result()
     modules = [dict(spec, image=spec["image"].result().read_bytes()) for spec in specs]

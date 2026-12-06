@@ -99,6 +99,16 @@ impl Bmc {
         self.active = Some(0);
     }
 
+    /// The state `grant(1)`, `claim_cpu`, `release` leave behind: a CPU
+    /// access with no other requester, as one call.
+    #[inline]
+    pub(crate) fn uncontended_cpu_access(&mut self) {
+        self.pending = 1;
+        self.waited = [0; 8];
+        self.active = None;
+        self.next_master = 1;
+    }
+
     pub fn max_burst(&self) -> u32 {
         self.max_burst
     }

@@ -4,7 +4,7 @@
  *
  * Every IDC command costs the drive's access latency (spec_IDC.md: 10 ms on
  * an HDD, 100 ms on an FDD) while one call moves only 8 sectors, so a read
- * that misses fetches up to 128 sectors into one of four LRU windows.
+ * that misses fetches up to 128 sectors into one of the LRU windows (cache.h).
  * Metadata, executable and WAL reads can then coexist. Writes reach the
  * drive at once and then update every overlapping window (dropping them made
  * fs reread 64 KiB after each metadata write); errors drop all windows and

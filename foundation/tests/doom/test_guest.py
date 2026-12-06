@@ -29,8 +29,8 @@ class DoomGuestTests(unittest.TestCase):
         guest = cls.work / 'limits.wax'
         command = [sys.executable, str(ROOT / 'tools/llvm-src32/driver.py'),
                    str(Path(__file__).with_name('limits.c')), '-I', str(ROOT / 'foundation/include'),
-                   '-I', str(ROOT / 'sdk/cpt32/include'), '--entry', 'main', '-O1', '--wax3',
-                   '--pie', '--page-align', '--heap-hint', '0x400000', '--import-wal',
+                   '-I', str(ROOT / 'sdk/cpt32/include'), '--entry', 'main', '-O1', '--wax4',
+                   '--heap-hint', '0x400000', '--import-wal',
                    str(cls.build / 'boot/root/lib/fnd.1.wal'), '-o', str(guest)]
         if os.environ.get('CLANG'):
             command += ['--clang', os.environ['CLANG']]
@@ -45,7 +45,7 @@ class DoomGuestTests(unittest.TestCase):
     def run_guest(self, types, frames, keys=()):
         run = Path(tempfile.mkdtemp(dir=self.work))
         (run / 'disk.img').write_bytes(self.disk)
-        (run / 'config.yaml').write_text('memory:\n  ram_mib: 64\n  vram_mib: 4\n'
+        (run / 'config.yaml').write_text('memory:\n  ram_mib: 64\n  vram_mib: 8\n'
             'disk:\n  - slot: 0\n    type: hdd\n    image: disk.img\n    read_only: false\n', encoding='utf-8')
         command = [str(self.harness), str(self.build / 'boot/foundation.wax'), '42', '--cpu',
                    os.environ.get('FOUNDATION_TEST_CPU', 'cached-relaxed'), '--frames', str(frames),

@@ -10,6 +10,7 @@
 #include "internal.h"
 #include <foundation/fb.h>
 #include <foundation/vpu.h>
+#include <foundation/sgc.h>
 #include <foundation/api.h>
 
 #define MAX_PORTS 32u
@@ -540,7 +541,9 @@ int32_t sys_ipc_call(struct fnd_thread *thread, uint32_t ch, uint32_t req, uint3
                 chan->kernel == 6u ? sgc_call(proc, &msg, &r, cap) : fb_call(proc, &msg, &r, cap);
         }
         int vsync_wait = chan->kernel == 2u && msg.op == FND_FB_WAIT_VSYNC && msg.a1 != 0;
-        int vpu_wait = chan->kernel == KDEV_VPU && msg.op == FND_VPU_WAIT_IDLE && msg.a1 != 0;
+        /* Waits for the VPU or SGC to go idle (WAIT_IDLE and the buffer flips). */
+        int vpu_wait = ((chan->kernel == KDEV_VPU && (msg.op == FND_VPU_WAIT_IDLE || msg.op == FND_VPU_FLIP)) ||
+                        (chan->kernel == 6u && msg.op == FND_SGC_FLIP)) && msg.a1 != 0;
         if (status == FND_E_WOULD_BLOCK && ((chan->kernel >= KDEV_TRNG && chan->kernel <= KDEV_UART0) || chan->kernel == KDEV_SLINKFS || vsync_wait || vpu_wait)) {
             thread->req = msg;
             thread->req.a3 = chan->badge; /* saved stream rights */
@@ -886,6 +889,9 @@ void ipc_pec_poll(void) {
             if (status == FND_E_WOULD_BLOCK) continue;
         } else if (t->badge == KDEV_VPU) {
             status = vpu_call(t->proc, &t->req, &r, t->rep_cap);
+            if (status == FND_E_WOULD_BLOCK) continue;
+        } else if (t->badge == 6u) {
+            status = sgc_call(t->proc, &t->req, &r, t->rep_cap);
             if (status == FND_E_WOULD_BLOCK) continue;
         } else {
             status = pec_call(t->proc, t->badge, t->req.a3, &t->req, &r, t->rep_cap);

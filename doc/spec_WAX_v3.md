@@ -3,6 +3,7 @@
 Revision 3.1, 2026-10-25. Status: **specified; loaded by the Foundation kernel**. This document
 defines the v3 wire format and the baseline OS loader contract. MUST, MUST NOT
 and MAY are normative. [Japanese translation](ja/spec_WAX_v3.md).
+The next format is [WAX/WAL v4](spec_WAX_v4.md), which Foundation now builds with.
 
 The existing [v2 specification](spec_WAX.md), parsers, assembler output, C
 toolchain and DOS loader retain their current behavior. The Foundation kernel
@@ -13,6 +14,8 @@ README). `tools/wax/wax3.py` lays out a v3 file from prepared blocks and
 symbol tables; the compiler and the loader tests use it. v3 uses the same magic with `version = 3`;
 v2 readers must reject it. Changing the version field of a v2 file is not
 conversion.
+
+A draft next version is [WAX/WAL v4](spec_WAX_v4.md) (Japanese, not implemented).
 
 ## 1. Scope and identities
 

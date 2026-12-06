@@ -25,3 +25,4 @@ tmp.*
 build/**
 plugins/
 .tmp
+tools/rtl-timing/build/

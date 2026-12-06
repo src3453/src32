@@ -178,19 +178,34 @@ static int32_t fb_blit(struct fnd_proc *proc, const fnd_msg *m, fnd_msg *r, uint
     fnd_fb_blit b;
     for (uint32_t i = 0; i < sizeof b; ++i) ((uint8_t *)&b)[i] = data[i];
     const uint32_t W = fmt_width(format), H = fmt_height(format);
-    if (b.kind > FND_FB_BLIT_DATA || b.rop > FND_FB_ROP_XOR || (b.flags & ~3u)) return FND_E_BAD_ARG;
+    if (b.kind > FND_FB_BLIT_POOL || b.rop > FND_FB_ROP_XOR || (b.flags & ~3u)) return FND_E_BAD_ARG;
     if (b.w <= 0 || b.h <= 0 || b.dx < 0 || b.dy < 0 || (uint32_t)b.dx + (uint32_t)b.w > W ||
         (uint32_t)b.dy + (uint32_t)b.h > H)
         return FND_E_BAD_ARG;
     if (b.kind == FND_FB_BLIT_COPY &&
         (b.sx < 0 || b.sy < 0 || (uint32_t)b.sx + (uint32_t)b.w > W || (uint32_t)b.sy + (uint32_t)b.h > H))
         return FND_E_BAD_ARG;
+    uint32_t pool_src = 0, pool_stride = 0;
+    if (b.kind == FND_FB_BLIT_POOL) {
+        /* color = VRAM offset of the source's first pixel, sx = its row stride; the rows lie in the window pool. */
+        pool_src = b.color;
+        pool_stride = (uint32_t)b.sx;
+        if (b.sx < b.w || pool_src < FND_SGC_TARGET_POOL || pool_src > FND_SGC_TARGET_POOL_END ||
+            (uint32_t)(b.h - 1) * pool_stride + (uint32_t)b.w > FND_SGC_TARGET_POOL_END - pool_src)
+            return FND_E_BAD_ARG;
+        if (bmc_vram_bytes() < FND_SGC_TARGET_POOL_END) return FND_E_NO_MEDIA;
+    }
     uint32_t pixels = b.kind == FND_FB_BLIT_DATA ? (uint32_t)b.w * (uint32_t)b.h : 0;
     if (m->len != sizeof b + pixels) return FND_E_BAD_ARG;
     const uint8_t *pix = data + sizeof b;
     uint32_t base = VRAM + bases[format];
     uint32_t dst = base + (uint32_t)b.dy * W + (uint32_t)b.dx;
     uint32_t src = base + (uint32_t)b.sy * W + (uint32_t)b.sx;
+    uint32_t sstride = W;
+    if (b.kind == FND_FB_BLIT_POOL) {
+        src = VRAM + pool_src;
+        sstride = pool_stride;
+    }
     if (!(b.flags & FND_FB_BLIT_NO_DMA)) {
         int ok = 0;
         if (b.kind == FND_FB_BLIT_FILL) {
@@ -198,6 +213,8 @@ static int32_t fb_blit(struct fnd_proc *proc, const fnd_msg *m, fnd_msg *r, uint
             ok = blit_dma(&b, (uint32_t)(uintptr_t)&blit_fill_byte, 0, 1, dst, (int32_t)W);
         } else if (b.kind == FND_FB_BLIT_DATA) {
             ok = blit_dma(&b, (uint32_t)(uintptr_t)pix, b.w, 0, dst, (int32_t)W);
+        } else if (b.kind == FND_FB_BLIT_POOL) {
+            ok = blit_dma(&b, src, (int32_t)sstride, 0, dst, (int32_t)W);
         } else {
             int32_t lo_x = b.sx > b.dx ? b.sx : b.dx, hi_x = (b.sx < b.dx ? b.sx : b.dx) + b.w;
             if (b.dy == b.sy && lo_x < hi_x) {
@@ -215,7 +232,7 @@ static int32_t fb_blit(struct fnd_proc *proc, const fnd_msg *m, fnd_msg *r, uint
         }
         if (ok < 0) return FND_E_IO;
     }
-    blit_cpu(&b, pix, dst, W, src, W);
+    blit_cpu(&b, pix, dst, W, src, sstride);
     r->a0 = 0;
     return FND_OK;
 }

@@ -114,7 +114,11 @@ impl ModelSet {
 
     /// `entities` のモデルを描いた 320×240 の RGBA（背景は透明）。
     pub fn render(&self, entities: &[EntityDef]) -> Vec<u8> {
-        let mut vpu = Vpu::new();
+        let vram = std::rc::Rc::new(std::cell::RefCell::new(vec![
+            0;
+            crate::devices::vdp::vdp::DEFAULT_VDP_VRAM_SIZE as usize
+        ]));
+        let mut vpu = Vpu::new(vram);
         let mut send = |words: &[u32]| words.iter().for_each(|&w| vpu.push(w));
         let mut textures: Vec<u32> = Vec::new();
         for (id, model) in self.models.iter().enumerate() {

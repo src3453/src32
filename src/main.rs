@@ -28,7 +28,7 @@ use cpt32::devices::sgu::s3w2::S3w2Sound;
 use cpt32::devices::sgu::sgu::{Si22Unit, connect_sound_with_version, sgu_version_from_config};
 #[cfg(test)]
 use cpt32::devices::vdp::vdp::{MAX_VDP_VRAM_SIZE, connect_vdp};
-use cpt32::devices::vdp::vdp::{Vdp, connect_vdp_with_vram_size};
+use cpt32::devices::vdp::vdp::{Vdp, connect_vdp_with_timing};
 use cpt32::memory_config::memory_sizes_from_config;
 use cpt32::music::guest::{STREAM_BASE, read_music_stream};
 use gilrs::{
@@ -296,7 +296,11 @@ fn build_guest_machine(
         }
     };
     let entry = load_program_data(program, music_stream, &mut bus)?;
-    let vdp = connect_vdp_with_vram_size(&mut bus, vram_size);
+    let vdp = connect_vdp_with_timing(
+        &mut bus,
+        vram_size,
+        cpt32::devices::gpu_timing::gpu_timing_from_config(Path::new("config.yaml"))?,
+    );
     if let Some(font_path) = pcg_font_path_from_config("font")? {
         vdp.borrow()
             .load_pcg_font_from_file(&font_path)
@@ -362,7 +366,11 @@ fn build_raw_guest(
     })?;
     let entry = load_program_data(&data, music_stream, &mut bus)?;
     let (_, vram_size) = memory_sizes_from_config(Path::new("config.yaml"))?;
-    let vdp = connect_vdp_with_vram_size(&mut bus, vram_size);
+    let vdp = connect_vdp_with_timing(
+        &mut bus,
+        vram_size,
+        cpt32::devices::gpu_timing::gpu_timing_from_config(Path::new("config.yaml"))?,
+    );
     if let Some(font_path) = pcg_font_path_from_config("font")? {
         vdp.borrow()
             .load_pcg_font_from_file(&font_path)

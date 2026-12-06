@@ -305,6 +305,35 @@ class FileTests(FsTestBase):
         self.assertEqual(fs.get("/t"), b"onetwo")
         self.assertEqual(fs.remount(), 0)
 
+    def test_append_writes_the_old_tail_once(self):
+        """An append that needs a new block writes the old tail block once,
+        with its link and its data (§4, §9.1: the new block is initialised
+        and allocated before that write). Writes over earlier blocks still
+        land, and the volume passes the mount check."""
+        fs = self.fs
+        fs.boot_disk()
+
+        def pattern(salt, n):
+            return bytes((i * 7 + (i >> 8) + salt) & 0xFF for i in range(n))
+        base = pattern(5, 600)  # blocks 0 and 1, the tail partly used
+        fs.put("/t", base)
+        a = fs.open("/t", WRITE | APPEND)
+        before = fs.lib.host_writes(ROOT_MNT)
+        fs.write(a, pattern(9, 500))
+        # DIRTY=1, bitmap, new block, old tail (link + data), inode, DIRTY=0.
+        self.assertEqual(fs.lib.host_writes(ROOT_MNT) - before, 6)
+        fs.lib.host_gone(a)
+        expect = base + pattern(9, 500)
+        self.assertEqual(fs.get("/t"), expect)
+        h = fs.open("/t", READ | WRITE)
+        fs.ok(h, ST_SEEK, 0, 0, 100)
+        fs.write(h, pattern(13, 1500))  # blocks 0, 1 (old tail), 2, and new 3
+        fs.lib.host_gone(h)
+        expect = expect[:100] + pattern(13, 1500)
+        self.assertEqual(fs.get("/t"), expect)
+        self.assertEqual(fs.remount(), 0)
+        self.assertEqual(fs.get("/t"), expect)
+
     def test_open_flags(self):
         fs = self.fs
         fs.boot_disk()
@@ -675,6 +704,50 @@ class VolumeTests(FsTestBase):
         image[512 + 7] = 1
         fs2 = Host(self.lib)
         self.assertEqual(fs2.attach(ROOT_MNT, image), E["NEEDS_FSCK"])
+
+    def test_deferred_dirty_clear(self):
+        """§9.1 deferred DIRTY=0 (the fs service's disk volumes): a finished
+        update leaves DIRTY=1 until settle, sync or unmount, so consecutive
+        updates skip the superblock writes; a failed update keeps it."""
+        fs = self.fs
+        fs.boot_disk()
+        fs.lib.host_defer_clean(ROOT_MNT)
+        settle = lambda: s32(fs.lib.host_settle(ROOT_MNT) & 0xFFFFFFFF)
+        fs.put("/x", bytes(600))
+        self.assertEqual(self.sb_flags(), 1)  # held after a successful update
+        a = fs.open("/x", WRITE | APPEND)
+        before = fs.lib.host_writes(ROOT_MNT)
+        fs.write(a, bytes(500))
+        # bitmap, new block, old tail, inode: no DIRTY=1/DIRTY=0 writes.
+        self.assertEqual(fs.lib.host_writes(ROOT_MNT) - before, 4)
+        before = fs.lib.host_writes(ROOT_MNT)
+        self.assertEqual(settle(), 0)
+        self.assertEqual(self.sb_flags(), 0)
+        self.assertEqual(fs.lib.host_writes(ROOT_MNT) - before, 1)
+        self.assertEqual(settle(), 0)  # nothing due: no write
+        self.assertEqual(fs.lib.host_writes(ROOT_MNT) - before, 1)
+        fs.write(a, b"y")
+        self.assertEqual(self.sb_flags(), 1)
+        fs.ok(a, ST_SYNC)  # sync writes the deferred DIRTY=0
+        self.assertEqual(self.sb_flags(), 0)
+        # A failure after writing keeps DIRTY, and settle leaves it.
+        fs.write(a, b"z")
+        fs.lib.host_fail_writes_after(ROOT_MNT, 1)
+        self.assertError("IO", fs.call(a, ST_WRITE, data=bytes(3000)))
+        fs.lib.host_fail_writes_after(ROOT_MNT, 0xFFFFFFFF)
+        self.assertNotEqual(settle(), 0)
+        self.assertEqual(self.sb_flags(), 1)
+        fs.lib.host_gone(a)
+
+    def test_deferred_dirty_clear_on_unmount(self):
+        fs = self.fs
+        fs.boot_disk()
+        fs.lib.host_defer_clean(ROOT_MNT)
+        fs.put("/x", b"1")
+        fs.ok(SESSION, FS_UNLINK, data="/x")
+        self.assertEqual(self.sb_flags(), 1)
+        self.assertEqual(fs.remount(), 0)  # unmount writes DIRTY=0; the mount accepts it
+        self.assertEqual(self.sb_flags(), 0)
 
     def test_io_failure_stops_updates(self):
         fs = self.fs

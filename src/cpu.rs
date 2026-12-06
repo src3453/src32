@@ -270,6 +270,12 @@ pub(crate) const SPIN_DMA_RETRIES: u8 = 3;
 struct SpinDetector {
     enabled: bool,
     last_pc: u32,
+    /// Loop head tracked by each slot.
+    heads: [Option<u32>; SPIN_PROBES],
+    /// Effectful-access and decode-cache-fill counters at the slot's last
+    /// visit. A full snapshot is only taken after a quiet iteration, so busy
+    /// loops (stores, fills) never pay for one.
+    marks: [Option<(u64, u64)>; SPIN_PROBES],
     probes: [Option<SpinProbe>; SPIN_PROBES],
     next_probe: usize,
     skipped_cycles: u128,
@@ -280,23 +286,29 @@ impl SpinDetector {
         Self {
             enabled,
             last_pc: 0,
+            heads: [None; SPIN_PROBES],
+            marks: [None; SPIN_PROBES],
             probes: [None; SPIN_PROBES],
             next_probe: 0,
             skipped_cycles: 0,
         }
     }
 
-    /// Slot holding the probe for `head`, or the round-robin victim.
+    fn forget(&mut self) {
+        self.heads = [None; SPIN_PROBES];
+        self.marks = [None; SPIN_PROBES];
+        self.probes = [None; SPIN_PROBES];
+    }
+
+    /// Slot tracking `head`, or the round-robin victim.
     fn slot(&mut self, head: u32) -> usize {
-        if let Some(slot) = self
-            .probes
-            .iter()
-            .position(|probe| probe.is_some_and(|probe| probe.state.pc == head))
-        {
+        if let Some(slot) = self.heads.iter().position(|&slot| slot == Some(head)) {
             return slot;
         }
         let slot = self.next_probe;
         self.next_probe = (slot + 1) % SPIN_PROBES;
+        self.heads[slot] = Some(head);
+        self.marks[slot] = None;
         self.probes[slot] = None;
         slot
     }
@@ -330,6 +342,8 @@ pub struct Cpu {
     /// Bumped on every instruction-cache slot write; JIT batch stamps and the
     /// spin detector use it to prove cached hits are still present.
     instruction_cache_fills: u64,
+    /// Physical address of PC from the last `fetch_allowed`.
+    fetch_pa: u32,
     spin: SpinDetector,
     defer_register_sync: bool,
     profile: Option<CpuProfile>,
@@ -410,6 +424,7 @@ impl Cpu {
             instruction_cache_hits: 0,
             instruction_cache_misses: 0,
             instruction_cache_fills: 0,
+            fetch_pa: 0,
             spin: SpinDetector::new(true),
             defer_register_sync: false,
             profile: None,
@@ -480,8 +495,24 @@ impl Cpu {
         }
     }
 
+    /// Reload state the bus wrote into the register block. The block equals
+    /// the CPU state otherwise (every change is followed by
+    /// `sync_register_block`), so an unwritten block needs no copy.
     fn sync_from_register_block(&mut self) {
-        let block = self.register_block.borrow();
+        let mut block = self.register_block.borrow_mut();
+        if !block.written {
+            debug_assert!(
+                block.regs[1..] == self.reg[1..]
+                    && block.pc == self.pc
+                    && block.epc == self.sys.epc
+                    && block.cause == self.sys.cause
+                    && block.status == self.sys.status()
+                    && (block.instr_mode & 1 != 0) == (self.instr_mode == InstructionMode::Short),
+                "CPU state changed without sync_register_block"
+            );
+            return;
+        }
+        block.written = false;
         let irq_enable = block.status & 1 != 0;
         if self.sys.ie != irq_enable && crate::devices::pec::pec::pec_trace_enabled() {
             tracing::info!(
@@ -882,11 +913,16 @@ impl Cpu {
         }
     }
 
+    #[inline]
     fn accept_pending_irq(&mut self) -> bool {
         if !self.sys.ie || !self.irq_pending {
             return false;
         }
+        self.take_pending_irq()
+    }
 
+    #[cold]
+    fn take_pending_irq(&mut self) -> bool {
         if crate::devices::pec::pec::pec_trace_enabled() {
             tracing::info!(
                 target: "pec_debug",
@@ -949,25 +985,40 @@ impl Cpu {
         }
     }
 
-    /// User-mode protection check; a denied access enters the protection
-    /// fault before the bus is touched.
-    fn access_allowed(&mut self, addr: u32, len: u32, access: Access, instruction_pc: u32) -> bool {
-        match self.sys.check_access(&mut self.bus, addr, len, access) {
-            Ok(()) => true,
+    /// User-mode protection check and translation; a denied access enters
+    /// the fault before the bus is touched. Returns the physical address.
+    #[inline]
+    fn access_allowed(
+        &mut self,
+        addr: u32,
+        len: u32,
+        access: Access,
+        instruction_pc: u32,
+    ) -> Option<u32> {
+        match self.sys.translate(&mut self.bus, addr, len, access) {
+            Ok(pa) => Some(pa),
             Err(exception) => {
                 self.enter_exception(exception, instruction_pc);
-                false
+                None
             }
         }
     }
 
-    /// Fetch protection for the instruction at PC.
+    /// Fetch protection for the instruction at PC; remembers its physical
+    /// address for `fetch_cached_instruction`.
+    #[inline]
     fn fetch_allowed(&mut self) -> bool {
         let len = match self.instr_mode {
             InstructionMode::Normal => INSN_SIZE,
             InstructionMode::Short => SHORT_INSN_SIZE,
         };
-        self.access_allowed(self.pc, len, Access::Fetch, self.pc)
+        match self.access_allowed(self.pc, len, Access::Fetch, self.pc) {
+            Some(pa) => {
+                self.fetch_pa = pa;
+                true
+            }
+            None => false,
+        }
     }
 
     /// Extension V control registers and TLB for the debugger.
@@ -1020,6 +1071,7 @@ impl Cpu {
         self.refresh_irq_input();
     }
 
+    #[inline]
     fn refresh_irq_input(&mut self) {
         let level = self.external_irq_line || self.irqc_line;
         let number = if self.external_irq_line {
@@ -1123,6 +1175,7 @@ impl Cpu {
         self.bus.set_access_source(BusAccessSource::Cpu);
     }
 
+    #[inline]
     pub fn read_reg(&self, reg: usize) -> u32 {
         if reg >= self.reg.len() {
             panic!("Invalid register index: {reg}");
@@ -1143,11 +1196,21 @@ impl Cpu {
         if reg == REG_ZERO {
             return Ok("Warning: Writing to R0 has no effect".into());
         }
+        self.write_gpr(reg, value);
+        Ok("".into())
+    }
+
+    /// Instruction writeback (`reg` is a decoded 5-bit field): `set_gpr`
+    /// without the host-facing messages.
+    #[inline]
+    fn write_gpr(&mut self, reg: usize, value: u32) {
+        if reg == REG_ZERO {
+            return;
+        }
         self.reg[reg] = value;
         if !self.defer_register_sync {
             self.sync_register_block();
         }
-        Ok("".into())
     }
 
     fn fetch_u32(&mut self) -> u32 {
@@ -1173,19 +1236,26 @@ impl Cpu {
             InstructionMode::Normal => INSN_SIZE,
             InstructionMode::Short => SHORT_INSN_SIZE,
         };
-        if self.sys.translating() {
-            // The cache is keyed by virtual address; translated fetches skip it.
-            return self.read_and_decode_instruction(pc, mode);
-        }
-        let start_generation = self.bus.instruction_cache_generation(pc);
-        let end_generation = self
+        // The cache is keyed by physical address, so translated (U-mode)
+        // fetches share it with untranslated ones. `fetch_allowed` has just
+        // put PC's page in the TLB; an instruction that straddles two pages
+        // is read without the cache.
+        let key = if self.sys.translating() {
+            if pc & 0xFFF > 0x1000 - instruction_size {
+                return self.read_and_decode_instruction(pc, mode);
+            }
+            self.fetch_pa
+        } else {
+            pc
+        };
+        if let Some((start_generation, end_generation)) = self
             .bus
-            .instruction_cache_generation(pc.wrapping_add(instruction_size - 1));
-        if let (Some(start_generation), Some(end_generation)) = (start_generation, end_generation) {
+            .instruction_cache_generations(key, instruction_size)
+        {
             let cache_len = self.instruction_cache.as_ref().unwrap().len();
-            let index = Self::instruction_cache_index(pc, cache_len);
+            let index = Self::instruction_cache_index(key, cache_len);
             if let Some(entry) = self.instruction_cache.as_ref().unwrap()[index].filter(|entry| {
-                entry.pc == pc
+                entry.pc == key
                     && entry.mode == mode
                     && entry.start_generation == start_generation
                     && entry.end_generation == end_generation
@@ -1197,7 +1267,7 @@ impl Cpu {
             self.instruction_cache_fills += 1;
             let instruction = self.read_and_decode_instruction(pc, mode);
             self.instruction_cache.as_mut().unwrap()[index] = Some(CachedInstruction {
-                pc,
+                pc: key,
                 mode,
                 start_generation,
                 end_generation,
@@ -1544,7 +1614,7 @@ impl Cpu {
     }
 
     fn write_short_reg(&mut self, sr: u8, value: u32) {
-        let _ = self.set_gpr(Self::short_reg_to_gpr(sr), value);
+        self.write_gpr(Self::short_reg_to_gpr(sr), value);
     }
 
     fn execute_normal(&mut self, insn: Instruction) {
@@ -1556,10 +1626,12 @@ impl Cpu {
             self.enter_exception(Exception::PrivilegedInstruction, instruction_pc);
             return;
         }
+        let mut pa = 0;
         if let Some((base, offset, len, access)) = Self::data_access(insn) {
             let addr = Self::add_signed(self.read_reg(base as usize), offset);
-            if !self.access_allowed(addr, len, access, instruction_pc) {
-                return;
+            match self.access_allowed(addr, len, access, instruction_pc) {
+                Some(physical) => pa = physical,
+                None => return,
             }
         }
 
@@ -1567,20 +1639,20 @@ impl Cpu {
             Instruction::Nop => {}
             Instruction::Ld { rd, base, offset } => {
                 let addr = Self::add_signed(self.read_reg(base as usize), offset);
-                let value = self.sys.read_data(&mut self.bus, addr, 4);
-                let _ = self.set_gpr(rd as usize, value);
+                let value = self.sys.read_translated(&mut self.bus, addr, pa, 4);
+                self.write_gpr(rd as usize, value);
             }
             Instruction::St { rd, base, offset } => {
                 let addr = Self::add_signed(self.read_reg(base as usize), offset);
                 let value = self.read_reg(rd as usize);
-                self.sys.write_data(&mut self.bus, addr, 4, value);
+                self.sys.write_translated(&mut self.bus, addr, pa, 4, value);
             }
             Instruction::Syscall { imm } => {
                 self.enter_exception(Exception::Syscall(imm), next_pc);
             }
             Instruction::Mfsr { rd, sr } => match self.sys.read_sr(sr, &self.reg) {
                 Some(value) => {
-                    let _ = self.set_gpr(rd as usize, value);
+                    self.write_gpr(rd as usize, value);
                 }
                 None => self.enter_exception(Exception::IllegalInstruction, instruction_pc),
             },
@@ -1595,32 +1667,32 @@ impl Cpu {
             Instruction::Ldil { rd, imm } => {
                 let current = self.read_reg(rd as usize);
                 let value = (current & 0xFFFF_0000) | u32::from(imm);
-                let _ = self.set_gpr(rd as usize, value);
+                self.write_gpr(rd as usize, value);
             }
             Instruction::Ldih { rd, imm } => {
                 let current = self.read_reg(rd as usize);
                 let value = (current & 0x0000_FFFF) | (u32::from(imm) << 16);
-                let _ = self.set_gpr(rd as usize, value);
+                self.write_gpr(rd as usize, value);
             }
             Instruction::Add { rd, rs1, rs2 } => {
                 let lhs = self.read_reg(rs1 as usize);
                 let rhs = self.read_reg(rs2 as usize);
-                let _ = self.set_gpr(rd as usize, lhs.wrapping_add(rhs));
+                self.write_gpr(rd as usize, lhs.wrapping_add(rhs));
             }
             Instruction::Addi { rd, rs1, imm } => {
                 let lhs = self.read_reg(rs1 as usize);
                 let rhs = (imm as i32) as u32;
-                let _ = self.set_gpr(rd as usize, lhs.wrapping_add(rhs));
+                self.write_gpr(rd as usize, lhs.wrapping_add(rhs));
             }
             Instruction::Sub { rd, rs1, rs2 } => {
                 let lhs = self.read_reg(rs1 as usize);
                 let rhs = self.read_reg(rs2 as usize);
-                let _ = self.set_gpr(rd as usize, lhs.wrapping_sub(rhs));
+                self.write_gpr(rd as usize, lhs.wrapping_sub(rhs));
             }
             Instruction::Slt { rd, rs1, rs2 } => {
                 let lhs = self.read_reg(rs1 as usize) as i32;
                 let rhs = self.read_reg(rs2 as usize) as i32;
-                let _ = self.set_gpr(rd as usize, u32::from(lhs < rhs));
+                self.write_gpr(rd as usize, u32::from(lhs < rhs));
             }
             Instruction::Beq { rs1, rs2, offset } => {
                 if self.read_reg(rs1 as usize) == self.read_reg(rs2 as usize) {
@@ -1636,7 +1708,7 @@ impl Cpu {
                 self.pc = Self::branch_target(next_pc, offset);
             }
             Instruction::Jal { offset } => {
-                let _ = self.set_gpr(REG_LR, next_pc);
+                self.write_gpr(REG_LR, next_pc);
                 self.pc = Self::branch_target(next_pc, offset);
             }
             Instruction::Jr { rd } => {
@@ -1647,7 +1719,7 @@ impl Cpu {
                 self.instr_mode = InstructionMode::Short;
             }
             Instruction::Jals { offset } => {
-                let _ = self.set_gpr(REG_LR, next_pc);
+                self.write_gpr(REG_LR, next_pc);
                 self.pc = Self::branch_target(next_pc, offset);
                 self.instr_mode = InstructionMode::Short;
             }
@@ -1657,18 +1729,18 @@ impl Cpu {
             }
             Instruction::Jalr { rd } => {
                 let target = self.read_reg(rd as usize);
-                let _ = self.set_gpr(REG_LR, next_pc);
+                self.write_gpr(REG_LR, next_pc);
                 self.pc = target;
             }
             Instruction::Jalrs { rd } => {
                 let target = self.read_reg(rd as usize);
-                let _ = self.set_gpr(REG_LR, next_pc);
+                self.write_gpr(REG_LR, next_pc);
                 self.pc = target;
                 self.instr_mode = InstructionMode::Short;
             }
             Instruction::Cpuid => {
-                let _ = self.set_gpr(REG_CPUID, CPU_ID);
-                let _ = self.set_gpr(REG_FEATURES, CPU_FEATURES);
+                self.write_gpr(REG_CPUID, CPU_ID);
+                self.write_gpr(REG_FEATURES, CPU_FEATURES);
             }
             Instruction::Halt => {
                 self.bus.flush_relaxed_devices();
@@ -1693,49 +1765,49 @@ impl Cpu {
                 self.instr_mode = mode;
             }
             Instruction::And { rd, rs1, rs2 } => {
-                let _ = self.set_gpr(
+                self.write_gpr(
                     rd as usize,
                     self.read_reg(rs1 as usize) & self.read_reg(rs2 as usize),
                 );
             }
             Instruction::Or { rd, rs1, rs2 } => {
-                let _ = self.set_gpr(
+                self.write_gpr(
                     rd as usize,
                     self.read_reg(rs1 as usize) | self.read_reg(rs2 as usize),
                 );
             }
             Instruction::Xor { rd, rs1, rs2 } => {
-                let _ = self.set_gpr(
+                self.write_gpr(
                     rd as usize,
                     self.read_reg(rs1 as usize) ^ self.read_reg(rs2 as usize),
                 );
             }
             Instruction::Sll { rd, rs1, rs2 } => {
                 let sh = self.read_reg(rs2 as usize) & 0x1F;
-                let _ = self.set_gpr(rd as usize, self.read_reg(rs1 as usize).wrapping_shl(sh));
+                self.write_gpr(rd as usize, self.read_reg(rs1 as usize).wrapping_shl(sh));
             }
             Instruction::Srl { rd, rs1, rs2 } => {
                 let sh = self.read_reg(rs2 as usize) & 0x1F;
-                let _ = self.set_gpr(rd as usize, self.read_reg(rs1 as usize).wrapping_shr(sh));
+                self.write_gpr(rd as usize, self.read_reg(rs1 as usize).wrapping_shr(sh));
             }
             Instruction::Sla { rd, rs1, rs2 } => {
                 let sh = self.read_reg(rs2 as usize) & 0x1F;
-                let _ = self.set_gpr(rd as usize, self.read_reg(rs1 as usize).wrapping_shl(sh));
+                self.write_gpr(rd as usize, self.read_reg(rs1 as usize).wrapping_shl(sh));
             }
             Instruction::Sra { rd, rs1, rs2 } => {
                 let sh = self.read_reg(rs2 as usize) & 0x1F;
                 let value = self.read_reg(rs1 as usize) as i32;
-                let _ = self.set_gpr(rd as usize, (value >> sh) as u32);
+                self.write_gpr(rd as usize, (value >> sh) as u32);
             }
             Instruction::Sltu { rd, rs1, rs2 } => {
                 let lhs = self.read_reg(rs1 as usize);
                 let rhs = self.read_reg(rs2 as usize);
-                let _ = self.set_gpr(rd as usize, u32::from(lhs < rhs));
+                self.write_gpr(rd as usize, u32::from(lhs < rhs));
             }
             Instruction::Mul { rd, rs1, rs2 } => {
                 let lhs = self.read_reg(rs1 as usize) as u64;
                 let rhs = self.read_reg(rs2 as usize) as u64;
-                let _ = self.set_gpr(rd as usize, lhs.wrapping_mul(rhs) as u32);
+                self.write_gpr(rd as usize, lhs.wrapping_mul(rhs) as u32);
             }
             Instruction::Div { rd, rs1, rs2 } => {
                 let lhs = self.read_reg(rs1 as usize) as i32;
@@ -1747,7 +1819,7 @@ impl Cpu {
                 } else {
                     lhs / rhs
                 };
-                let _ = self.set_gpr(rd as usize, result as u32);
+                self.write_gpr(rd as usize, result as u32);
             }
             Instruction::Mod { rd, rs1, rs2 } => {
                 let lhs = self.read_reg(rs1 as usize) as i32;
@@ -1759,39 +1831,40 @@ impl Cpu {
                 } else {
                     lhs % rhs
                 };
-                let _ = self.set_gpr(rd as usize, result as u32);
+                self.write_gpr(rd as usize, result as u32);
             }
             Instruction::Mulh { rd, rs1, rs2 } => {
                 let lhs = self.read_reg(rs1 as usize) as i32 as i64;
                 let rhs = self.read_reg(rs2 as usize) as i32 as i64;
-                let _ = self.set_gpr(rd as usize, ((lhs.wrapping_mul(rhs)) >> 32) as u32);
+                self.write_gpr(rd as usize, ((lhs.wrapping_mul(rhs)) >> 32) as u32);
             }
             Instruction::Divu { rd, rs1, rs2 } => {
                 let lhs = self.read_reg(rs1 as usize);
                 let rhs = self.read_reg(rs2 as usize);
                 let result = if rhs == 0 { 0 } else { lhs / rhs };
-                let _ = self.set_gpr(rd as usize, result);
+                self.write_gpr(rd as usize, result);
             }
             Instruction::Ldb { rd, base, offset } => {
                 let addr = Self::add_signed(self.read_reg(base as usize), offset);
-                let value = self.sys.read_data(&mut self.bus, addr, 1);
-                let _ = self.set_gpr(rd as usize, value);
+                let value = self.sys.read_translated(&mut self.bus, addr, pa, 1);
+                self.write_gpr(rd as usize, value);
             }
             Instruction::Ldh { rd, base, offset } => {
                 let addr = Self::add_signed(self.read_reg(base as usize), offset);
-                let value = self.sys.read_data(&mut self.bus, addr, 2);
-                let _ = self.set_gpr(rd as usize, value);
+                let value = self.sys.read_translated(&mut self.bus, addr, pa, 2);
+                self.write_gpr(rd as usize, value);
             }
             Instruction::Stb { rd, base, offset } => {
                 let addr = Self::add_signed(self.read_reg(base as usize), offset);
                 let value = self.read_reg(rd as usize) as u8;
                 self.sys
-                    .write_data(&mut self.bus, addr, 1, u32::from(value));
+                    .write_translated(&mut self.bus, addr, pa, 1, u32::from(value));
             }
             Instruction::Sth { rd, base, offset } => {
                 let addr = Self::add_signed(self.read_reg(base as usize), offset);
                 let value = self.read_reg(rd as usize);
-                self.sys.write_data(&mut self.bus, addr, 2, value & 0xFFFF);
+                self.sys
+                    .write_translated(&mut self.bus, addr, pa, 2, value & 0xFFFF);
             }
             Instruction::Unknown(raw) => {
                 tracing::error!(
@@ -1814,9 +1887,11 @@ impl Cpu {
             ShortInstruction::St { rd, .. } => Some((self.read_short_reg(rd), Access::Write)),
             _ => None,
         };
+        let mut pa = 0;
         if let Some((addr, access)) = data_access {
-            if !self.access_allowed(addr, 4, access, instruction_pc) {
-                return;
+            match self.access_allowed(addr, 4, access, instruction_pc) {
+                Some(physical) => pa = physical,
+                None => return,
             }
         }
 
@@ -1836,13 +1911,13 @@ impl Cpu {
             }
             ShortInstruction::Ld { rd, rs1 } => {
                 let addr = self.read_short_reg(rs1);
-                let value = self.sys.read_data(&mut self.bus, addr, 4);
+                let value = self.sys.read_translated(&mut self.bus, addr, pa, 4);
                 self.write_short_reg(rd, value);
             }
             ShortInstruction::St { rd, rs1 } => {
                 let addr = self.read_short_reg(rd);
                 let value = self.read_short_reg(rs1);
-                self.sys.write_data(&mut self.bus, addr, 4, value);
+                self.sys.write_translated(&mut self.bus, addr, pa, 4, value);
             }
             ShortInstruction::Bz { rd, offset } => {
                 if self.read_short_reg(rd) == 0 {
@@ -1858,7 +1933,7 @@ impl Cpu {
                 self.pc = self.read_short_reg(rd);
             }
             ShortInstruction::Jal { offset } => {
-                let _ = self.set_gpr(REG_LR, next_pc);
+                self.write_gpr(REG_LR, next_pc);
                 self.pc = Self::branch_target(next_pc, offset);
             }
             ShortInstruction::Ldi { rd, imm } => {
@@ -1945,7 +2020,7 @@ impl Cpu {
     /// Host-side state changes are not CPU execution; an earlier loop-head
     /// snapshot must not be compared across them.
     fn forget_spin(&mut self) {
-        self.spin.probes = [None; SPIN_PROBES];
+        self.spin.forget();
     }
 
     #[doc(hidden)]
@@ -1993,6 +2068,15 @@ impl Cpu {
             return false;
         }
         let slot = self.spin.slot(pc);
+        let counters = (self.bus.effectful_accesses(), self.instruction_cache_fills);
+        let quiet = self.spin.marks[slot] == Some(counters);
+        self.spin.marks[slot] = Some(counters);
+        if !quiet {
+            // The iteration that ended here made an effectful access or a
+            // fill (or the head is new), so no snapshot can match across it.
+            self.spin.probes[slot] = None;
+            return false;
+        }
         let Some(probe) = self.spin.probes[slot] else {
             self.spin.probes[slot] = Some(self.spin_probe(None));
             return false;
@@ -2099,19 +2183,10 @@ impl Cpu {
                     self.sync_register_block();
                 }
             }
-            if !self.running && !self.bus.has_pending_dma() {
-                let remaining = end_cycles - self.cycles;
-                if remaining != 0 {
-                    let remaining = remaining.min(u128::from(u64::MAX)) as u64;
-                    let skip = self
-                        .bus
-                        .cycles_until_next_event()
-                        .map_or(remaining, |until_irq| remaining.min(until_irq));
-                    if skip != 0 {
-                        self.bus.advance_system_cycles(skip);
-                        self.cycles = self.cycles.saturating_add(u128::from(skip));
-                    }
-                }
+            if !self.running {
+                let remaining = (end_cycles - self.cycles).min(u128::from(u64::MAX)) as u64;
+                let skip = self.bus.advance_halted(remaining, !self.relaxed_run);
+                self.cycles = self.cycles.saturating_add(u128::from(skip));
             }
         }
         self.bus.flush_relaxed_devices();

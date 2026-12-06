@@ -28,7 +28,7 @@ class CatalogTests(unittest.TestCase):
         self.catalog = launcher.Catalog.from_build(boot)
 
     def test_lists_come_from_build_py(self):
-        self.assertEqual(self.catalog.commands, boot.COMMANDS)
+        self.assertEqual(self.catalog.commands, boot.COMMANDS + boot.TOOLCHAIN)
         self.assertEqual(self.catalog.libs, boot.LIBS)
         self.assertIn("chip8", self.catalog.needs)
 

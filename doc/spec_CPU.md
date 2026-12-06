@@ -190,17 +190,22 @@ the following:
 Iterations are then skipped up to the end of the quiet window or of the `run`
 budget, advancing devices by the same number of cycles.
 
-A loop may also be skipped while exactly one DMA channel is busy with a
-transfer that has no IDC endpoint (memory copies and BitBlt, including colour
-key and ROP), such as `dmac_wait` polling STATUS. A busy memory channel requests
-the bus on every cycle, so the number of bus operations it is granted per
-iteration depends only on the BMC state, not on the data. The iteration must
+A loop may also be skipped while exactly one DMA channel is busy, such as
+`dmac_wait` polling STATUS during a memory copy, BitBlt (including colour key
+and ROP) or IDC READ/WRITE. A busy memory channel requests the bus on every
+cycle, and an IDC channel does so on every cycle while the IDC has a sector
+staged for it, so the number of bus operations it is granted per iteration
+depends only on the BMC state, not on the data. For an IDC transfer the
+iteration must also leave the IDC's completed-sector count, staging readiness
+and abort request as they were, and skipped operations stop before the one
+that moves the staged sector's last byte (after which the IDC stops requesting
+and may finish its command). The iteration must
 additionally leave the BMC state (grant, wait history, round-robin position) and
 the DMAC enable, BUSY and IRQ status as they were; when only the DMA state
 differs, the comparison may span up to 4 iterations (an odd-cycle loop against
 2-operation beats). The skipped iterations' DMA operations then run back to back
 in the same order. They are limited to beats whose source and destination stay
-in mapped Main RAM/VRAM/PCMRAM, and they stop before the transfer's final
+in mapped Main RAM/VRAM/PCMRAM (or are the IDC DATA endpoint), and they stop before the transfer's final
 operation (STATUS change and IRQ) and before any beat that would fail. Nothing
 is skipped when the loop accessed (read, write or instruction fetch) a 4 KiB
 page that those DMA writes may reach since the transfer started, or, on the
@@ -210,6 +215,17 @@ control transfers (on the Pipeline, backward taken-branch redirects); the
 pending IRQ, host register/PC writes, host IRQ input changes and reset discard
 the observation. Host input is asynchronous and is not part of the window.
 Profiling (`--profile-cpu`) and single stepping execute every cycle.
+
+A halted CPU (waiting for an IRQ) advances devices in bulk with the same
+results as per-cycle ticks. Without busy DMA or an active IDC command it skips
+to the next timer/expansion event. During an IDC command it skips to the IDC
+deadline (access latency, next sector load or write commit) while no DMA
+channel requests the bus, and while exactly one channel requests it runs one
+bus operation per cycle back to back, bounded like the spin fast-forward
+(memory windows, before the staged sector's last byte and the transfer's final
+operation, before the next timer/expansion event). Each skipped strict tick
+leaves the BMC request latch as `grant` would (cached-relaxed/JIT defer idle
+ticks and leave it alone, as before).
 
 ## 1.5 Timing-insensitive devices
 
@@ -544,6 +560,7 @@ persist.
   - `JAL func`
   - `LDIH R5, 0x1234`
   - `LDIL R5, 0x5678`
+- Where a label is accepted as a value (`.DWORD`, `LDIH`, `LDIL`), `label+N` and `label-N` name the address `N` bytes from it.
 - `LDIH`/`LDIL` accept a label as the immediate: `LDIH` loads its upper 16 bits and `LDIL` loads its lower 16 bits. Use both to construct a 32-bit absolute address.
 - Directives:
   - `.ORG <address>`
@@ -552,6 +569,7 @@ persist.
   - `.DWORD <value>` (32-bit)
   - `.DB <v1>, <v2>, ...` (numbers or quoted strings)
   - `.STRING "text"`
+  - `.ZERO <n>`: `n` zero bytes.
   - `.PERM <rwx>`: bytes emitted after it start a new block with these R/W/X permissions (letters from `rwx`, e.g. `rx`). Only a `.PROTECTED` image uses the masks.
   - `.PROTECTED <stack_top>, <stack_size>`: once per source; makes the `.wax` output a PROTECTED image with this user stack. Every emitted byte must then follow a `.PERM`. A raw (non-`.wax`) output with `.PROTECTED` is an error.
 

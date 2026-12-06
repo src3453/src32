@@ -18,6 +18,7 @@ GitHub の Issue や PR の検索・作成・更新には、利用可能な GitH
 
 進捗は GitHub の Issues（https://github.com/src3453/src32/issues ）とマイルストーンで管理します。Projects は使いません。以前使っていた Jira（プロジェクト `KAN`）は廃止しました。MEMORY.md や過去の課題に残る `KAN-n` は `doc/jira_to_github_issues.md` の対応表で Issue 番号に読み替えます。実装・機能変更・不具合修正のタスクは、特に明記しない限り Issue として載せます。ただし、プロジェクトの機能に影響しない軽微な変更は Issue の登録・更新を不要とします。例として、ブランチ操作、マージ、機械的なコンフリクト解消、コミット整理・rebase、誤字修正、開発ガイドの軽微な更新が該当します。実装や不具合修正に付随する Git 操作も、別の Issue として登録しません。競合解消で仕様や挙動の判断・変更を伴う場合は、該当する実装・不具合の Issue で管理します。GitHub の MCP サーバーや `gh` に接続できる場合だけ、次のとおり更新します。
 
+- **Issue の作成・更新の許可**: このリポジトリの所有者は、明示的に禁止しない限り、エージェントがこの節の運用に従って `src3453/src32` の Issue を作成・更新する（本文・コメントの追記、ラベルとマイルストーンの設定、open／close を含む）ことを、個別の確認なしに許可します。MCP と `gh` のどちらを使う場合も同じです。禁止の指定（上の FPGA 専用 worktree の方針や、依頼での指示）がある場合はそれに従います。Issue の削除はこの許可に含みません。
 - **作業を始めるとき**: 先に Issue をタイトルで検索し、同じ作業の Issue がなければ新しく作成します。重複する Issue を作らないでください。見つけたバグも Issue として追加し、`bug` ラベルを付けます。
 - **エピックは使いません**: 親子 Issue（sub-issue）や追跡用 Issue で束ねません。分野の分類はマイルストーンで行い、すべての Issue（と PR）に次のいずれか 1 つを割り当てます。「Foundation OS」（Foundation OS 本体）、「開発基盤 (ツールチェーン、CI/CD)」（CI・ツール）、「エミュレータ・UI/UX」、「SRC32 CPU」（CPU ISA や実装の変更）。マイルストーンはリポジトリ所有者が作成し、新しい分野が必要なときは所有者に依頼します。ラベルは状態と種別（`bug`、`in-progress`、`in-review`、`on-hold`）だけに使います。
 - **状態**: Issue の open／closed とラベルで表します。着手したら `in-progress`、PR を作成したら `in-review` ラベルを付け、マージしたら Issue を close します（PR 本文に `Closes #n` と書けば自動で閉じます）。中断・待機するときは `on-hold` を付けます。着手前は何も付けません。
@@ -35,6 +36,15 @@ GitHub の Issue や PR の検索・作成・更新には、利用可能な GitH
 - `sdk/wasm-expansion-card/`, `templates/wasm-expansion-card/`, `examples/wasm-expansion-timer/`: WASM 拡張カード SDK、スターター、実例。
 
 ## 変更時に保つべき契約
+
+### エンディアン（問題が起きやすいので必ず確認する）
+
+**SRC32／CPT32 は big-endian** です（`doc/spec_CPU.md`）。開発機（x86-64、Arm）やよく移植する対象（RISC-V、ほとんどの外部の C コード、多くのファイル形式）は little-endian なので、ゲスト側のコードでは次を確認します。
+
+- 外部の C／Rust コードを移植するときは、まず little-endian の前提を探します。整数をポインタのキャストや `union`、`memcpy`、byte 配列の添字で分解・合成している箇所、構造体をそのままファイルや MMIO の内容として読む箇所、`len` byte の値をより大きい整数の先頭に置く箇所が典型です。コンパイルとリンクが通っても、実行して初めて壊れます。
+- ファイル、通信、他 ISA のメモリのバイト順は、その形式の定義に合わせて明示的に変換します（byte 単位の組み立てか `__builtin_bswap32`）。ホストの並びをそのまま使いません。CPT32 側の形式（WAX、FS2、MMIO レジスタ、IPC など）は各仕様の指定（ほとんどは big-endian）に従います。
+- 例: `tools/riscvem` は little-endian の RISC-V のメモリを big-endian の SRC32 で扱うため、ゲスト RAM を 4 byte ごとに反転して持ち、上流の `pmp.c`／`clint.c` は置き換えています。
+- ホスト（little-endian）で通るテストは、バイト順の正しさを保証しません。`src32_testbench` で実行して確かめます。
 
 ### sol と VS Code 拡張
 
@@ -62,13 +72,21 @@ GitHub の Issue や PR の検索・作成・更新には、利用可能な GitH
 変更した経路に合う focused check を実行し、可能なら生成物や実行時の挙動も確認します。
 
 - sol compiler／LSP: `python3 -m pytest tools/solc/test_sol_compiler.py tools/solc/test_sol_language_server.py tools/solc/test_sol_foundation.py`（Foundation の実行テストは `src32_testbench` がないと skip）
+- Rust 版 solc／asm（`tools/solc-rs`、Python 版が正で出力は一致させる）: `python3 -m unittest discover -s tools/solc-rs`。Foundation 上の実行は `python3 -m unittest discover -s foundation/tests/solc`（Rust ツールチェーンと `src32_testbench` が必要）
 - sol VS Code 拡張（`tools/vscode-sol-syntax/` で実行）: `npm run compile`、`npx vsce package --no-dependencies`
 - PCG scroll: `cargo test --test vdp_pcg_scroll`
 - Foundation WAX ローダ（ホスト）: `python3 -m unittest discover -s foundation/tests/wax`。testbench での実行は `tools/llvm-src32/test_toolchain.py` の `test_foundation_wax_loader`
+- WAX v4（`doc/spec_WAX_v4.md`）: 作成ツールは `python3 -m unittest discover -s tools/wax -p "test_*.py"`、ローダは上の `foundation/tests/wax`（`test_wax4_loader.py`）、testbench の通し（圧縮 3 種）は `python3 -m unittest discover -s foundation/tests/wax4`
 - Foundation シェル（testbench、PCG 画面の比較）: `python3 -m unittest discover -s foundation/tests/shell`（`src32_testbench` と Clang が必要）
 - Foundation 仮想記憶（`mm` 層。V のある CPU では仮想記憶、`FND_MM=nommu` ではスロット）: `cd tools/llvm-src32 && python3 -m unittest test_toolchain.ToolchainTests.test_foundation_vm_kernel`。シェルのテストは `python3 -m unittest discover -s foundation/tests/shell` と `FND_MM=nommu python3 -m unittest discover -s foundation/tests/shell` の両方。カーネルがユーザーアドレスを直接参照せず `mm_copy_*` を使う契約は MEMORY.md を参照
 - Foundation CPU 統計（ホスト、カウンタ wrap と user/kernel/idle の帰属）: `python3 -m unittest discover -s foundation/tests/cpu`（ホスト C コンパイラが必要）
 - Foundation ディスク起動（BIOS → stage1 → FNDBOOT、testbench）: `python3 -m unittest discover -s foundation/tests/disk`（`src32_testbench` と Clang が必要）
+- C 開発環境 `cc`・`asm`・`disasm` と `/usr/sdk`（`tools/chibicc`、`foundation/lib/cc`、`doc/spec_Foundation_cc.md`）: `python3 -m unittest discover -s foundation/tests/cc`（Clang、Rust ツールチェーン、`src32_testbench` が必要。ゲスト内の翻訳は遅く 10 分程度かかる）。`asm` を変えたら `tools/asm/test_asm.py` と `tools/solc-rs` のテストも
+- chibicc（`tools/chibicc`）のコード生成か出力: `python3 -m unittest discover -s tools/chibicc`（ホスト C コンパイラが必要。`cc -c` のオブジェクトが `asm.py` と一致することを確かめる）。続けて上の `foundation/tests/cc`
+- libstb（`foundation/lib/stb`、WAL `stb`）: `python3 -m unittest discover -s foundation/tests/stb`（Clang と `src32_testbench` が必要）。vendor か export 一覧を変えたら `foundation/lib/stb/gen_abi.py` を実行する
+- libobj（`foundation/lib/obj`、WAL `obj`）と `objview`: `python3 -m unittest discover -s foundation/tests/objview`（Clang と `src32_testbench` が必要。`/dev/vpu` を変えたら `foundation/tests/vpu` も）
+- スクリーンエディタ `edit` と libtcon（`foundation/bin/edit.c`、`foundation/editor`、`foundation/lib/tcon`）: `python3 -m unittest discover -s foundation/tests/edit`（Clang と `src32_testbench` が必要）。console のキーや ANSI を変えたら `foundation/tests/console` も
+- rvemu（`tools/riscvem`、外部の GPL-3.0 の riscv_em。ソースはリポジトリに含めない）: `SRC32_RISCV_EM_SOURCE` と `SRC32_NEWLIB_SOURCE` を指定して `python3 -m unittest discover -s foundation/tests/rvemu`（指定がなければ skip）
 - FS2 ホストツール: `python3 -m unittest discover -s tools/fs2`
 - Rust ゲスト（`tools/llvm-src32/cargo_src32.py`、`sdk/rust`）: `python3 -m unittest discover -s tools/llvm-src32 -p test_rust.py` と `python3 -m unittest discover -s foundation/tests/rust`（Cargo、`rust-src`、llvmlite と LLVM メジャー版が同じ rustc が必要。なければ skip するので、skip を通過と報告しない）。rustc の IR だけが使う lowering は `test_toolchain.py` の `test_rustc_intrinsics_and_constants` が Rust なしで確かめる
 - WASM SDK package builder: `python3 -m unittest discover -s sdk/wasm-expansion-card -p 'test_*.py' -v`

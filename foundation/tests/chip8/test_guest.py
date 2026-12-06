@@ -22,9 +22,9 @@ class GuestTests(unittest.TestCase):
         out = cls.work / 'devices.wax'
         command = [sys.executable, ROOT / 'tools/llvm-src32/driver.py', HERE / 'devices.c',
                    '-I', ROOT / 'foundation/include', '-I', ROOT / 'sdk/cpt32/include',
-                   '-O1', '--wax3', '--page-align', '--image-id', 'test.chip8.devices',
+                   '-O1', '--wax4', '--image-id', 'test.chip8.devices',
                    '--import-wal', cls.work / 'root/lib/fnd.1.wal',
-                   '--origin', '0x800000', '--stack-top', '0xC00000', '-o', out]
+                   '-o', out]
         if os.environ.get('CLANG'):
             command += ['--clang', os.environ['CLANG']]
         subprocess.run(list(map(str, command)), check=True, capture_output=True, text=True, timeout=120)
@@ -53,7 +53,7 @@ class GuestTests(unittest.TestCase):
         run = self.work / self.id().split('.')[-1]
         run.mkdir()
         (run / 'disk.img').write_bytes(self.disk)
-        (run / 'config.yaml').write_text('memory:\n  ram_mib: 16\n  vram_mib: 4\n'
+        (run / 'config.yaml').write_text('memory:\n  ram_mib: 16\n  vram_mib: 8\n'
             'disk:\n  - slot: 0\n    type: hdd\n    image: disk.img\n    read_only: false\n', encoding='utf-8')
         command = [str(self.harness), str(self.image), '42', '--frames', str(frames),
                    '--cpu', os.environ.get('FOUNDATION_TEST_CPU', cpu), '--dump-pcg']

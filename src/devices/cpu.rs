@@ -26,6 +26,9 @@ pub struct CpuRegisterBlock {
     pub status: u32,
     pub instr_mode: u32,
     vectors: [u32; 80],
+    /// Set when the bus writes a register word (MMIO or debugger), so a CPU
+    /// that keeps the block in step only needs to reload it after that.
+    pub(crate) written: bool,
 }
 
 impl CpuRegisterBlock {
@@ -44,6 +47,7 @@ impl CpuRegisterBlock {
             status: 3,
             instr_mode: 0,
             vectors,
+            written: false,
         }
     }
 
@@ -76,6 +80,9 @@ impl CpuRegisterBlock {
                     value
                 );
             }
+        }
+        if (0x200..=0x290).contains(&offset) {
+            self.written = true;
         }
         match offset {
             0x200..=0x27F if offset % 4 == 0 => {

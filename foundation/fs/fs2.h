@@ -77,6 +77,9 @@ typedef struct {
     uint32_t failed;   /* an I/O error stopped new updates (§9.1) */
     uint32_t suspect;  /* an operation failed after changing the media: keep DIRTY */
     uint32_t tx_writes; /* sectors written by the running operation after DIRTY was set */
+    uint32_t defer_clean; /* keep DIRTY=1 after a successful operation (fs2_settle) */
+    uint32_t clean_due;   /* DIRTY=1 is held only for deferral: fs2_settle may clear it */
+    uint32_t changes;     /* successful or failed update operations, for the settle timer */
     uint32_t flags;    /* superblock flags as read */
     uint32_t total_blocks, boot_blocks, boot_size;
     uint32_t bitmap_start, bitmap_blocks;
@@ -140,6 +143,13 @@ fnd_status fs2_rename(fs2_vol *v, uint32_t src_dir, const uint8_t *src, uint32_t
 fnd_status fs2_set_owner(fs2_vol *v, uint32_t ino, uint32_t set_mode, uint32_t mode, uint32_t set_uid,
                          uint32_t uid, fs_time now);
 fnd_status fs2_sync(fs2_vol *v);
+/* Deferred DIRTY=0 (spec_FS2.md §9.1). With defer_clean set, an operation
+ * that succeeds leaves DIRTY=1 on the media (clean_due) instead of writing
+ * DIRTY=0 at once, so consecutive operations skip the two superblock writes
+ * between them. fs2_settle writes DIRTY=0 when it is due; fs2_sync and
+ * fs2_unmount do too. The fs service calls fs2_settle once updates have been
+ * quiet for a short time (fs/main.c). */
+fnd_status fs2_settle(fs2_vol *v);
 
 /* 1 if `ino` is `anc` or below it. */
 fnd_status fs2_is_under(fs2_vol *v, uint32_t ino, uint32_t anc, uint32_t *result);

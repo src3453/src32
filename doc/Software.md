@@ -23,6 +23,7 @@ tags:
 
 - [[doc/spec_CPT32PKG|CPT32PKG package format]] / [[doc/ja/spec_CPT32PKG|日本語版]] — ゲストプログラムと媒体の read-only package
 - [[doc/spec_WAX|WAX container spec]] / [[doc/ja/spec_WAX|日本語版]] — `.wax` 実行形式 / `.wal` ライブラリ（ゲスト loader: `sol/cpt32/wax.sol`、DOS: `RUN NAME`）
+- [[doc/spec_WAX_v4|WAX/WAL v4]] — TEXT/DATA の独立配置・call ABI 2・任意の圧縮（実装済み、Foundation の標準）
 - [[doc/spec_WAX_v3|WAX/WAL v3]] / [[doc/ja/spec_WAX_v3|日本語版]] — CPU 保護・依存関係・ライブラリシンボル・公開 ABI（仕様策定済み、未実装）
 - [[doc/spec_Foundation|Foundation カーネル ABI]] — マイクロカーネル OS のトラップ・IPC・syscall・sol 互換 ABI（仕様確定、未実装）。[[doc/foundation_os_plan|実装案]]
 - [[doc/spec_Foundation_API|Foundation API 仕様]] — ストリーム・fs セッション・コンソールのプロトコルと libfnd（主要判断確定、未実装）

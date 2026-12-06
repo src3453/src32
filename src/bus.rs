@@ -29,6 +29,8 @@ struct DeviceMap {
     plain: bool,
     /// `Device::is_timing_insensitive`, sampled at registration.
     timing_insensitive: bool,
+    /// `Device::instruction_cache_unit` (at least 1), sampled at registration.
+    generation_unit: u32,
 }
 
 /// Snapshot of one registered system-bus address range.
@@ -153,6 +155,11 @@ pub(crate) enum DmaMark {
         /// Bus operations completed by all channels (`Dmac::total_steps`);
         /// only one channel is busy whenever the loop may be skipped.
         steps: u64,
+        /// `Idc::dma_stage_mark`: equal marks with progress in between mean
+        /// the iteration stayed inside one staged sector. (A sector boundary
+        /// inside the iteration usually also shows in the BMC request latch;
+        /// this does not rely on it.)
+        idc: (u32, bool, bool),
     },
 }
 
@@ -214,9 +221,11 @@ pub struct Bus {
     /// Bytes mapped at each `MEMORY_WINDOW_BASES` window (0 = unmapped),
     /// shared with the BMC's MAIN_RAM_SIZE/VRAM_SIZE/PCMRAM_SIZE registers.
     memory_sizes: Rc<Cell<[u32; 3]>>,
-    /// BUSY mask of DMAC channels without an IDC endpoint (shared with the
+    /// BUSY mask of DMAC channels, IDC transfers included (shared with the
     /// DMAC; 0 without one).
     dma_busy: Rc<Cell<u8>>,
+    /// `Dmac::any_busy_cell`: while clear no DMA master requests the bus.
+    dma_any_busy: Rc<Cell<bool>>,
     /// DMAC START counter (shared with the DMAC).
     dma_epoch: Rc<Cell<u32>>,
     /// Memory pages the CPU accessed (data or instruction fetch/generation
@@ -260,6 +269,7 @@ impl Bus {
             honor_timing_insensitive: true,
             memory_sizes: Rc::new(Cell::new([0; 3])),
             dma_busy: Rc::new(Cell::new(0)),
+            dma_any_busy: Rc::new(Cell::new(false)),
             dma_epoch: Rc::new(Cell::new(0)),
             hazard_epoch: Cell::new(0),
             hazard_pages: Box::new(std::array::from_fn(|_| Cell::new(0))),
@@ -285,6 +295,7 @@ impl Bus {
 
     pub(crate) fn attach_dmac(&mut self, dmac: Rc<RefCell<Dmac>>) {
         self.dma_busy = dmac.borrow().busy_cell();
+        self.dma_any_busy = dmac.borrow().any_busy_cell();
         self.dma_epoch = dmac.borrow().epoch_cell();
         self.dmac = Some(dmac);
     }
@@ -348,9 +359,9 @@ impl Bus {
             })
     }
 
-    /// DMA state compared at spin-loop heads. Transfers with an IDC endpoint
-    /// alone count as `Idle`: they keep the quiet-window rule (`quiet_cycles`
-    /// is 0 while they request the bus).
+    /// DMA state compared at spin-loop heads. IDC transfers count too: their
+    /// beats run in bulk within one staged sector (`Dmac::bulk_reach`), and
+    /// the IDC stage mark keeps a sector boundary out of a matched iteration.
     #[inline]
     pub(crate) fn dma_mark(&self) -> DmaMark {
         if self.dma_busy.get() == 0 {
@@ -368,6 +379,10 @@ impl Bus {
             bmc: *bmc.borrow(),
             dmac,
             steps,
+            idc: self
+                .idc
+                .as_ref()
+                .map_or((0, false, false), |idc| idc.borrow().dma_stage_mark()),
         }
     }
 
@@ -390,15 +405,18 @@ impl Bus {
                     bmc: bmc0,
                     dmac: dmac0,
                     steps: steps0,
+                    idc: idc0,
                 },
                 DmaMark::Active {
                     bmc: bmc1,
                     dmac: dmac1,
                     steps: steps1,
+                    idc: idc1,
                 },
             ) => {
                 bmc0 == bmc1
                     && dmac0 == dmac1
+                    && idc0 == idc1
                     && (steps0 == steps1 || self.dma_spin_channel().is_some())
             }
             _ => false,
@@ -450,7 +468,7 @@ impl Bus {
             .as_ref()
             .expect("spin channel implies a DMAC")
             .borrow()
-            .spin_reach(channel, want, |addr, len| self.dma_memory_span(addr, len));
+            .bulk_reach(channel, want, |addr, len| self.dma_memory_span(addr, len));
         let iterations = u128::from(reach.steps / delta).min(max);
         if iterations == 0 {
             return 0;
@@ -458,6 +476,10 @@ impl Bus {
         let Some((lo, hi)) = reach.dst else {
             return 0;
         };
+        // An IDC WRITE only reads memory, which the matched loop left as it was.
+        if lo == IDC_DATA_ADDRESS && hi == IDC_DATA_ADDRESS {
+            return iterations;
+        }
         // Pipeline L1: a DMA write invalidates the line index the loop may be
         // fetching from, which changes hit/miss counts mid-iteration.
         if self.dma_hazard(lo, hi) || (self.l1_cache.is_some() && lo < 0x0100_0000) {
@@ -500,9 +522,99 @@ impl Bus {
             let op = dmac.next_op(channel).expect("channel stays busy");
             let value = self
                 .execute_dma_op(op, channel)
-                .expect("spin_reach covers only mapped memory");
+                .expect("bulk_reach covers only mapped memory and staged IDC bytes");
             dmac.complete_op(channel, if op.write { op.value } else { value });
         }
+    }
+
+    /// Advance a halted CPU's devices through at most `max` cycles in one
+    /// call, equivalent to that many `tick_devices` without CPU bus requests
+    /// and without IRQ changes. Returns the cycles advanced; 0 means the next
+    /// cycle needs an ordinary tick (an event, several busy channels, the
+    /// last byte of a staged IDC sector or of a transfer).
+    ///
+    /// Like 86Box/DOSBox, a disk command then costs host time per event
+    /// (sector deadline, block of beats) instead of per emulated cycle: the
+    /// seek latency and sector waits are skipped to their deadline, and the
+    /// beats of one staged sector run back to back with the same per-cycle
+    /// order (one operation per cycle while the only busy channel requests).
+    ///
+    /// `strict` is false for relaxed runs, whose idle ticks are deferred
+    /// (`tick_relaxed_devices`) and leave the BMC request latch alone.
+    pub(crate) fn advance_halted(&mut self, max: u64, strict: bool) -> u64 {
+        if max == 0 {
+            return 0;
+        }
+        if !self.has_pending_dma() {
+            let skip = self
+                .cycles_until_next_event()
+                .map_or(max, |until_irq| max.min(until_irq));
+            if skip != 0 {
+                self.advance_system_cycles(skip);
+                // Each skipped strict tick latches "no request" in the BMC.
+                if let (true, Some(bmc), Some(_)) = (strict, &self.bmc, &self.dmac) {
+                    bmc.borrow_mut().grant(0);
+                }
+            }
+            return skip;
+        }
+        self.flush_relaxed_devices();
+        let requests = self
+            .dmac
+            .as_ref()
+            .map_or(0, |dmac| dmac.borrow().request_mask());
+        if requests == 0 {
+            // Waiting for an IDC deadline (seek latency, next sector, commit).
+            let skip = self.quiet_cycles().min(max);
+            if skip != 0 {
+                self.advance_quiet_cycles(skip);
+                if let (Some(bmc), Some(_)) = (&self.bmc, &self.dmac) {
+                    bmc.borrow_mut().grant(0);
+                }
+            }
+            return skip;
+        }
+        let (Some(bmc), Some(dmac)) = (self.bmc.clone(), self.dmac.clone()) else {
+            return 0;
+        };
+        let Some(channel) = dmac.borrow().spin_channel() else {
+            return 0;
+        };
+        if requests != 1 << (channel + 2) {
+            return 0;
+        }
+        let mut limit = max;
+        if let Some(idc) = &self.idc {
+            // No abort request or deadline the IDC tick could act on.
+            limit = limit.min(
+                idc.borrow()
+                    .cycles_without_event()
+                    .min(u128::from(u64::MAX)) as u64,
+            );
+        }
+        if let Some(until) = self.cycles_until_next_event() {
+            limit = limit.min(until.saturating_sub(1));
+        }
+        if limit == 0 {
+            return 0;
+        }
+        let steps = dmac
+            .borrow()
+            .bulk_reach(channel, limit, |addr, len| self.dma_memory_span(addr, len))
+            .steps
+            .min(limit);
+        if steps == 0 {
+            return 0;
+        }
+        if let Some(idc) = &self.idc {
+            idc.borrow_mut().advance_idle_cycles(steps);
+        }
+        self.advance_system_cycles(steps);
+        self.run_dma_steps(channel, steps);
+        let mut bmc = bmc.borrow_mut();
+        bmc.grant(requests);
+        bmc.release();
+        steps
     }
 
     pub(crate) fn attach_l1_cache(&mut self, cache: Rc<RefCell<crate::cpu_cache::L1Cache>>) {
@@ -739,7 +851,7 @@ impl Bus {
     pub fn tick_devices(&mut self) {
         self.advance_system_cycles(1);
         if self.tick_idle_dma_devices()
-            || (self.dma_busy.get() != 0 && self.tick_memory_dma_devices())
+            || (self.dma_any_busy.get() && self.tick_memory_dma_devices())
         {
             return;
         }
@@ -782,15 +894,13 @@ impl Bus {
         true
     }
 
-    /// Rest of `tick_devices` while only memory transfers are busy and the
-    /// IDC tick cannot reach a deadline or abort: there is no IDC abort
-    /// boundary, IDC failure or IRQ change before the DMA beat, so only the
-    /// IDC clock moves and the beat is serviced.
+    /// Rest of `tick_devices` while a transfer is busy and the IDC tick
+    /// cannot reach a deadline or abort: there is no IDC abort boundary
+    /// (that needs an abort request), IDC failure or IRQ change before the
+    /// DMA beat, so only the IDC clock moves and the beat is serviced. Covers
+    /// memory transfers and the beats of a staged IDC sector.
     fn tick_memory_dma_devices(&mut self) -> bool {
-        let Some(dmac) = &self.dmac else {
-            return false;
-        };
-        if !dmac.borrow().busy_without_idc_endpoint() {
+        if self.dmac.is_none() {
             return false;
         }
         if let Some(idc) = &self.idc {
@@ -808,7 +918,18 @@ impl Bus {
     /// cycle-by-cycle path. Bus accesses flush the batch. Expansion-card
     /// deadlines end the window like timer deadlines (`cycles_until_next_event`);
     /// network frames that arrive during a batch are delivered when it flushes.
+    #[inline]
     pub(crate) fn tick_relaxed_devices(&mut self) {
+        // Inside an open window only the count moves.
+        if self.relaxed_cycles != 0 && self.relaxed_cycles + 1 < self.relaxed_limit {
+            self.relaxed_cycles += 1;
+            return;
+        }
+        self.tick_relaxed_devices_slow();
+    }
+
+    #[inline(never)]
+    fn tick_relaxed_devices_slow(&mut self) {
         if self.relaxed_cycles == 0 {
             if self.has_pending_dma()
                 || self
@@ -958,6 +1079,11 @@ impl Bus {
                 dmac.uses_idc_endpoint(channel),
             )
         };
+        let idc_irq_before = idc_channel
+            && self
+                .idc
+                .as_ref()
+                .is_some_and(|idc| idc.borrow().irq_asserted());
         let result = match op {
             Some(op) => self.execute_dma_op(op, channel),
             None => None,
@@ -977,17 +1103,18 @@ impl Bus {
             }
         };
         bmc.borrow_mut().release();
-        // A completed Main RAM/VRAM/PCMRAM beat of a channel without an IDC
-        // endpoint changes no IRQ source except the DMAC's own. (IDC data and
-        // expansion-card beats may, and so may the memory beat that finishes
-        // an IDC command.)
-        let memory_beat = op.is_some_and(|op| {
-            completed
-                && op.address != IDC_DATA_ADDRESS
-                && !Self::is_expansion_address(op.address)
-                && !idc_channel
-        });
-        if !memory_beat || dmac.borrow().irq_pending() != irq_before {
+        // A completed Main RAM/VRAM/PCMRAM or IDC DATA beat changes no IRQ
+        // source except the DMAC's and, for a channel with an IDC endpoint,
+        // the IDC's (which finishes its command from the beat that moves the
+        // last byte). Expansion-card beats and failures may change others.
+        let quiet_beat = op.is_some_and(|op| completed && !Self::is_expansion_address(op.address));
+        let idc_irq_changed = idc_channel
+            && self
+                .idc
+                .as_ref()
+                .is_some_and(|idc| idc.borrow().irq_asserted())
+                != idc_irq_before;
+        if !quiet_beat || idc_irq_changed || dmac.borrow().irq_pending() != irq_before {
             self.refresh_device_irqs();
         }
         Some(selected)
@@ -1162,12 +1289,22 @@ impl Bus {
         }
     }
 
+    /// Whether the DMAC requests the bus right now.
+    #[inline]
+    fn dma_requesting(&self) -> bool {
+        self.dma_any_busy.get()
+            && self
+                .dmac
+                .as_ref()
+                .is_some_and(|dmac| dmac.borrow().request_mask() != 0)
+    }
+
     fn arbitrate_cpu_access(&mut self) {
         if self.access_source != BusAccessSource::Cpu {
             return;
         }
-        if let (Some(bmc), Some(dmac)) = (&self.bmc, &self.dmac) {
-            if dmac.borrow().request_mask() == 0 {
+        if let (Some(bmc), Some(_)) = (&self.bmc, &self.dmac) {
+            if !self.dma_requesting() {
                 // Same BMC state as the CPU-only grant/release/claim sequence.
                 let mut bmc = bmc.borrow_mut();
                 bmc.grant(1);
@@ -1254,6 +1391,7 @@ impl Bus {
             },
             plain: device.is_plain_memory(),
             timing_insensitive: device.is_timing_insensitive(),
+            generation_unit: device.instruction_cache_unit().max(1),
             device,
         });
         let index = self.devices.len();
@@ -1373,14 +1511,24 @@ impl Bus {
         if mapped.region.size - offset < width {
             return None;
         }
-        if self
-            .dmac
-            .as_ref()
-            .is_some_and(|dmac| dmac.borrow().request_mask() != 0)
-        {
+        if self.dma_requesting() {
             return None;
         }
         Some((index, offset))
+    }
+
+    /// `arbitrate_cpu_access` + `release_cpu_access` around an access to a
+    /// timing-insensitive device (which cannot observe the BMC) that
+    /// `timing_insensitive_span` admitted, so no DMA master is requesting.
+    #[inline]
+    fn uncontended_cpu_access(&mut self) {
+        match (&self.bmc, &self.dmac) {
+            (Some(bmc), Some(_)) => bmc.borrow_mut().uncontended_cpu_access(),
+            _ => {
+                self.arbitrate_cpu_access();
+                self.release_cpu_access();
+            }
+        }
     }
 
     pub fn find_device(&mut self, addr: u32) -> Option<(&mut dyn Device, u32)> {
@@ -1394,14 +1542,37 @@ impl Bus {
     }
 
     /// Return the executable-memory generation at an address without a bus read.
+    #[cfg(feature = "jit")]
     pub(crate) fn instruction_cache_generation(&self, addr: u32) -> Option<u64> {
         self.note_cpu_access(addr, 1);
         let (mapped, offset) = self.instruction_device(addr)?;
         mapped.device.instruction_cache_generation(offset)
     }
 
+    /// `instruction_cache_generation` of the first and the last byte of the
+    /// `len`-byte instruction at `addr`, or `None` if either has none. One
+    /// device query when both bytes share a generation unit.
+    #[inline]
+    pub(crate) fn instruction_cache_generations(&self, addr: u32, len: u32) -> Option<(u64, u64)> {
+        let last = addr.wrapping_add(len - 1);
+        self.note_cpu_access(addr, 1);
+        self.note_cpu_access(last, 1);
+        let (mapped, offset) = self.instruction_device(addr)?;
+        let start = mapped.device.instruction_cache_generation(offset)?;
+        let last_offset = offset.wrapping_add(len - 1);
+        if last >= addr
+            && last_offset < mapped.region.size
+            && offset / mapped.generation_unit == last_offset / mapped.generation_unit
+        {
+            return Some((start, start));
+        }
+        let (mapped, offset) = self.instruction_device(last)?;
+        Some((start, mapped.device.instruction_cache_generation(offset)?))
+    }
+
     /// Generation at `addr` plus the inclusive address range sharing it. A
     /// caller may reuse the token for that range until memory can change.
+    #[cfg(feature = "jit")]
     pub(crate) fn instruction_cache_generation_span(&self, addr: u32) -> Option<(u64, u32, u32)> {
         self.note_cpu_access(addr, 1);
         let (mapped, offset) = self.instruction_device(addr)?;
@@ -1557,7 +1728,7 @@ impl Bus {
             return 0;
         }
         if let Some((index, offset)) = self.timing_insensitive_span(addr, 4) {
-            self.arbitrate_cpu_access();
+            self.uncontended_cpu_access();
             let mapped = &mut self.devices[index];
             let device = &mut mapped.device;
             let value = device.read_be(offset, 4);
@@ -1568,7 +1739,6 @@ impl Bus {
             if !mapped.plain && device.peek_u32_be(offset).is_none() {
                 self.effectful_accesses += 1;
             }
-            self.release_cpu_access();
             return value;
         }
         if let Some(value) = self.read_pure_register_u32(addr) {
@@ -1589,7 +1759,7 @@ impl Bus {
             return;
         }
         if let Some((index, offset)) = self.timing_insensitive_span(addr, 4) {
-            self.arbitrate_cpu_access();
+            self.uncontended_cpu_access();
             let mapped = &mut self.devices[index];
             let device = &mut mapped.device;
             if !(mapped.plain && Self::holds_u32_be(device.as_mut(), offset, value)) {
@@ -1600,7 +1770,6 @@ impl Bus {
                 !device.is_faulted(),
                 "timing-insensitive devices never fault"
             );
-            self.release_cpu_access();
             return;
         }
         self.write_u8(addr, ((value >> 24) & 0xFF) as u8);

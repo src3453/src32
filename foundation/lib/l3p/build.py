@@ -1,8 +1,7 @@
 """Build libl3p as the Foundation WAL "l3p" 1.0 (/lib/l3p.1.wal).
 
-libl3p links libcnet's code (lib/cnet/cnet.c) in and imports only fnd: a
-process has 8 Extension P regions, and a program importing fnd, cnet and l3p
-would need more (2 per image plus the stack)."""
+libl3p links libcnet's code (lib/cnet/cnet.c) in and imports only fnd (a split
+made for the region limit of WAX v3, which v4 does not have)."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -18,7 +17,7 @@ def build(out, fnd, clang=None, optimization="-O2", *, run=None):
     out.mkdir(parents=True, exist_ok=True)
     command = [sys.executable, str(ROOT / "tools/llvm-src32/driver.py"), str(HERE / "l3p.c"), str(HERE.parent / "cnet/cnet.c"),
                "-I", str(ROOT / "foundation/include"), "-I", str(ROOT / "sdk/cpt32/include"),
-               optimization, "--wal", "--page-align", "--image-id", "l3p", "--abi-version", "1.0",
+               optimization, "--wal4", "--image-id", "l3p", "--abi-version", "1.0",
                "--exports", str(HERE / "l3p.exports"), "--import-wal", str(fnd),
                "-o", str(out / "libl3p.wal")]
     if clang:

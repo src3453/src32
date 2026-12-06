@@ -287,3 +287,56 @@ relaxed区間がRAMアクセスで切れなくなった結果、JIT batchは区�
 flappy-c の `FLAPPY_PROFILE` 版が UART に出す描画サイクル数ログ（300 フレーム）は、pipeline／scalar／cached／cached-relaxed のすべてで変更前とバイト単位で一致した。
 
 対象外の経路: IDC 転送（`idc_bench` の HDD、7 samples 中央値を変更前と交互に計測）は飛ばせるサイクル数が変更前と同じで、時間は 3〜9% 長く出る（同じバイナリでも ±5% 程度揺れる）。最初の版ではループ先頭ごとに DMA 状態を作っていて 1 割以上遅かったので、CPU 状態が一致したときだけ取るようにした。システムクロック進行時に DMAC/IDC の IRQ を読まない案と、ページ表だけの探索（RAM と IDC が交互に外れる）は速くならなかったので採らなかった。`mmio_bench` は Pipeline／Scalar で 5〜12% 短く、Cached は同等、cached-relaxed は 2〜7% 長い。`cpu_bench --platform` は変更前から "pipeline workload did not observe the expected hazards" で動かない。GUI／GPU の実時間は未測定。
+
+## Foundation の U モードでのメモリアクセス経路（2026-12-04）
+
+Foundation 上でロード・ストアの多いプロセスがビジーのとき、cached-relaxed でも実時間に届かなかった（約 18 MHz 相当）。ゲストから見える挙動（サイクル数、例外、TLB の内容と置換順、スピン早送りの条件）は変えずに、次を入れた。
+
+1. **TLB 参照**: `Vm` に VPN 下位 6 bit で引くヒント索引（ホスト側の非アーキテクチャ状態、比較対象外）を足した。ヒントが指すエントリを検証してから使うので、古いヒントは遅くなるだけ。VPN ごとの有効エントリは高々 1 つ（ミス時だけ fill）なので結果は線形探索と同じ。
+2. **変換の再利用**: `SystemState::translate` が `check_access` と同じ判定で物理アドレスを返し、`read_translated`／`write_translated` がそれを使う。以前は 1 アクセスで TLB を 2〜3 回引いていた（Cached と Pipeline の両方）。
+3. **U モードの命令キャッシュ**: Cached の命令キャッシュを物理アドレスをキーにし、変換中も使う（以前は U モードで毎回読み直してデコードしていた）。ページをまたぐ命令はキャッシュを使わない。
+4. **バスの固定費**: DMAC に「いずれかのチャネルが busy」の共有フラグを足し、clear なら `request_mask` を呼ばない。timing-insensitive デバイスへの CPU アクセスは BMC の grant／claim／release を同じ最終状態を作る 1 回の更新にした（そのデバイスは BMC を観測しない）。命令フェッチの世代問い合わせは、両端が同じ世代単位なら 1 回にした（単位は登録時に記録）。
+5. **レジスタブロック**: `sync_from_register_block` は、バスがレジスタ語を書いた（`CpuRegisterBlock::written`）ときだけ読み戻す。それ以外は CPU 状態と一致していることを debug ビルドで assert する（Cached／Scalar／JIT。Pipeline は従来どおり）。
+6. **スピン検出**: ループ先頭ごとにまず副作用カウンタ（effectful アクセス数と decode-cache fill 数）だけを記録し、副作用のない周回の後でだけ完全なスナップショットを取る。ストアのあるビジーループは 1 周ごとに数百 byte の状態をコピーしなくなった。静かなループの検出は 1 周遅れるが、早送りの条件は同じ。
+7. 命令の書き戻しは `Result<String, String>` を返す `set_gpr` ではなく `write_gpr` を使う。
+
+計測（Windows x64 release、`foundation/tests/perf/bench_emu.c`、`src32_testbench` のプロセス起動込み、3 回の最良値。ビジー区間は 300 フレームと 120 フレーム（起動のみ）の差の 180 フレーム = 144M サイクル）:
+
+| CPU | 変更前 | 変更後 |
+|---|---:|---:|
+| cached-relaxed ビジー区間 | 7.67 s（18.8 MHz） | 3.66 s（39.3 MHz） |
+| pipeline ビジー区間 | 13.85 s（10.4 MHz） | 12.29 s（11.7 MHz） |
+| cached-relaxed 1200 フレーム全体 | 20.4 s | 10.5 s |
+
+checksum（`BENCH_EMU 9974D800`）は前後で一致。合成ループ（`cargo run --release --bin cpu_user_bench -- 4000000 9`、半分がメモリアクセス）は変更後 cached-relaxed で S 35.6 MHz／U+V 32.3 MHz。同じホストでも負荷により ±15% 程度揺れるので、前後比較は同じ時間帯に交互に測る。
+
+まだ 48 MHz には届かない。残りの主な固定費は、毎サイクルのレジスタブロック書き込み（`sync_register_block`）、IRQ 出力の再取得、`execute_normal` の分岐、RAM の世代問い合わせ（dyn 呼び出し）。書き込み済み GPR と PC だけを書き戻す差分同期も試したが、効果は 1〜2% で見送った。
+
+## IDC ディスク転送の一括処理（2026-12-04）
+
+86Box（`hdc_ide.c` の `ide_set_callback` による締切予約、`sff_bus_master_dma` → `dma_bm_write` の PRD 単位の一括コピー）、DOSBox-X（`PIC_AddEvent` による遅延コマンド、セクタ単位の処理）、QEMU（`dma_blk_io` の scatter-gather と完了コールバック）は、どれもサイクルごとに進めず「締切を予約して、満了時にまとめて処理する」。CPT32 は §6 の転送時間とビート単位の DMA 調停をゲストに見せる契約なので、データを一度に出すことはせず、同じ順序の操作をまとめて実行する形で取り入れた（`doc/spec_CPU.md` §1.4）。
+
+1. **HALT 中（Foundation の主経路）**: 以前は IDC コマンドが active な間（シーク遅延 10 ms を含む）、HALT した CPU も毎サイクル `tick_devices` を回していた。`Bus::advance_halted` が、DMA 要求がなければ IDC の締切（`cycles_without_event`）まで、1 チャネルだけが要求していれば 1 サイクル 1 操作のビートを、ステージ済みセクタの最終バイトと転送の最終操作の手前まで連続実行する。
+2. **ポーリング中（BIOS／sol の `idc_read`）**: スピン早送りの DMA 一括実行（2026-11-22）を IDC チャネルにも広げた。`Dmac::bulk_reach` がステージ済みセクタ内に限り、`DmaMark` が IDC のセクタ進行も比べる。BUSY マスクに IDC チャネルを含めたので、IDC 転送中の REMAIN も peek 不可（ポーリングで読み飛ばさない）になる。
+3. **per-cycle 経路**: IDC DATA ビートでも、DMAC と IDC の IRQ が変わらないときは IRQ を再計算しない。IDC tick が何もしないサイクルは、IDC チャネルでも abort 境界と IDC tick を省く。
+
+計測（Windows、release）:
+
+| 対象 | 変更前 | 変更後 |
+|---|---:|---:|
+| Foundation `bench_disk`（3000 フレーム、cached-relaxed、ホスト時間） | 18.2 s | 5.9 s |
+| 同（pipeline） | 30.0 s | 18.6 s |
+| `idc_bench` HDD 2048 sectors（Cached、中央値） | 336 ms | 31.6 ms |
+| 同（Scalar） | 259 ms | 44.3 ms |
+| 同（Pipelined） | 571 ms | 581 ms（L1 の snoop で Main RAM 宛ては飛ばせない。ばらつきの範囲） |
+| Foundation シェルテスト 33 件 | 約 227 s | 158 s |
+
+`bench_disk` の出力（ゲストの 48 MHz tick 数）は変更前後で cached-relaxed／pipeline ともバイト単位で一致した。ディスクイメージは実行ごとに書き換わるので、比較のたびに元のイメージをコピーし直すこと。
+
+### Foundation 側のコマンド削減（同日）
+
+エミュレータの一括処理はゲスト時間を変えないので、続けて Foundation が出す IDC コマンドを減らした（HDD は 1 コマンド約 10.5 ms）。FS2 の追記で旧末尾 block を 2 回書いていたのを 1 回にし（連結と payload を同じ書込に。spec_FS2 §9.1）、disk サービスのキャッシュ窓を 4 → 8 にした（create／delete の作業集合が 4 窓を超えて読み直しが続いていた。Tang Console は 4 のまま）。`bench_disk` の IDC コマンドは 619 → 511、ゲスト時間（48 MHz tick）は delete-8-small 69.7M → 31.7M、create-8-small 66.9M → 54.8M、write-512-chunks 67.3M → 58.1M、exec-uxn-again 14.0M → 8.3M。残りの書込は §9.1 の順序で必要なもの（操作ごとの DIRTY=1/0 を含む）。
+
+### FS2 の DIRTY 遅延解除（同日）
+
+続けて spec_FS2 §9.1 に遅延解除を加えた。fs サービスはディスク上の FS2 で成功した操作の後も DIRTY=1 を保持し、最後の更新から 20 ms、保持の開始から最大 500 ms、sync、unmount のいずれかで DIRTY=0 を 1 回書く（保持中の操作は DIRTY=1 も書かない）。データとメタデータは従来どおり write-through で、変わるのは電源断後に fsck が要る範囲だけ。`bench_disk` の IDC コマンドは 511 → 375（superblock 書込 150 → 14）、ゲスト時間は write-4k-chunks 61.4M → 44.3M、overwrite 60.6M → 43.5M、write-512-chunks 58.1M → 41.0M、create-8-small 54.8M → 38.9M、delete-8-small 31.7M → 24.3M。

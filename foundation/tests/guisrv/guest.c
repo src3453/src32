@@ -6,7 +6,7 @@
 #include <foundation/sys.h>
 #define CHECK(x) do { if (!(x)) fnd_exit(__LINE__); } while (0)
 
-static gui_ctx ca, cb;
+static gui_ctx ca, cb, cm;
 static gui_input idle;
 
 static void ui(gui_ctx *c, const char *label) {
@@ -41,6 +41,24 @@ int main(void) {
     CHECK(guis_destroy(g, 0x7777) == FND_E_BAD_HANDLE);
     guis_event ev;
     CHECK(guis_next_event(g, 0, &ev) == FND_OK && ev.type == GUIS_EV_FOCUS); /* window one gained the focus */
+    if (arg[0] == 'm') {
+        /* Many glyphs in one request (10 labels of 20 letters = 200 glyphs, 800 SGC words (the FIFO holds 256)): none may be lost. */
+        gui_init(&cm, 200, 250, &theme_a, 0);
+        uint32_t m;
+        CHECK(guis_create(g, 400, 20, 200, 250, "Many", &m) == FND_OK);
+        gui_begin(&cm, &idle);
+        gui_layout(&cm, 0, 0, GUI_VERTICAL);
+        for (int i = 0; i < 10; ++i) {
+            char id[2] = {(char)('a' + i), 0};
+            gui_push_id(&cm, id);
+            gui_label(&cm, "iiiiiiiiiiiiiiiiiiii");
+            gui_pop_id(&cm);
+        }
+        gui_end(&cm);
+        gui_rect big = {0, 0, 200, 250};
+        CHECK(guis_present(g, m, &cm, &big) == FND_OK);
+        for (;;) fnd_sys_sleep(10);
+    }
     if (arg[0] == 'v' || arg[0] == 'd') for (;;) fnd_sys_sleep(10);
 
     uint32_t got = 0;

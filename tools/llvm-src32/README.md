@@ -166,6 +166,24 @@ python tools/llvm-src32/driver.py app.c --wax3 --import-wal lib.wal --origin 0x8
 - `--image-id` の既定は出力ファイル名（小文字）、`--abi-version` の既定は `1.0` です。WAX では `abi_major` はアプリケーションの契約の版です。
 - 実例：[`foundation/tests/wal`](../../foundation/tests/wal)（WAL から WAL を import する例）、libfnd の WAL 化（`foundation/boot/build.py` がシェルと `/bin` のコマンドをそれを import する WAX v3 にする。export 一覧は `foundation/lib/fnd/fnd.exports`）。
 
+### WAX v4 / WAL v4
+
+[WAX/WAL v4](../../doc/spec_WAX_v4.md) を [call ABI 2](../../doc/spec_WAX_v4.md#11-call-abi-2) で作ります。Foundation の標準の形式です。すべて位置独立で、`--origin`、`--stack-top`、`--pie`、`--page-align` は指定しません。
+
+```sh
+python tools/llvm-src32/driver.py lib.c --wal4 --image-id my.lib --abi-version 1.2 --exports lib.exports -o lib.wal
+python tools/llvm-src32/driver.py app.c --wax4 --import-wal lib.wal -o app.wax
+```
+
+- `--user-stack-size`、`--heap-hint`、`--image-id`、`--abi-version`、`--exports`、`--import-wal`、`--os` は v3 と同じ意味です。
+- `--compress none|rle|lzma`（既定 `none`）は TEXT と DATA を conde の形式で圧縮します。小さくならないセグメントは非圧縮のままです。
+- `--app-name`、`--app-version` は METADATA に入ります。
+- `--import-wal` に指定できるのは v4 の WAL だけです。
+- v3 の制限のうち次はなくなります：WAL の静的データにアドレスを置けます。関数ポインタ（記述子のアドレス）はモジュールを越えて渡せ、import した関数のアドレスも取れます。signature に `i8`、`u8`、`i16`、`u16`、`f32`、`f64`、`fnptr` と可変長（`...`）が使えます。構造体の値渡しは引き続きできません。
+- `extern_weak`（`__attribute__((weak))` を付けた宣言）は weak import になります。weak な定義は扱えないので、属性は利用側の宣言だけに付けます。
+- C++ の静的初期化子と `__attribute__((constructor))`／`destructor` は INIT／FINI になります。
+- コンパイル時には `__SRC32_CALL_ABI__` が 2 になります。インラインアセンブリやコードのアドレスを OS に渡すコードは、call ABI 2 の約束（R30 は DATA の配置先、関数ポインタは記述子のアドレス）に合わせてください。
+
 ## Rust
 
 `no_std` の Rust クレートは `cargo_src32.py` でビルドします。Cargo で `core`（と `alloc`）を rust-src からビルドし、fat LTO 後の LLVM IR（[`rust/src32-none.json`](rust/src32-none.json) のターゲット、C と同じデータレイアウト）を globaldce で整理してから `driver.py` に渡します。`-o` などそれ以外のオプションは `driver.py` へそのまま渡ります。

@@ -81,11 +81,11 @@ python foundation/run.py --bin-dir bin               # /bin/hello.wax を入れ�
 
 - `foundation/boot/build.py OUT --bin-dir bin` でも同じディスク（`OUT/foundation.img`）を作れます。
 
-- `--foundation-wal WAL` は `driver.py` の `--wax3 --page-align --pie --import-wal WAL` の省略形で、`foundation/bin` の C コマンドと同じ再配置可能な WAX v3 になります。libfnd の関数は import され、`/lib/fnd.1.wal` は起動時にカーネルが読み込みます。
+- `--foundation-wal WAL` は `driver.py` の `--wax4 --import-wal WAL` の省略形で、`foundation/bin` の C コマンドと同じ WAX v4 になります（v3 の WAL を指定した場合は、`--wax3 --page-align --pie` で WAX v3 になります）。libfnd の関数は import され、`/lib/fnd.1.wal` は起動時にカーネルが読み込みます。
 - `fnd::main!(f)` は `fnd_init` を呼び、`f()` の戻り値で `fnd_exit` します（C の `CMD_MAIN`）。
 - `alloc`（`Vec`、`String`、`format!` など）を使うときは `--build-std core,alloc` と feature `global-allocator`（`fnd_mem_alloc`/`fnd_mem_free`。プロセスのヒープは既定 128 KiB、`--heap-hint BYTES` で変更）。
 - `fnd` の既定の panic handler は `panic at <file>:<line>: <message>` を STDERR に書き、終了コード 101 で終わります。
-- `fnd::sys` が生の束縛です。WAL 境界を越えられるのは `u32`/`i32`/ポインタだけです（[WAX v3 §6](../../doc/spec_WAX_v3.md)）。
+- `fnd::sys` が生の束縛です。束縛が WAL 境界で使う型は `u32`/`i32`/ポインタです（signature の型は [WAX v4 §11.4](../../doc/spec_WAX_v4.md#114-signature)）。
 
 ## 制約
 

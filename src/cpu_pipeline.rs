@@ -2051,53 +2051,55 @@ impl PipelineCpu {
             } else {
                 Access::Write
             };
+            let mut pa = em.mem_addr;
             if (em.is_load || em.is_store) && em.mem_size != 0 {
-                if let Err(exception) = self.sys.check_access(
-                    &mut self.bus,
-                    em.mem_addr,
-                    u32::from(em.mem_size),
-                    access,
-                ) {
-                    // Precise: older instructions have committed; nothing is accessed.
-                    self.enter_exception(exception, em.pc, em.mode);
-                    return;
+                match self
+                    .sys
+                    .translate(&mut self.bus, em.mem_addr, u32::from(em.mem_size), access)
+                {
+                    Ok(physical) => pa = physical,
+                    Err(exception) => {
+                        // Precise: older instructions have committed; nothing is accessed.
+                        self.enter_exception(exception, em.pc, em.mode);
+                        return;
+                    }
                 }
             }
             if em.is_load && em.mem_size != 0 {
                 let v = match em.mem_size {
-                    1 | 2 | 4 => {
-                        let pa = self.sys.physical(em.mem_addr);
+                    size @ (1 | 2 | 4) => {
                         let now = self.memory_clock();
                         let mut cache = self.cache.borrow_mut();
                         cache.set_now(now);
                         self.cache_stall += cache.load(pa);
                         drop(cache);
                         self.sys
-                            .read_data(&mut self.bus, em.mem_addr, u32::from(em.mem_size))
+                            .read_translated(&mut self.bus, em.mem_addr, pa, u32::from(size))
                     }
                     _ => 0,
                 };
                 next_mem_wb.value = v;
                 next_mem_wb.writeback = true;
             } else if em.is_store && em.mem_size != 0 {
-                let pa = self.sys.physical(em.mem_addr);
                 let now = self.memory_clock();
                 let mut cache = self.cache.borrow_mut();
                 cache.set_now(now);
                 self.cache_stall += cache.store(pa);
                 drop(cache);
-                match em.mem_size {
-                    4 => self
-                        .sys
-                        .write_data(&mut self.bus, em.mem_addr, 4, em.store_value),
-                    1 => self
-                        .sys
-                        .write_data(&mut self.bus, em.mem_addr, 1, em.store_value & 0xFF),
-                    2 => {
-                        self.sys
-                            .write_data(&mut self.bus, em.mem_addr, 2, em.store_value & 0xFFFF)
-                    }
-                    _ => {}
+                let mask = match em.mem_size {
+                    4 => Some(u32::MAX),
+                    1 => Some(0xFF),
+                    2 => Some(0xFFFF),
+                    _ => None,
+                };
+                if let Some(mask) = mask {
+                    self.sys.write_translated(
+                        &mut self.bus,
+                        em.mem_addr,
+                        pa,
+                        u32::from(em.mem_size),
+                        em.store_value & mask,
+                    );
                 }
                 next_mem_wb.writeback = false;
                 next_mem_wb.dest = None;
@@ -2283,10 +2285,10 @@ impl PipelineCpu {
                 InstructionMode::Normal => INSN_SIZE,
                 InstructionMode::Short => SHORT_INSN_SIZE,
             };
-            if let Err(exception) =
-                self.sys
-                    .check_access(&mut self.bus, self.fetch_pc, fetch_len, Access::Fetch)
-            {
+            let fetch = self
+                .sys
+                .translate(&mut self.bus, self.fetch_pc, fetch_len, Access::Fetch);
+            if let Err(exception) = fetch {
                 next_if_id = IfId {
                     valid: true,
                     pc: self.fetch_pc,
@@ -2298,13 +2300,15 @@ impl PipelineCpu {
             } else {
                 match self.fetch_mode {
                     InstructionMode::Normal => {
-                        let pa = self.sys.physical(self.fetch_pc);
+                        let pa = fetch.unwrap_or(self.fetch_pc);
                         let now = self.memory_clock();
                         let mut cache = self.cache.borrow_mut();
                         cache.set_now(now);
                         self.cache_stall += cache.fetch(pa);
                         drop(cache);
-                        let raw = self.sys.read_data(&mut self.bus, self.fetch_pc, 4);
+                        let raw = self
+                            .sys
+                            .read_translated(&mut self.bus, self.fetch_pc, pa, 4);
                         next_if_id = IfId {
                             valid: true,
                             pc: self.fetch_pc,
@@ -2315,13 +2319,16 @@ impl PipelineCpu {
                         self.fetch_pc = self.fetch_pc.wrapping_add(INSN_SIZE);
                     }
                     InstructionMode::Short => {
-                        let pa = self.sys.physical(self.fetch_pc);
+                        let pa = fetch.unwrap_or(self.fetch_pc);
                         let now = self.memory_clock();
                         let mut cache = self.cache.borrow_mut();
                         cache.set_now(now);
                         self.cache_stall += cache.fetch(pa);
                         drop(cache);
-                        let half = self.sys.read_data(&mut self.bus, self.fetch_pc, 2) as u16;
+                        let half = self
+                            .sys
+                            .read_translated(&mut self.bus, self.fetch_pc, pa, 2)
+                            as u16;
                         next_if_id = IfId {
                             valid: true,
                             pc: self.fetch_pc,
@@ -2569,24 +2576,10 @@ impl PipelineCpu {
             }
             let empty = self.pipeline_empty();
             self.tick_with_profile::<PROFILE>();
-            if !self.running
-                && empty
-                && self.pipeline_empty()
-                && self.cache_stall == 0
-                && !self.bus.has_pending_dma()
-            {
-                let remaining = end_cycles - self.cycles;
-                if remaining != 0 {
-                    let remaining = remaining.min(u128::from(u64::MAX)) as u64;
-                    let skip = self
-                        .bus
-                        .cycles_until_next_event()
-                        .map_or(remaining, |until_irq| remaining.min(until_irq));
-                    if skip != 0 {
-                        self.bus.advance_system_cycles(skip);
-                        self.cycles = self.cycles.saturating_add(u128::from(skip));
-                    }
-                }
+            if !self.running && empty && self.pipeline_empty() && self.cache_stall == 0 {
+                let remaining = (end_cycles - self.cycles).min(u128::from(u64::MAX)) as u64;
+                let skip = self.bus.advance_halted(remaining, true);
+                self.cycles = self.cycles.saturating_add(u128::from(skip));
             }
         }
     }

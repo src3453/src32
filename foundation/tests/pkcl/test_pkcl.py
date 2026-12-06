@@ -30,9 +30,9 @@ class PkclGuestTests(unittest.TestCase):
         guest = cls.work / 'pkclcheck.wax'
         command = [sys.executable, str(ROOT / 'tools/llvm-src32/driver.py'), str(HERE / 'guest.c'),
                    *map(str, sorted(PKCL.glob('*.c'))), *INCLUDES,
-                   '--entry', 'pkcl_start', '-O1', '--wax3', '--page-align', '--image-id', 'test.pkcl',
+                   '--entry', 'pkcl_start', '-O1', '--wax4', '--image-id', 'test.pkcl',
                    '--import-wal', str(cls.work / 'root/lib/fnd.1.wal'),
-                   '--origin', '0x800000', '--stack-top', '0xC00000', '-o', str(guest)]
+                   '-o', str(guest)]
         if os.environ.get('CLANG'):
             command += ['--clang', os.environ['CLANG']]
         result = subprocess.run(command, capture_output=True, text=True, timeout=300)
@@ -51,7 +51,7 @@ class PkclGuestTests(unittest.TestCase):
         run.mkdir()
         (run / 'disk.img').write_bytes(self.disk)
         (run / 'config.yaml').write_text(
-            'memory:\n  ram_mib: 16\n  vram_mib: 4\n'
+            'memory:\n  ram_mib: 16\n  vram_mib: 8\n'
             'disk:\n  - slot: 0\n    type: hdd\n    image: disk.img\n    read_only: false\n', encoding='utf-8')
         command = [str(self.harness), str(self.image), '42', '--frames', '660', '--dump-pcg',
                    '--cpu', os.environ.get('FOUNDATION_TEST_CPU', 'cached'),
@@ -81,9 +81,9 @@ class PkclPosixTests(unittest.TestCase):
                    '-I', str(ROOT / 'foundation/include/pkcl-posix'), '-I', str(ROOT / 'foundation/include'),
                    '-I', str(ROOT / 'sdk/cpt32/include'), '-DPKCL_LIBC',
                    '--newlib-source', NEWLIB, '--newlib-profile', 'posix', '--newlib-cache', str(cls.work / 'newlib'),
-                   '--entry', 'pkcl_start', '-O1', '--wax3', '--page-align', '--image-id', 'test.posix',
+                   '--entry', 'pkcl_start', '-O1', '--wax4', '--image-id', 'test.posix',
                    '--import-wal', str(cls.work / 'root/lib/fnd.1.wal'),
-                   '--origin', '0x800000', '--stack-top', '0xC00000', '--user-stack-size', '0x10000',
+                   '--user-stack-size', '0x10000',
                    '-o', str(guest)]
         if os.environ.get('CLANG'):
             command += ['--clang', os.environ['CLANG']]
@@ -103,7 +103,7 @@ class PkclPosixTests(unittest.TestCase):
         run.mkdir()
         (run / 'disk.img').write_bytes(self.disk)
         (run / 'config.yaml').write_text(
-            'memory:\n  ram_mib: 16\n  vram_mib: 4\n'
+            'memory:\n  ram_mib: 16\n  vram_mib: 8\n'
             'disk:\n  - slot: 0\n    type: hdd\n    image: disk.img\n    read_only: false\n', encoding='utf-8')
         command = [str(self.harness), str(self.image), '42', '--frames', '1500', '--dump-pcg',
                    '--cpu', os.environ.get('FOUNDATION_TEST_CPU', 'cached'),

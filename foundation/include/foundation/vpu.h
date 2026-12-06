@@ -9,6 +9,9 @@
 #define FND_VPU_RESET 0x1602u
 #define FND_VPU_WAIT_IDLE 0x1603u
 #define FND_VPU_SET_RESOLUTION 0x1604u
+#define FND_VPU_WRITE_PART 0x1605u
+#define FND_VPU_SET_DOUBLE_BUFFER 0x1606u
+#define FND_VPU_FLIP 0x1607u
 
 #define FND_VPU_STATUS_BUSY 0x01u
 #define FND_VPU_STATUS_FIFO_FULL 0x02u
@@ -79,6 +82,22 @@ static inline fnd_status fnd_vpu_set_resolution(fnd_handle h, uint32_t high) {
     return fnd_call(h, FND_VPU_SET_RESOLUTION, args, 0, 0, 0, 0, 0);
 }
 
+/* Double buffering (§9.9). While enabled the VPU draws into a hidden color
+ * buffer and fnd_vpu_flip shows it. Enabling clears the hidden buffer and the
+ * depth buffer. RESET and SET_RESOLUTION turn it off. */
+static inline fnd_status fnd_vpu_set_double_buffer(fnd_handle h, uint32_t enable) {
+    uint32_t args[4] = {enable, 0, 0, 0};
+    return fnd_call(h, FND_VPU_SET_DOUBLE_BUFFER, args, 0, 0, 0, 0, 0);
+}
+
+/* Waits until the VPU is idle (timeout as in fnd_vpu_wait_idle), then swaps the
+ * shown and the drawn buffer. There is no VBlank latch: call it right after
+ * fnd_fb_wait_vsync. The new hidden buffer holds an old frame. */
+static inline fnd_status fnd_vpu_flip(fnd_handle h, uint32_t timeout) {
+    uint32_t args[4] = {0, timeout, 0, 0};
+    return fnd_call(h, FND_VPU_FLIP, args, 0, 0, 0, 0, 0);
+}
+
 /* Queues whole commands while the FIFO has room. *done counts words. A short
  * result stops on a command boundary, so the caller resumes at words[*done].
  * Never blocks: WOULD_BLOCK with *done == 0 means the FIFO is full. */
@@ -107,6 +126,24 @@ static inline fnd_status fnd_vpu_submit(fnd_handle h, const uint32_t *words, uin
         if (got < n) break;
     }
     *done = sent;
+    return FND_OK;
+}
+
+/* Sends one TEXTURE_UPLOAD or MODEL_UPLOAD command of any length (words[0] is
+ * its header, count its total words) with VPU_WRITE_PART. Retries while the
+ * FIFO is full. A failure leaves the command incomplete: use fnd_vpu_reset. */
+static inline fnd_status fnd_vpu_upload(fnd_handle h, const uint32_t *words, uint32_t count) {
+    uint32_t sent = 0;
+    while (sent < count) {
+        uint32_t n = count - sent;
+        if (n > FND_IPC_MAX_DATA / 4u) n = FND_IPC_MAX_DATA / 4u;
+        fnd_msg rep;
+        fnd_status st = fnd_call(h, FND_VPU_WRITE_PART, 0, words + sent, n * 4u, 0, 0, &rep);
+        if (st == FND_E_WOULD_BLOCK) continue;
+        if (st != FND_OK) return st;
+        if (rep.a0 / 4u > n) return FND_E_IO;
+        sent += rep.a0 / 4u;
+    }
     return FND_OK;
 }
 #endif

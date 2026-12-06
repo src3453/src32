@@ -1,0 +1,18 @@
+[package]
+name = "asm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+fnd = { path = "../../../../sdk/rust/fnd" }
+solc-fnd-system = { path = "../system" }
+src32-asm = { path = "../../asm" }
+
+[profile.release]
+opt-level = "s"
+
+[workspace]

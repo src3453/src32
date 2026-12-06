@@ -1,0 +1,3 @@
+# WAL ABI 1.0 of libobj (foundation/include/foundation/libobj.h).
+cpt_obj_load fn(ptr,u32,ptr,ptr)->i32
+cpt_obj_free fn(ptr)->void

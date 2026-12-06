@@ -1,0 +1,12 @@
+[package]
+name = "solc-core"
+version = "0.1.0"
+edition = "2024"
+description = "sol compiler, SRC32 assembler and WAX v2 writer (no_std port of tools/solc and tools/asm)"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+src32-asm = { path = "../asm" }

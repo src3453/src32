@@ -1,4 +1,5 @@
 import argparse
+import functools
 import sys
 import os
 import re
@@ -7,6 +8,14 @@ from dataclasses import dataclass
 
 INSN_SIZE = 4
 SHORT_INSN_SIZE = 2
+
+# Relocatable objects (spec_CPU.md §7): a line of the compiler's output that
+# starts the data section, the magic and the relocation types.
+DATA_MARK = "; @data"
+OBJECT_MAGIC = b"S32O"
+RELOC_HI16 = 1
+RELOC_LO16 = 2
+RELOC_WORD32 = 3
 
 REG_ALIASES = {
     "SP": 28,
@@ -101,9 +110,15 @@ def strip_comment(line: str) -> str:
     return line.split(";", 1)[0].split("#", 1)[0].strip()
 
 
-def tokenize(line: str) -> list[str]:
+@functools.lru_cache(maxsize=1 << 16)
+def _tokens(line: str) -> tuple[str, ...]:
     # Keep [..] and ".." as single tokens.
-    return re.findall(r'\[.*?\]|".*?"|[^,\s]+', line)
+    return tuple(re.findall(r'\[.*?\]|".*?"|[^,\s]+', line))
+
+
+def tokenize(line: str) -> list[str]:
+    # Every pass tokenizes every line, and compiler output repeats lines a lot.
+    return list(_tokens(line))
 
 
 def parse_number(text: str) -> int:
@@ -262,7 +277,12 @@ class SourceLine:
 
 
 class Assembler:
-    def __init__(self, strip: bool = False, sparse: bool = False) -> None:
+    def __init__(self, strip: bool = False, sparse: bool = False, object_mode: bool = False) -> None:
+        # A relocatable object instead of an image: see object_file().
+        self.object_mode = object_mode
+        self.data_start: int | None = None
+        # (offset, type, extern name or None, local target, addend)
+        self.relocations: list[tuple[int, int, str | None, int, int]] = []
         self.symbols: dict[str, int] = {}
         self.lines: list[SourceLine] = []
         self.output = bytearray()
@@ -317,6 +337,8 @@ class Assembler:
                 stripped = strip_comment(raw)
                 i += 1
 
+                if self.object_mode and raw.strip() == DATA_MARK:
+                    stripped = ".DATA"
                 if not stripped:
                     continue
 
@@ -467,9 +489,21 @@ class Assembler:
 
         return preprocess_source(text, source, base_dir)
 
-    def parse_imm_or_label(self, token: str, lineno: int) -> int:
+    def symbol_value(self, token: str) -> int | None:
+        """The address a label or `label+N` / `label-N` operand refers to."""
         if token in self.symbols:
             return self.symbols[token]
+        match = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)([+-][0-9]+)", token)
+        if match and match[1] in self.symbols:
+            return (self.symbols[match[1]] + int(match[2])) & 0xFFFF_FFFF
+        return None
+
+    def parse_imm_or_label(self, token: str, lineno: int) -> int:
+        value = self.symbol_value(token)
+        if value is not None:
+            if self.object_mode:
+                raise ValueError(f"line {lineno}: '{token}' cannot be relocated here")
+            return value
         try:
             return parse_number(token)
         except Exception as exc:
@@ -483,7 +517,41 @@ class Assembler:
                 return parse_number(token[2:]), True
             except Exception as exc:
                 raise ValueError(f"line {lineno}: invalid relative jump target '{token}'") from exc
+        if self.object_mode:
+            value = self.symbol_value(token)
+            if value is None:
+                raise ValueError(f"line {lineno}: undefined symbol '{token}'")
+            return value, False
         return self.parse_imm_or_label(token, lineno), False
+
+    def relocation(self, token: str) -> tuple[str | None, int, int] | None:
+        """In object mode, (extern name, local target, addend) of an operand that
+        names a label of this unit or a global symbol of another; else None."""
+        if not self.object_mode:
+            return None
+        if token in self.symbols:
+            return None, self.symbols[token], 0
+        match = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)([+-][0-9]+)?", token)
+        if not match:
+            return None
+        name, addend = match[1], int(match[2] or 0) & 0xFFFF_FFFF
+        if name in self.symbols:
+            return None, self.symbols[name], addend
+        if name.startswith("_"):
+            return name, 0, addend
+        return None
+
+    def add_relocation(self, kind: int, target: tuple[str | None, int, int]) -> None:
+        self.relocations.append((len(self.output), kind, *target))
+
+    def emit_word_value(self, token: str, lineno: int) -> None:
+        """.DWORD."""
+        target = self.relocation(token)
+        if target is None:
+            self.emit32(self.parse_imm_or_label(token, lineno))
+        else:
+            self.add_relocation(RELOC_WORD32, target)
+            self.emit32(0)
 
     def set_pc(self, new_pc: int, lineno: int) -> None:
         if new_pc < 0:
@@ -553,10 +621,19 @@ class Assembler:
             raise ValueError(f"invalid label '{label}'")
         return label, rest.strip()
 
+    def _zero_count(self, tokens: list[str], lineno: int) -> int:
+        if len(tokens) != 2:
+            raise ValueError(f"line {lineno}: .ZERO expects 1 operand")
+        count = parse_number(tokens[1])
+        if not 0 <= count <= 0x1000000:
+            raise ValueError(f"line {lineno}: .ZERO count out of range: {count}")
+        return count
+
     def pass1(self) -> None:
         self.pc = 0
         self.symbols = {}
         self.branch_records = []
+        self.data_start = None
         for entry_index, entry in enumerate(self.lines):
             line = strip_comment(entry.text)
             if not line:
@@ -576,10 +653,18 @@ class Assembler:
                 continue
 
             op = tokens[0].upper()
-            if op == ".ORG":
+            if op == ".ORG" and not self.object_mode:
                 if len(tokens) != 2:
                     raise ValueError(f"line {entry.lineno}: .ORG expects 1 operand")
                 self.pc = parse_number(tokens[1])
+                continue
+            if self.object_mode and op in {".ORG", ".PERM", ".PROTECTED"}:
+                raise ValueError(f"line {entry.lineno}: {op} is not allowed in an object")
+            if self.object_mode and op == ".DATA":
+                if self.data_start is not None:
+                    raise ValueError(f"line {entry.lineno}: duplicate data section")
+                self.pc = (self.pc + 3) & ~3
+                self.data_start = self.pc
                 continue
             if op in {".PERM", ".PROTECTED"}:
                 continue
@@ -591,6 +676,9 @@ class Assembler:
                 continue
             if op == ".DWORD":
                 self.pc += 4
+                continue
+            if op == ".ZERO":
+                self.pc += self._zero_count(tokens, entry.lineno)
                 continue
             if op == ".DB":
                 for item in tokens[1:]:
@@ -641,6 +729,9 @@ class Assembler:
                 try:
                     addr = parse_number(target)
                 except ValueError:
+                    # Where another unit's symbol ends up is not known yet.
+                    if self.relocation(target) is not None:
+                        far.append(rec)
                     continue
             offset = addr - (rec["pc"] + rec["size"])
             if not -32768 <= offset <= 32767:
@@ -681,7 +772,7 @@ class Assembler:
             if conditional:
                 new_lines.append(SourceLine(entry.lineno, f"    JMP {end_tag}", entry.source))
             new_lines.append(SourceLine(entry.lineno, f"{tag}:", entry.source))
-            if target in self.symbols:
+            if target in self.symbols or self.relocation(target) is not None:
                 new_lines.append(SourceLine(entry.lineno, f"    LDIH R14, {target}", entry.source))
                 new_lines.append(SourceLine(entry.lineno, f"    LDIL R14, {target}", entry.source))
             else:
@@ -731,6 +822,7 @@ class Assembler:
         self._perm = 0
         self._block_perm = 0
         self.image_base = 0
+        self.relocations = []
 
         for entry in self.lines:
             line = strip_comment(entry.text)
@@ -748,6 +840,10 @@ class Assembler:
 
             op = tokens[0].upper()
 
+            if self.object_mode and op == ".DATA":
+                self.output += bytes(-len(self.output) & 3)
+                self.pc = len(self.output)
+                continue
             if op == ".ORG":
                 self.set_pc(parse_number(tokens[1]), entry.lineno)
                 continue
@@ -766,7 +862,12 @@ class Assembler:
                 self.emit16(self.parse_imm_or_label(tokens[1], entry.lineno))
                 continue
             if op == ".DWORD":
-                self.emit32(self.parse_imm_or_label(tokens[1], entry.lineno))
+                self.emit_word_value(tokens[1], entry.lineno)
+                continue
+            if op == ".ZERO":
+                count = self._zero_count(tokens, entry.lineno)
+                self.output += bytes(count)
+                self.pc += count
                 continue
             if op == ".DB":
                 for item in tokens[1:]:
@@ -835,9 +936,14 @@ class Assembler:
                 if len(tokens) != 3:
                     raise ValueError(f"line {entry.lineno}: {op} expects 2 operands")
                 rd = parse_reg(tokens[1], entry.lineno)
+                target = self.relocation(tokens[2])
+                if target is not None and op in {"LDIH", "LDIL"}:
+                    self.add_relocation(RELOC_HI16 if op == "LDIH" else RELOC_LO16, target)
+                    self.emit_insn(enc_i(opcode, rd, 0, 0))
+                    continue
                 imm = self.parse_imm_or_label(tokens[2], entry.lineno)
                 if op in {"LDIH", "LDIL"}:
-                    if tokens[2] in self.symbols:
+                    if self.symbol_value(tokens[2]) is not None:
                         imm = (imm >> 16) & 0xFFFF if op == "LDIH" else imm & 0xFFFF
                     if not -0x8000 <= imm <= 0xFFFF:
                         raise ValueError(f"line {entry.lineno}: immediate out of 16-bit range: {imm}")
@@ -964,6 +1070,40 @@ class Assembler:
 
             raise ValueError(f"line {entry.lineno}: unsupported instruction form for {op}")
 
+    def object_file(self) -> bytes:
+        """The relocatable object after assemble() in object mode (big-endian):
+
+        "S32O", code size, data size, definition count, extern count, relocation
+        count, name table size; code and data; definitions (name offset, offset
+        from the code start); externs (name offset); relocations (offset, type |
+        extern index + 1 << 8, local target, addend); NUL-terminated names.
+        """
+        image = bytes(self.output) + bytes(-len(self.output) & 3)
+        code_size = len(image) if self.data_start is None else self.data_start
+        names = bytearray()
+
+        def name_offset(name: str) -> int:
+            offset = len(names)
+            names.extend(name.encode() + b"\0")
+            return offset
+
+        tables = bytearray()
+        definitions = sorted(name for name in self.symbols
+                             if name.startswith("_") and not name.startswith("__solc_far_tramp_"))
+        for name in definitions:
+            tables += struct.pack(">II", name_offset(name), self.symbols[name])
+        externs: dict[str, int] = {}
+        for _, _, name, _, _ in self.relocations:
+            if name is not None and name not in externs:
+                externs[name] = len(externs) + 1
+                tables += struct.pack(">I", name_offset(name))
+        for offset, kind, name, target, addend in self.relocations:
+            index = 0 if name is None else externs[name]
+            tables += struct.pack(">IIII", offset, kind | index << 8, target, addend)
+        header = OBJECT_MAGIC + struct.pack(">IIIIII", code_size, len(image) - code_size, len(definitions),
+                                            len(externs), len(self.relocations), len(names))
+        return header + image + bytes(tables) + bytes(names)
+
     def assemble(self, text: str, source: str = "<input>", base_dir: str | None = None) -> bytes:
         self.symbols.clear()
         root_dir = base_dir or os.getcwd()
@@ -988,7 +1128,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="SRC32 assembler")
     parser.add_argument("input", help="input assembly file")
     parser.add_argument("-o", "--output",
-                        help="output path (.wax selects WAX; other extensions write raw bytes)")
+                        help="output path (.wax selects WAX, .o a relocatable object; others write raw bytes)")
     parser.add_argument("--strip", action="store_true",
                         help="omit zero padding before the first byte (for ROM images at a nonzero origin); interior gaps are still padded")
     parser.add_argument("--entry",
@@ -996,19 +1136,20 @@ def main() -> None:
     args = parser.parse_args()
     out = args.output or (args.input + ".bin")
     wax_output = os.path.splitext(out)[1].lower() == ".wax"
+    object_output = os.path.splitext(out)[1].lower() == ".o"
     if args.entry is not None and not wax_output:
         parser.error("--entry requires an output path with the .wax extension")
 
     with open(args.input, "r", encoding="utf-8") as f:
         text = f.read()
 
-    assembler = Assembler(strip=args.strip or wax_output, sparse=wax_output)
+    assembler = Assembler(strip=args.strip or wax_output, sparse=wax_output, object_mode=object_output)
     binary = assembler.assemble(
         text,
         source=os.path.abspath(args.input),
         base_dir=os.path.dirname(os.path.abspath(args.input)),
     )
-    output_bytes = binary
+    output_bytes = assembler.object_file() if object_output else binary
     if assembler.protection is not None and not wax_output:
         parser.error(".PROTECTED requires an output path with the .wax extension")
     if wax_output:
@@ -1037,6 +1178,8 @@ def main() -> None:
     with open(out, "wb") as f:
         f.write(output_bytes)
 
+    if object_output:
+        return  # quiet: cc assembles objects on its way to a program
     if wax_output:
         print(
             f"Assembled {len(binary)} bytes into WAX ({len(output_bytes)} bytes) -> {out} "

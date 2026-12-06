@@ -121,9 +121,9 @@ class PlayerTests(unittest.TestCase):
         out = cls.work / 'dacdev.wax'
         command = [sys.executable, ROOT / 'tools/llvm-src32/driver.py', HERE / 'devices.c',
                    '-I', ROOT / 'foundation/include', '-I', ROOT / 'sdk/cpt32/include',
-                   '-O1', '--wax3', '--page-align', '--image-id', 'test.wav.devices',
+                   '-O1', '--wax4', '--image-id', 'test.wav.devices',
                    '--import-wal', cls.work / 'root/lib/fnd.1.wal',
-                   '--origin', '0x800000', '--stack-top', '0xC00000', '-o', out]
+                   '-o', out]
         subprocess.run(list(map(str, command)), check=True, capture_output=True, text=True, timeout=120)
         vol.put('/bin/dacdev.wax', out.read_bytes(), mode=0x3D)
         cls.disk = bytes(vol.img)

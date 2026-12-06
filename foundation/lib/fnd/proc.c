@@ -179,14 +179,46 @@ static int same_id(const char *a, const char *b) {
     return *a == *b;
 }
 
-/* The NUL-terminated string at off in the string table, or NULL. */
-static const char *wax_string(const uint8_t *d, uint32_t size, uint32_t off) {
-    uint32_t strings = rd32(d + 88), string_size = rd32(d + 92);
-    if (strings > size || string_size > size - strings || off >= string_size)
+/* Where a v3 or v4 image keeps its dependency entries (16 bytes: ID, major,
+ * ...) and its string table. */
+struct dep_tables {
+    uint32_t table, count, strings, string_size;
+};
+
+/* 0 for an image that names no WALs: v2 or not a WAX, which the kernel
+ * judges. */
+static int find_tables(const uint8_t *d, uint32_t size, struct dep_tables *t) {
+    *t = (struct dep_tables){0, 0, 0, 0};
+    if (size < 32u || d[0] != 'W' || d[1] != 'A' || d[2] != 'X' || d[3] != 0 || d[4] != 0)
         return 0;
-    for (uint32_t i = off; i < string_size; ++i) {
-        if (!d[strings + i])
-            return (const char *)d + strings + off;
+    if (d[5] == 3 && size >= WAX3_HEADER) {
+        *t = (struct dep_tables){rd32(d + 52), rd32(d + 56), rd32(d + 88), rd32(d + 92)};
+        return 1;
+    }
+    if (d[5] != 4)
+        return 0;
+    /* WAX v4 §3: the section table; STRINGS is type 2, DEPENDS type 4. */
+    uint32_t sections = rd32(d + 24), at = rd32(d + 28);
+    if (at > size || sections > (size - at) / 24u)
+        return 0;
+    for (uint32_t i = 0; i < sections; ++i) {
+        const uint8_t *e = d + at + 24u * i;
+        uint32_t type = rd32(e);
+        if (type == 2u)
+            t->strings = rd32(e + 8), t->string_size = rd32(e + 12);
+        if (type == 4u)
+            t->table = rd32(e + 8), t->count = rd32(e + 20);
+    }
+    return 1;
+}
+
+/* The NUL-terminated string at off in the string table, or NULL. */
+static const char *wax_string(const uint8_t *d, uint32_t size, const struct dep_tables *t, uint32_t off) {
+    if (t->strings > size || t->string_size > size - t->strings || off >= t->string_size)
+        return 0;
+    for (uint32_t i = off; i < t->string_size; ++i) {
+        if (!d[t->strings + i])
+            return (const char *)d + t->strings + off;
     }
     return 0;
 }
@@ -216,14 +248,14 @@ static void lib_path(char *path, const char *id, uint32_t major) {
  * not in deps yet, and then their dependencies. Only the tables are
  * followed here: the kernel validates the images and the minor versions. */
 static fnd_status add_deps(struct deps *deps, const uint8_t *d, uint32_t size) {
-    if (size < WAX3_HEADER || d[0] != 'W' || d[1] != 'A' || d[2] != 'X' || d[3] != 0 || d[4] != 0 ||
-        d[5] != 3)
-        return FND_OK; /* v2 or not a WAX: no WALs, and the kernel decides */
-    uint32_t table = rd32(d + 52), count = rd32(d + 56);
+    struct dep_tables tables;
+    if (!find_tables(d, size, &tables))
+        return FND_OK;
+    uint32_t table = tables.table, count = tables.count;
     if (table > size || count > (size - table) / 16u)
         return FND_E_FORMAT;
     for (uint32_t i = 0; i < count; ++i) {
-        const char *id = wax_string(d, size, rd32(d + table + 16u * i));
+        const char *id = wax_string(d, size, &tables, rd32(d + table + 16u * i));
         uint32_t major = rd32(d + table + 16u * i + 4u);
         if (!id || !*id || str_len(id) > 127u || major == 0)
             return FND_E_FORMAT;

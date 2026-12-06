@@ -33,6 +33,9 @@ enum { CH_LINK, CH_CONSOLE, CH_LOG, CH_CNET, CH_MONITOR, CH_FILE, CH_AUX, CH_PER
 #define LISTEN_TICKS 200u
 #define LOST_TICKS 500u
 #define KEEPALIVE_TICKS 100u
+/* A host that is already waiting is answered in the first ticks of a boot,
+ * which can be before slinkfsd has run; FILE is offered for this long. */
+#define FILE_BOOT_TICKS 100u
 #define RTO_FIRST 10u
 #define RTO_MAX 80u
 
@@ -261,7 +264,7 @@ static void send_hello_ack(void) {
     uint8_t p[16];
     uint32_t channels = 1u << CH_LINK | 1u << CH_CONSOLE | 1u << CH_LOG | 1u << CH_AUX | 1u << CH_PERIPH;
     if (!cnet_has_card()) channels |= 1u << CH_CNET;
-    if (file_open) channels |= 1u << CH_FILE;
+    if (file_open || fnd_ticks() < FILE_BOOT_TICKS) channels |= 1u << CH_FILE;
     put32(p, session);
     put32(p + 4, peer_session);
     p[8] = 3; /* Foundation */
@@ -318,7 +321,9 @@ static int deliver(uint32_t chan, const uint8_t *p, uint32_t len) {
     } else if (chan == CH_CNET) {
         if (len && p[0] == 0) cnet_soft_receive(p + 1, len - 1u);
         else if (len >= 13u && p[0] == 1) cnet_soft_netinfo(p + 1);
-    } else if (chan == CH_FILE && file_open) {
+    } else if (chan == CH_FILE) {
+        /* Not open yet: unacknowledged while booting, so the host resends. */
+        if (!file_open) return fnd_ticks() >= FILE_BOOT_TICKS;
         if (file_in_count == FILE_SLOTS) return 0;
         struct message *m = &file_in[(file_in_head + file_in_count) % FILE_SLOTS];
         for (uint32_t i = 0; i < len; ++i) m->data[i] = p[i];

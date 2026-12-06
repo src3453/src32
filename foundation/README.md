@@ -68,6 +68,8 @@ CPT32 用の OS です。契約は [Foundation 仕様](../doc/spec_Foundation.md
 CHIP-8 エミュレータの起動・キー配列・互換性は [CHIP-8 仕様と使い方](../doc/spec_Foundation_chip8.md) を参照してください。
 Uxn/Varvara 仮想マシンの ROM、デバイス、制限は [Uxn 仕様と使い方](../doc/spec_Foundation_uxn.md) を参照してください。
 外部 DOOMGeneric と手元の WAD から `doom` をビルド・起動する手順は [DOOMGeneric 移植](../doc/spec_Foundation_doom.md) を参照してください。
+
+外部の riscv_em（GPL-3.0）を組んだ RISC-V エミュレータ `rvemu` と、その上で動く Buildroot Linux の手順は [tools/riscvem](../tools/riscvem/README.md) を参照してください。
 `/dev/sgc` は SGC の2Dコマンド FIFO を公開します（[API §9.3](../doc/spec_Foundation_API.md#93-sgc-2d-コマンド-fifo-devsgc)）。
 
 `/dev/cnet` は CNET ネットワークカード（拡張スロット）のデータグラムソケットを公開し、WAL `libcnet`（`/lib/cnet.1.wal`）とシェルコマンド `cnet`（`cnet ping 0001.0020` など）から使えます（[API §9.6](../doc/spec_Foundation_API.md#96-cnet-ネットワーク-devcnet)、[CNET 仕様](../doc/spec_NET.md)）。2 台のエミュレータでのチャットのデモは [`examples/cnet-chat`](../examples/cnet-chat/README.md)（`python examples/cnet-chat/run_demo.py`）。ホストの [TCP ブリッジ](../tools/cnet-bridge/README.md)（`tools/cnet-bridge/cnet_bridge.py`）を同じセグメントに置くと、`telnet HOST` と `ssh USER@HOST` で外部の telnet・SSH サーバーに接続できます（[仕様](../doc/spec_NET_bridge.md)）。検証は `python -m unittest discover -s foundation/tests/cnet -v`（testbench・Clang・Cargo と wasm32 ターゲット・localhost UDP が必要）。
@@ -165,7 +167,7 @@ IRQ の focused test は `python -m unittest discover -s foundation/tests/irq -v
 | `kernel/blk.c` | `blk_io`（§10.4）。IDC と DMAC ch0、IDC 割り込み（IRQ2）で要求を 1 つずつ FIFO で処理 |
 | `kernel/fb.c`, `include/foundation/fb.h` | カーネル `/dev/fb0` ドライバとC helper（API §9.1）。ビットマップとCLUT |
 | `kernel/fndboot.c` | FNDBOOT のモジュール表の検査と、同梱モジュールの起動（§11） |
-| `include/foundation/api.h`, `fnd.h`, `lib/fnd/` | libfnd（[API 仕様 §11](../doc/spec_Foundation_API.md)）のうち、今あるもの。WAL「fnd」1.3（`/lib/fnd.1.wal`）としてビルドし、export は `lib/fnd/fnd.exports`。1.1はディレクトリ列挙・作成/削除・file delete/sync、1.2は `fnd_proc_fork` を追加、1.3は環境変数（`fnd_envc`、`fnd_env`、`fnd_exec_t.envp`）を追加 |
+| `include/foundation/api.h`, `fnd.h`, `lib/fnd/` | libfnd（[API 仕様 §11](../doc/spec_Foundation_API.md)）のうち、今あるもの。WAL「fnd」1.4（`/lib/fnd.1.wal`、WAL v4）としてビルドし、export は `lib/fnd/fnd.exports`。1.4は `fnd_runtime_start`（v4 の起動情報の受け渡し）を追加、1.1はディレクトリ列挙・作成/削除・file delete/sync、1.2は `fnd_proc_fork` を追加、1.3は環境変数（`fnd_envc`、`fnd_env`、`fnd_exec_t.envp`）を追加 |
 | `services/console/` | console サービス（API 仕様 §8、PCG と PeC キーボード） |
 | `services/disk/` | disk サービス（`blk_io` を fs に IPC で渡す。プロトコルは `disk.h`） |
 | `fs/` | fs サービス（FS2 と DSFS、VFS、API 仕様 §5〜§7 のプロトコル）。次の節 |
@@ -199,9 +201,9 @@ IRQ の focused test は `python -m unittest discover -s foundation/tests/irq -v
 
 起動すると、カーネルが console、disk、fs、init を起動し、init が `/bin/shell.wax` を起動します（どれも再配置可能な WAX で、空いているアリーナに置かれます）。シェルは [シェル仕様](../doc/spec_Foundation_shell.md) 0.2 のディスパッチャで、`cd`、`set`、`exit`、`help` 以外のコマンドは `PATH`（既定 `/bin`）から `<name>.wax` を探し、`fnd_proc_exec` で起動して終了を待ちます。
 
-- **libfnd の共有**：シェルと `/bin` のコマンドは、libfnd を WAL「fnd」1.2（`/lib/fnd.1.wal`）として import する WAX v3 です。コマンドは 1 つ約 9 KiB です（静的リンクでは約 38 KiB でした）。init と各サービスは、fs より先にカーネルが起動するので、libfnd を静的にリンクした PROTECTED WAX v2 です。
+- **libfnd の共有**：シェルと `/bin` のコマンドは、libfnd を WAL「fnd」1.4（`/lib/fnd.1.wal`）として import する WAX v4 です。init と各サービスは、fs より先にカーネルが起動するので、libfnd を静的にリンクした WAX v4 です。カーネルだけが WAX v2 です（[WAX v4 §15](../doc/spec_WAX_v4.md#15-移行と未決事項)）。
 - **できること**：字句と構文（§3、§4）、変数（§5.1）、外部コマンドの解決と起動（§7。パス指定、`PATH`、大文字小文字を区別しない名前）、リダイレクトの解析と `2>&1`、行編集（§9.2）、エラーメッセージ（§11.1）、fault で終わったプロセスの報告。プロンプトは cwd と `> ` です。
-- **まだできないこと**：ワイルドカードとスクリプト（`.fsh`）は `FND_E_UNSUPPORTED` です。`cat`、`cp`、`rm`、`mv`、`mkdir`、`rmdir`、`ls`、`tree`、`hex` は `/bin` にあります（`cp` の同一ファイル検出はパス文字列の比較だけです）。Ctrl+C はシェルの専用スレッドが `CON_BREAK_WAIT` で受け取り、実行中の外部プログラムを `proc_kill` で止めます（`$?` は `FND_E_KILLED`、STDERR に `^C`）。行編集中は保留中の `CON_READ_KEY` が `FND_E_INTERRUPTED` になり、入力中の行を捨てます。組み込みコマンドの中断とスクリプトの入れ子中断は、スクリプト（KAN-19）とともに未実装です。
+- **まだできないこと**：ワイルドカードとスクリプト（`.fsh`）は `FND_E_UNSUPPORTED` です。`|`（パイプ。全段を同時に起動、組み込みは段にできない）、`more`／`less`、`cat`、`cp`、`rm`、`mv`、`mkdir`、`rmdir`、`ls`、`tree`、`hex`、`hexdump`、`waxinfo`（WAX/WAL の構造表示。`-D` で逆アセンブル、`-x` で 16 進ダンプ）は `/bin` にあります（`cp` の同一ファイル検出はパス文字列の比較だけです）。Ctrl+C はシェルの専用スレッドが `CON_BREAK_WAIT` で受け取り、実行中の外部プログラムを `proc_kill` で止めます（`$?` は `FND_E_KILLED`、STDERR に `^C`）。行編集中は保留中の `CON_READ_KEY` が `FND_E_INTERRUPTED` になり、入力中の行を捨てます。組み込みコマンドの中断とスクリプトの入れ子中断は、スクリプト（KAN-19）とともに未実装です。
 - **ファイル**：`/bin` と `/lib` はブートディスク（FS2）上のファイルで、fs サービスが `/` として見せます（次の節）。`boot/build.py` が `OUT/root` に書き出し、それをディスクイメージに入れます。
 - **一覧表示**：`ls [path...]` は名前をタブ区切りで表示します。詳細を 1 件 1 行で見るには `ls -l [path...]` を使います。
 - **起動イメージ**：`boot/main.c` は FNDBOOT（§11）のモジュール表（console、disk、fs、init の順）を spawn します。console の MMIO の付与と各モジュールの `caps` はモジュール表に書いてあります。ディスク起動では stage1 が読み込んだ FNDBOOT を使い、`foundation.wax` では `boot/build.py` がカーネルを含まない FNDBOOT を `0x00200000` の block として足します（stage1 が置く場所と同じ。次の節）。シェルの再起動は init が行うので、モジュールを起動した後は staging 領域を `proc_spawn` が使います。
@@ -232,6 +234,19 @@ python foundation/run.py --bin-dir target/foundation-doom --bin-dir target/busyb
 python foundation/run.py --commands ls,cat,tinybasic --libs ""
 ```
 
+## C 開発環境（cc・asm・disasm）
+
+Foundation 上で C とアセンブリのプログラムを作れます（[仕様](../doc/spec_Foundation_cc.md)）。`/bin/cc.wax`（chibicc の SRC32 版、`tools/chibicc`）、`/bin/asm.wax`（`tools/solc-rs`、ビルドに Rust ツールチェーンが必要）、`/bin/disasm.wax` と、セルフホスト用の SDK `/usr/sdk`（ソースは `lib/cc`、例は `lib/cc/sdk/examples`）です。
+
+```
+/> mkdir /work; cd /work
+/work> cp /usr/sdk/examples/hello.c .
+/work> cc hello.c -o hello.wax
+/work> ./hello.wax world
+```
+
+テストは `python -m unittest discover -s foundation/tests/cc`（testbench で数分以上）。
+
 ## GUI ランチャー
 
 `python foundation/launcher.py`（Python 3.10+、Tkinter、標準ライブラリのみ）は、上のモジュールの選択と起動オプションをリストとチェックボックスで設定して `run.py` を実行します。`tools/cpt32-launcher`（任意のゲストを起動する汎用ランチャー）とは別物で、Foundation のビルドと起動だけを扱います。
@@ -242,7 +257,7 @@ python foundation/run.py --commands ls,cat,tinybasic --libs ""
 
 検証：`python -m unittest discover -s foundation/tests/launcher -v`（表示不要。一覧の依存、コマンドライン、保存状態、`build.py`／`run.py` の選択の検証）。
 
-RAM は `--ram-mib N`（既定 16、16〜256）、ディスクは `--disk-blocks N`（512-byte block、既定 16384 = 8 MiB）で設定できます。例えば DOOM 用の WAX と WAD を追加する場合：
+RAM は `--ram-mib N`（既定 16、16〜256）、ディスクは `--disk-blocks N`（512-byte block、既定は `cc` を含むとき 32768 = 16 MiB、含まないとき 16384 = 8 MiB）で設定できます。例えば DOOM 用の WAX と WAD を追加する場合：
 
 ```powershell
 New-Item -ItemType Directory -Force target/doom-root | Out-Null
@@ -296,7 +311,7 @@ python foundation/run.py --cache-dir target/foundation-artifacts
 2. stage1 は superblock（LBA 1）を検査し（magic、version、flags = 0 なので DIRTY = 0、`total_blocks` ≤ 容量、`boot_start` = 2、`bitmap_start` = 2 + `boot_blocks` ≤ `data_start` ≤ `total_blocks`、0 < `boot_size` ≤ 2 MiB、予約領域に収まること）、予約ブート領域から FNDBOOT を `0x00200000` に読みます。FNDBOOT のヘッダを検査してカーネルを `0x00010000` へコピーし、R1 = drive、R2 = `0x00200000` で `kernel_entry` へ分岐します。失敗すると R1 = 1（IDENTIFY か superblock の読み込み）、2（superblock）、3（FNDBOOT）で HALT します。画面には何も出ません（510 bytes に収めるため）。
 3. カーネル（`main(drive, fndboot)`）は `boot_drive` を記録し（`sys_info`）、`fnd_boot_check` でモジュール表全体を検査してから、表の順に `fnd_boot_spawn` します。表が不正なら main が `FND_E_FORMAT` を返し、カーネルはその値を R1 に入れて HALT します。
 
-ディスクの中身は次のとおりです。既定は 8 MiB（16384 blocks、inode 256）で、予約ブート領域は stage1 が受け付ける最大の 2 MiB（4096 blocks）です。FNDBOOT が大きくなっても再 format は要りません。
+ディスクの中身は次のとおりです。既定は 16 MiB（32768 blocks、`cc` を含まないときは 8 MiB）、inode 512 で、予約ブート領域は stage1 が受け付ける最大の 2 MiB（4096 blocks）です。FNDBOOT が大きくなっても再 format は要りません。
 
 | 場所 | 中身 |
 |---|---|
@@ -403,6 +418,12 @@ src32_testbench /absolute/path/target/foundation-wax/test.wax 42 --cpu pipeline 
 `liblzma.wal` の圧縮・展開 API、export 定義、WAX 側の import、ディスクへの配置を説明しています。
 `liblzma.wal` は `/lib/lzma.1.wal` として既定のディスクイメージに含まれます（`boot/build.py` が `-O` の指定に従って作ります）。
 `libsgc`（SGC の2Dコマンド構築と FIFO 投入、[API §9.3](../doc/spec_Foundation_API.md#93-sgc-2d-コマンド-fifo-devsgc)）は `/lib/sgc.1.wal` として同様に含まれ、`fnd` WAL を import します。`chip8` と `uxn` が利用しています。
+
+`libstb`（画像の読み書きと拡大縮小、TrueType、Ogg Vorbis ほか、[API の libstb](../doc/spec_Foundation_API.md)）は `/lib/stb.1.wal` として同様に含まれ、`fnd` WAL を import します。ソースと上流の版は [`lib/stb`](lib/stb) にあります。
+
+スクリーンエディタ `edit [file...]`（micro 風のキー、[仕様](../doc/spec_Foundation_edit.md)）は、curses 風の差分描画ライブラリ `tcon`（`/lib/tcon.1.wal`、[`lib/tcon`](lib/tcon)）を使います。本文の保持と色分けは [`editor`](editor) です。
+
+`libobj`（Wavefront OBJ/MTL の読み込み、[API の libobj](../doc/spec_Foundation_API.md)、[`lib/obj`](lib/obj)）は `/lib/obj.1.wal` です。OBJ ビュアー `objview` は libobj、libstb の stb_image、`/dev/vpu` を使います（[実行例](../examples/foundation-objview/README.md)）。
 
 ### 圧縮ライブラリ共通 API「conde」
 

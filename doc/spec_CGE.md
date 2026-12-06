@@ -21,12 +21,12 @@ CPT32 と Foundation の上で動く 2D/3D ゲームエンジン「CGE」（名�
 | フレーム予算 | 60 Hz で 800,000 サイクル/フレーム | §5.3 の配分を守る |
 | Main RAM | 既定 16 MiB（16〜256 MiB） | Foundation のプロセスのヒープは既定 128 KiB。`--heap-hint` で増やす（§11.3） |
 | 実行イメージ | `FND_EXEC_IMAGE_MAX` = 3 MiB | アセットは WAX に埋め込まず、パック（§11）から読む |
-| VRAM | 既定 4 MiB（4〜128 MiB、`0x10000000`〜） | 配置は §10 |
+| VRAM | 既定 8 MiB（8〜128 MiB、`0x10000000`〜） | 配置は §10 |
 | 2D | GP0 ビットマップ（INDEX8／RGB555／RGB888、**常に 320×240**、スクロールレジスタなし）、PCG（文字セルとハードウェアスクロール）、SGC（スプライト 256 枚、4bpp、64 色 CLUT。2D コマンド FIFO。描画面は 320×240 か 640×480） | §8 |
 | 3D | VPU（固定機能 T&L、三角形のみ、RGBA4444 テクスチャ、行列は binary32、モデルのキャッシュ `MODEL_UPLOAD`／`DRAW_MODEL`。描画面は 320×240 か 640×480） | §9 |
 | 音 | SGU 2 基（各 8 チャンネル）と PCMRAM 1 MiB、FIFO DAC | §10.2 の既存 `/dev/sgu` を使う |
 | 入力 | PeC のイベント FIFO（キーボード、マウス、ゲームパッド 4 台） | Foundation には今、キーボード以外の API がない。§12.1 で追加する |
-| 同期 | VSync は IRQ0。VDP に VBlank ラッチやダブルバッファはない | §12.2 で VSync 待ちを追加する。描画中の書き換えは画面に途中から反映される |
+| 同期 | VSync は IRQ0。VDP に VBlank ラッチはない（ダブルバッファは SGC／VPU の `DISPLAY_BASE`） | §12.2 で VSync 待ちを追加する。描画中の書き換えは画面に途中から反映される |
 
 ### 2.1 解像度（`Resolution`）
 
@@ -285,7 +285,7 @@ VPU の出力 GP の既定は 7（最前面）です。`High` では VPU の描�
 
 ### 9.3 ちらつき
 
-VDP にはダブルバッファがありません。VPU の描画は VSync の直後に始め、描画中の画面が見えることを許容します。色ターゲットを 2 つ用意して切り替える方式は、VPU の出力が `SET_TARGET` に追従するかを確かめてから決めます（§15）。
+エンジンは今のところダブルバッファを使いません。VPU の描画は VSync の直後に始め、描画中の画面が見えることを許容します。VPU と SGC には描画先とは別の `DISPLAY_BASE` レジスタがあり（[VPU 仕様 §5.3](spec_VPU.md)、[SGC 仕様 §6](spec_SGC.md)）、2 枚の面を切り替えられます。ユーザープロセスは `/dev/vpu`、`/dev/sgc` の切り替え操作を使います（§10.1）。
 
 ## 10. VRAM とデバイス資源の配置
 
@@ -303,12 +303,15 @@ VDP にはダブルバッファがありません。VPU の描画は VSync の�
 | `0x022000〜0x0FFFFF` | 約 888 KiB | **スプライトのプール**（SAT とパターン。§12.3 が管理） |
 | `0x100000〜0x125FFF` | 150 KiB | RGB555 ビットマップ |
 | `0x200000〜0x2383FF` | 225 KiB | RGB888 ビットマップ（エンジンは使わない） |
-| `0x300000〜0x34AFFF` | 300 KiB | VPU 色ターゲット（RGBA8888、`Low`） |
-| `0x34B000〜0x395FFF` | 300 KiB | VPU Z ターゲット（binary32、`Low`） |
-| `0x130000〜0x25BFFF` | 1200 KiB | VPU 色ターゲット（RGBA8888、`High`。640×480×4 byte） |
-| `0x25C000〜0x387FFF` | 1200 KiB | VPU Z ターゲット（binary32、`High`） |
+| `0x400000〜0x52BFFF` | 1200 KiB | VPU 色ターゲット（RGBA8888。`Low` は先頭 300 KiB） |
+| `0x52C000〜0x657FFF` | 1200 KiB | VPU Z ターゲット（binary32。`Low` は先頭 300 KiB） |
+| `0x658000〜0x783FFF` | 1200 KiB | SGC の描画面（RGBA8888、`SURFACE_BASE` の reset 値） |
+| `0x784000〜0x8AFFFF` | 1200 KiB | VPU の2枚目の色面（`High` のダブルバッファ） |
+| `0x8B0000〜0x9DBFFF` | 1200 KiB | SGC の2枚目の描画面（`High` のダブルバッファ） |
 
-`High` の VPU ターゲットは RGB888 ビットマップの領域（`0x200000〜`）に重なります。エンジンは RGB888 を使わないので、`High` では VPU ターゲットを上の位置に置き、`Low` の位置は使いません。2 つの領域は VRAM（4 MiB、`0x000000〜0x3FFFFF`）の内側に収まり、スプライトのプールと RGB555 ビットマップ（`0x126000` より前）にも重なりません。
+`Low` のダブルバッファの2枚目は、`High` 用の確保領域の中に置きます（VPU は `0x44B000`、SGC は `0x6A3000`）。`High` の2枚目は 8 MiB に収まらず、VPU には 9 MiB、SGC には 10 MiB 以上の VRAM が必要です。ドライバの操作は [Foundation API 仕様 §9.3、§9.9](spec_Foundation_API.md) です。
+
+VPU のターゲットと SGC の描画面はデバイスの reset 値（[VPU 仕様 §5.1](spec_VPU.md)、[SGC 仕様 §6](spec_SGC.md)）で、`Low` と `High` で番地は変わりません。VRAM の最低容量 8 MiB の後半にあるので、先頭 4 MiB の領域とは重なりません。
 
 VRAM の各領域の持ち主はカーネルのドライバです。ユーザーは VRAM のアドレスを直接指定しません（§12.3、§12.4）。
 
@@ -624,7 +627,7 @@ Python、Clang、Cargo（`rust-src`）が必要です。環境変数 `PYTHON`、
 | FPGA（Tang）での入力 | PeC のイベント FIFO がないので、`/dev/input` は NO_MEDIA。FPGA に FIFO を入れるか、状態レジスタだけでドライバを作るかを決める |
 | console とドライバの間のキーの受け渡し | カーネルの待ち行列を console が読む方式を、実装時に [Foundation](spec_Foundation.md) に定める |
 | ビットマップ GP のスクロール | ハードウェア拡張の候補。入れば §8.2 の全画面 DMA が不要になる |
-| VPU の色ターゲットの切り替え | VPU の出力が `SET_TARGET` に追従するなら、2 つのターゲットで描画中の画面を隠せる。VDP と VPU の仕様で確かめる |
+| ダブルバッファ | `/dev/vpu`、`/dev/sgc` にはある（[Foundation API 仕様](spec_Foundation_API.md)）。エンジンで使うか決める |
 | VRAM の割り当て | §10.1 は「エンジンが画面を占有している間」の固定配置。複数のプロセスが画面を分け合う場合の割り当て器はカーネルに要る |
 | 音楽の再生 | `sgubplay` の C の再生処理をリンクするか、Rust に移すか（フェーズ 2） |
 | ベアメタルでのパック | IDC ディスクから読むか、`.bin` に連結するか |

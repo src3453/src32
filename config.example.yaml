@@ -13,6 +13,10 @@
 #  model: exact      # off, simple (average cost) or exact (clock-accurate)
 #  clock_mhz: 48     # 1..166; clocks both the SDRAM and the CPU
 
+# SGC/VPU execution time (doc/spec_gpu_timing.md). Commands still draw at once;
+# with rtl, BUSY and the FIFO registers follow the cycle counts measured on the RTL.
+#gpu_timing: rtl   # off (default) or rtl
+
 # Log verbosity: trace, debug, info, warn, error, or off (default: info).
 # logging:
 #   level: debug
@@ -25,10 +29,10 @@
 #  image: "assets/bios.rom"
 
 # Main RAM and VDP VRAM capacities. Omit either key to use its default.
-# RAM supports 16..256 MiB (16 MiB default). VRAM supports 4..128 MiB (4 MiB default).
+# RAM supports 16..256 MiB (16 MiB default). VRAM supports 8..128 MiB (8 MiB default).
 #memory:
 #  ram_mib: 16
-#  vram_mib: 4
+#  vram_mib: 8
 
 #pcg:
   # Raw PCG font bank image: exactly 2 KiB (one bank) or 4 KiB (both banks).

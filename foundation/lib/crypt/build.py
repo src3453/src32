@@ -13,7 +13,7 @@ def build(out, clang=None, optimization="-O2", *, run=None):
     out.mkdir(parents=True, exist_ok=True)
     command = [sys.executable, str(ROOT / "tools/llvm-src32/driver.py"),
                str(HERE / "crypt.c"), "-I", str(ROOT / "foundation/include"), optimization,
-               "--wal", "--image-id", "crypt", "--abi-version", "1.1",
+               "--wal4", "--image-id", "crypt", "--abi-version", "1.1",
                "--exports", str(HERE / "crypt.exports"), "-o", str(out / "libcrypt.wal")]
     if clang:
         command += ["--clang", clang]

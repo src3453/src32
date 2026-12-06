@@ -118,7 +118,7 @@ static struct fnd_proc *claim_record(int32_t *error) {
 /* Fills in a claimed record whose regions are set and readies its thread:
  * U mode at entry with IE = 1, R1..R27 and R31 zero (§9.2). */
 static int32_t start_proc(struct fnd_proc *proc, struct fnd_thread *thread, const char *name,
-                          uint32_t priority, uint32_t entry, uint32_t usp, uint32_t ugp) {
+                          uint32_t priority, uint32_t entry, uint32_t usp, uint32_t ugp, uint32_t r1) {
     proc->pid = next_pid++;
     proc->priority = priority;
     proc->threads = 1;
@@ -136,6 +136,7 @@ static int32_t start_proc(struct fnd_proc *proc, struct fnd_thread *thread, cons
     proc->state = FND_PROC_LIVE;
     for (unsigned i = 0; i < 32u; ++i)
         thread->frame.r[i] = 0;
+    thread->frame.r[1] = r1;
     thread->frame.r[28] = usp;
     thread->frame.r[30] = ugp;
     thread->frame.epc = entry;
@@ -201,7 +202,7 @@ int32_t fnd_proc_create_builtin(const char *name, uint32_t slot, uint32_t priori
     proc->region_count = 2;
     uint32_t sp = end - 8u;
     mm_write32(proc, sp, arg);
-    return start_proc(proc, thread, name, priority, entry, sp, slot_bounds[slot]);
+    return start_proc(proc, thread, name, priority, entry, sp, slot_bounds[slot], 0);
 }
 
 /* Loader categories to kernel codes (doc/spec_Foundation.md §9.2). */
@@ -340,6 +341,32 @@ static uint8_t *vm_load_map(void *context, uint32_t address, uint32_t *run) {
 
 static uint32_t page_up(uint32_t n) { return (n + MM_PAGE_MASK) & ~MM_PAGE_MASK; }
 
+/* Whether [start, start + len) is clear of the images being launched. */
+static int staging_free(uint32_t start, uint32_t len, const void *image, uint32_t size,
+                        const struct wax_library *table, uint32_t lib_count) {
+    for (uint32_t i = 0; i <= lib_count; ++i) {
+        uint32_t at = (uint32_t)(uintptr_t)(i < lib_count ? table[i].data : image);
+        uint32_t n = i < lib_count ? table[i].size : size;
+        if (at < start + len && start < at + n)
+            return 0;
+    }
+    return 1;
+}
+
+/* The loader's work area for compressed segments: an end of the staging area
+ * that the images being launched leave free, if any (no static memory: the
+ * kernel image holds its zeros). */
+static void set_work(struct wax_target *target, const void *image, uint32_t size,
+                     const struct wax_library *table, uint32_t lib_count) {
+    uint32_t at = STAGING_END - WAX_LZMA_WORK;
+    if (!staging_free(at, WAX_LZMA_WORK, image, size, table, lib_count))
+        at = STAGING;
+    if (staging_free(at, WAX_LZMA_WORK, image, size, table, lib_count)) {
+        target->work = (void *)(uintptr_t)at;
+        target->work_size = WAX_LZMA_WORK;
+    }
+}
+
 /* nommu (§5.2): plans the launch and takes the pages it needs. A relocatable
  * executable is first planned at a trial address to learn how much room the
  * executable, its libraries and its stack need; the arena (with the heap on
@@ -352,7 +379,8 @@ static int32_t plan_arena(struct fnd_proc *proc, const void *image, uint32_t siz
     enum wax_error error = wax_inspect(image, size, &info);
     if (error != WAX_OK)
         return wax_status(error);
-    struct wax_target target = {"foundation", FND_ABI_MAJOR, FND_ABI_MINOR, 0, 0, 0};
+    struct wax_target target = {"foundation", FND_ABI_MAJOR, FND_ABI_MINOR, 0, 0, 0, 0, 0};
+    set_work(&target, image, size, table, lib_count);
     if (!info.relocatable) {
         /* The window of the old slot: what the image reserves, stack included. */
         target.window_start = info.low & ~MM_PAGE_MASK;
@@ -414,7 +442,9 @@ static int32_t spawn_image(const char *name, uint32_t priority, uint32_t caps, u
         table[i].size = libs[i].size;
     }
     if (mm_vm) {
-        struct wax_target target = {"foundation", FND_ABI_MAJOR, FND_ABI_MINOR, VM_WINDOW_START, VM_WINDOW_END, 0};
+        struct wax_target target = {"foundation", FND_ABI_MAJOR, FND_ABI_MINOR, VM_WINDOW_START, VM_WINDOW_END,
+                                    0, 0, 0};
+        set_work(&target, image, size, table, lib_count);
         enum wax_error error = wax_plan(&launch, image, size, table, lib_count, &target);
         if (error != WAX_OK)
             return wax_status(error);
@@ -450,10 +480,18 @@ static int32_t spawn_image(const char *name, uint32_t priority, uint32_t caps, u
     }
 
     /* Nothing has changed until here, so every failure above leaves no trace. */
-    if (mm_vm)
-        wax_load_mapped(&launch, vm_load_map, proc);
-    else
-        wax_load(&launch, 0);
+    enum wax_error error = mm_vm ? wax_load_mapped(&launch, vm_load_map, proc) : wax_load(&launch, 0);
+    if (error != WAX_OK) {
+        /* A compressed segment, addend or descriptor only the loading sees. */
+        if (mm_vm) {
+            mm_release(proc);
+        } else {
+            zero_range(proc->arena_lo, proc->arena_hi); /* free pages are zero */
+            mm_arena_free(proc->arena_lo, proc->arena_hi);
+        }
+        proc->arena_lo = proc->arena_hi = 0;
+        return wax_status(error);
+    }
     for (uint32_t i = 0; i < launch.region_count; ++i) {
         proc->regions[i] = (struct fnd_region){launch.region[i].start, launch.region[i].end,
                                                launch.region[i].flags, 1, 0};
@@ -469,8 +507,8 @@ static int32_t spawn_image(const char *name, uint32_t priority, uint32_t caps, u
     uint32_t index = (uint32_t)(proc - procs);
     kmem_copy((uint32_t)(uintptr_t)startup_blocks[index], (uint32_t)(uintptr_t)startup, startup_len);
     proc->startup_len = startup_len;
-    return start_proc(proc, thread, name, priority, launch.entry, launch.stack_top,
-                      launch.image[0].origin);
+    return start_proc(proc, thread, name, priority, launch.entry, launch.stack_top, launch.ugp,
+                      launch.startup);
 }
 
 /* The startup block of a bundled module (§11): argv = [name], cwd = "/",
@@ -641,7 +679,7 @@ int32_t proc_fork(struct fnd_thread *thread) {
     kmem_copy((uint32_t)(uintptr_t)startup_blocks[child - procs],
               (uint32_t)(uintptr_t)startup_blocks[parent - procs], parent->startup_len);
     start_proc(child, first, parent->name, parent->priority,
-               thread->frame.epc, thread->frame.r[28], thread->frame.r[30]);
+               thread->frame.epc, thread->frame.r[28], thread->frame.r[30], 0);
     first->frame = thread->frame; /* SYSCALL saved EPC already points past it */
     first->frame.r[1] = 0;
     handle_clone(parent, child);

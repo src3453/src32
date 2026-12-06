@@ -6,7 +6,7 @@
 
 ```
 python foundation/boot/build.py target/fb-demo
-python tools/llvm-src32/driver.py examples/foundation-fb/main.c -I foundation/include -I sdk/cpt32/include -O1 --wax3 --page-align --image-id example.fb --import-wal target/fb-demo/root/lib/fnd.1.wal --origin 0x800000 --stack-top 0xC00000 -o target/fb-demo/root/bin/fbdemo.wax
+python tools/llvm-src32/driver.py examples/foundation-fb/main.c -I foundation/include -I sdk/cpt32/include -O1 --wax4 --image-id example.fb --import-wal target/fb-demo/root/lib/fnd.1.wal -o target/fb-demo/root/bin/fbdemo.wax
 python foundation/run.py --root target/fb-demo/root
 ```
 

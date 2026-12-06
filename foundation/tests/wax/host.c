@@ -4,6 +4,22 @@
 
 static struct wax_launch launch;
 static uint32_t load_base; /* host_set_load_base: where a relocatable executable goes */
+static uint8_t work[WAX_LZMA_WORK] __attribute__((aligned(8)));
+static int no_work;       /* host_set_no_work: plan without a work area */
+static int load_error;    /* of the last host_plan that loaded */
+
+void host_set_no_work(int none) { no_work = none; }
+int host_load_error(void) { return load_error; }
+
+/* out: ugp, startup, then text_at and data_at of every image (v4). */
+void host_v4(uint32_t *out) {
+    out[0] = launch.ugp;
+    out[1] = launch.startup;
+    for (uint32_t i = 0; i < WAX_MAX_IMAGES; ++i) {
+        out[2 + 2 * i] = launch.image[i].text_at;
+        out[3 + 2 * i] = launch.image[i].data_at;
+    }
+}
 
 void host_set_load_base(uint32_t base) { load_base = base; }
 
@@ -13,7 +29,13 @@ int host_plan(const uint8_t *exe, uint32_t size, const uint8_t *const *libs, con
               uint32_t lib_count, uint32_t window_start, uint32_t window_end, uint8_t *ram,
               uint32_t ram_base, uint32_t *out) {
     struct wax_library table[16];
-    struct wax_target target = {"foundation", 1, 0, window_start, window_end, load_base};
+    struct wax_target target = {.os_id = "foundation",
+                                .os_major = 1,
+                                .window_start = window_start,
+                                .window_end = window_end,
+                                .load_base = load_base,
+                                .work = no_work ? 0 : work,
+                                .work_size = no_work ? 0 : sizeof work};
     for (uint32_t i = 0; i < lib_count && i < 16u; ++i) {
         table[i].data = libs[i];
         table[i].size = lib_sizes[i];
@@ -36,8 +58,9 @@ int host_plan(const uint8_t *exe, uint32_t size, const uint8_t *const *libs, con
         out[n++] = launch.image[i].origin;
     out[n++] = launch.diag_image;
     out[n++] = launch.diag_index;
+    load_error = WAX_OK;
     if (error == WAX_OK && ram)
-        wax_load(&launch, (uintptr_t)ram - ram_base);
+        load_error = wax_load(&launch, (uintptr_t)ram - ram_base);
     return (int)error;
 }
 

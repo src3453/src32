@@ -255,13 +255,29 @@ static fnd_status clear_dirty(fs2_vol *v) {
 static fnd_status end_change(fs2_vol *v, fnd_status st) {
     if (!v->dirty || v->failed)
         return st;
+    ++v->changes;
     if (st != FND_OK && v->tx_writes)
         v->suspect = 1;
     v->tx_writes = 0;
-    if (v->suspect)
+    if (v->suspect) {
+        v->clean_due = 0;
         return st;
+    }
+    if (v->defer_clean) {
+        v->clean_due = 1; /* fs2_settle writes DIRTY=0 later */
+        return st;
+    }
     fnd_status c = clear_dirty(v);
     return st != FND_OK ? st : c;
+}
+
+fnd_status fs2_settle(fs2_vol *v) {
+    if (!v->clean_due || !v->dirty || v->failed || v->suspect)
+        return v->failed ? FND_E_IO : FND_OK;
+    fnd_status st = clear_dirty(v);
+    if (st == FND_OK)
+        v->clean_due = 0;
+    return st;
 }
 
 /* ---- bitmap ----------------------------------------------------------- */
@@ -558,6 +574,11 @@ static fnd_status chain_extend(fs2_vol *v, uint32_t ino, fs2_inode *n, uint32_t 
     if (n->count == 0) {
         n->first = head;
     } else {
+        /* Link the old tail to the new blocks, which are already initialised
+         * and allocated on the media (§4, §9.1). The part of the write that
+         * falls in the old tail goes into the same sector write, so an
+         * append costs one tail write, not two (file_write leaves that
+         * block out of write_existing). */
         uint32_t tail;
         st = chain_seek(v, ino, n, n->count - 1, &tail);
         if (st == FND_OK)
@@ -565,6 +586,12 @@ static fnd_status chain_extend(fs2_vol *v, uint32_t ino, fs2_inode *n, uint32_t 
         if (st != FND_OK)
             return st;
         fs_put32(buf, head);
+        uint64_t start = (uint64_t)(n->count - 1u) * FS2_PAYLOAD, end = start + FS2_PAYLOAD;
+        uint64_t s0 = src_off, s1 = src_off + src_len;
+        if (src && s0 < end && s1 > start) {
+            uint64_t a = s0 > start ? s0 : start, b = s1 < end ? s1 : end;
+            fs_copy(buf + 4 + (a - start), src + (a - s0), (uint32_t)(b - a));
+        }
         st = sec_write(v, tail, buf);
         if (st != FND_OK)
             return st;
@@ -659,6 +686,9 @@ static fnd_status file_write(fs2_vol *v, uint32_t ino, fs2_inode *n, uint64_t of
         st = chain_extend(v, ino, n, (uint32_t)need - n->count, off, src, len);
         if (st != FND_OK)
             return st;
+        /* chain_extend wrote the old tail block, with its part of the data. */
+        if (old_count)
+            --old_count;
     }
     /* The part of the write that falls in the blocks that already existed. */
     fs2_inode old = *n;
@@ -1137,8 +1167,8 @@ fnd_status fs2_set_owner(fs2_vol *v, uint32_t ino, uint32_t set_mode, uint32_t m
 }
 
 fnd_status fs2_sync(fs2_vol *v) {
-    /* Writes are synchronous; nothing is held back. */
-    return v->failed ? FND_E_IO : FND_OK;
+    /* Writes are synchronous; only a deferred DIRTY=0 is held back. */
+    return fs2_settle(v);
 }
 
 /* ---- format ----------------------------------------------------------- */

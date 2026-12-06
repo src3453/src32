@@ -10,7 +10,7 @@ Foundation シェルから `raytrace` を実行すると、球と市松模様の
 
 ```powershell
 python foundation/boot/build.py target/raytrace-base
-python tools/llvm-src32/driver.py examples/foundation-raytrace/main.c -I foundation/include -I sdk/cpt32/include -O2 --wax3 --page-align --image-id example.raytrace --import-wal target/raytrace-base/root/lib/fnd.1.wal --origin 0x800000 --stack-top 0xC00000 -o target/raytrace-app/raytrace.wax
+python tools/llvm-src32/driver.py examples/foundation-raytrace/main.c -I foundation/include -I sdk/cpt32/include -O2 --wax4 --image-id example.raytrace --import-wal target/raytrace-base/root/lib/fnd.1.wal -o target/raytrace-app/raytrace.wax
 python foundation/run.py --bin-dir target/raytrace-app
 ```
 

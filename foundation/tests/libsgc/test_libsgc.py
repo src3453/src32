@@ -39,10 +39,10 @@ class GuestTests(unittest.TestCase):
         guest = cls.work / 'libsgccheck.wax'
         command = [sys.executable, str(ROOT / 'tools/llvm-src32/driver.py'), str(HERE / 'guest.c'),
                    '-I', str(ROOT / 'foundation/include'), '-I', str(ROOT / 'sdk/cpt32/include'),
-                   '-O1', '--wax3', '--page-align', '--image-id', 'test.libsgc',
+                   '-O1', '--wax4', '--image-id', 'test.libsgc',
                    '--import-wal', str(cls.work / 'root/lib/fnd.1.wal'),
                    '--import-wal', str(cls.work / 'root/lib/sgc.1.wal'),
-                   '--origin', '0x800000', '--stack-top', '0xC00000', '-o', str(guest)]
+                   '-o', str(guest)]
         if os.environ.get('CLANG'):
             command += ['--clang', os.environ['CLANG']]
         subprocess.run(command, check=True, capture_output=True, text=True, timeout=120)
@@ -59,7 +59,7 @@ class GuestTests(unittest.TestCase):
         run.mkdir()
         (run / 'disk.img').write_bytes(self.disk)
         (run / 'config.yaml').write_text(
-            'memory:\n  ram_mib: 16\n  vram_mib: 4\n'
+            'memory:\n  ram_mib: 16\n  vram_mib: 8\n'
             'disk:\n  - slot: 0\n    type: hdd\n    image: disk.img\n    read_only: false\n', encoding='utf-8')
         command = [str(self.harness), str(self.image), '42', '--frames', str(frames), '--dump-pcg',
                    '--cpu', os.environ.get('FOUNDATION_TEST_CPU', cpu)]

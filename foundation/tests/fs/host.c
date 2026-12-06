@@ -124,6 +124,9 @@ EXPORT int32_t host_format(uint8_t *image, uint32_t sectors, uint32_t total, uin
 
 EXPORT int32_t host_unmount(uint32_t mnt) { return fs2_unmount(vols[mnt]); }
 
+EXPORT void host_defer_clean(uint32_t mnt) { vols[mnt]->defer_clean = 1; }
+EXPORT int32_t host_settle(uint32_t mnt) { return fs2_settle(vols[mnt]); }
+
 EXPORT void host_fail_writes_after(uint32_t mnt, uint32_t n) { mems[mnt].fail_after = n; }
 EXPORT uint32_t host_writes(uint32_t mnt) { return mems[mnt].writes; }
 

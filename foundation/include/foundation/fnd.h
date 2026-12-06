@@ -49,6 +49,9 @@ typedef struct {
 
 /* §11.2 */
 fnd_status fnd_init(void);
+/* Called by the startup code of a WAX v4 (not by programs), so fnd_exit can
+ * run the FINI functions. */
+void fnd_runtime_start(const void *info);
 uint32_t fnd_argc(void);
 const char *fnd_argv(uint32_t i);
 uint32_t fnd_envc(void);

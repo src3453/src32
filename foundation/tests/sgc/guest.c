@@ -25,20 +25,17 @@ int main(void) {
     /* A partial word is rejected; nothing reaches the FIFO. */
     uint8_t odd[3] = {0, 0, 0};
     CHECK(fnd_call(h, FND_ST_WRITE, 0, odd, 3, 0, 0, 0) == FND_E_BAD_ARG);
-    /* Fill the FIFO exactly: NOP words, then a full FIFO must not block. */
+    /* Commands run as soon as they are complete, so whole commands never pile up in the FIFO: more words than the
+     * FIFO holds go in at once, with no WOULD_BLOCK. */
     uint32_t nops[FND_SGC_FIFO_WORDS + 8];
     for (uint32_t i = 0; i < FND_SGC_FIFO_WORDS + 8; ++i) nops[i] = FND_SGC_OP_NOP;
-    /* A VDP frame drains the FIFO at any moment, so a frame that lands between the calls below makes this attempt
-     * meaningless (which frame the guest meets depends on how long the spawn took). Wait a frame and try again. */
-    int full = 0;
-    for (int attempt = 0; attempt < 4 && !full; ++attempt) {
-        if (attempt) fnd_sys_sleep(3);
-        full = fnd_sgc_submit(h, nops, FND_SGC_FIFO_WORDS + 8, &done) == FND_OK && done == FND_SGC_FIFO_WORDS &&
-               fnd_sgc_submit(h, nops, 1, &done) == FND_E_WOULD_BLOCK && done == 0 &&
-               fnd_sgc_get_status(h, 0, &st) == FND_OK && st.fifo_free == 0 &&
-               !(st.status & FND_SGC_STATUS_FIFO_FULL);
-    }
-    CHECK(full);
+    CHECK(fnd_sgc_submit(h, nops, FND_SGC_FIFO_WORDS + 8, &done) == FND_OK && done == FND_SGC_FIFO_WORDS + 8);
+    CHECK(fnd_sgc_get_status(h, 0, &st) == FND_OK && st.fifo_used == 0 && st.fifo_free == FND_SGC_FIFO_WORDS &&
+          !(st.status & FND_SGC_STATUS_FIFO_FULL));
+    /* A partial command stays queued until the rest arrives; FIFO_CLEAR then drops it and records the error. */
+    uint32_t partial[] = {FND_SGC_OP_RECT, 1, 2};
+    CHECK(fnd_sgc_submit(h, partial, 3, &done) == FND_OK && done == 3);
+    CHECK(fnd_sgc_get_status(h, 0, &st) == FND_OK && st.fifo_used == 3);
     CHECK(fnd_sgc_fifo_clear(h) == FND_OK);
     CHECK(fnd_sgc_get_status(h, FND_SGC_STATUS_FIFO_ERROR, &st) == FND_OK && (st.status & FND_SGC_STATUS_FIFO_ERROR));
     CHECK(fnd_sgc_get_status(h, 0, &st) == FND_OK && st.fifo_used == 0 && !(st.status & FND_SGC_STATUS_FIFO_ERROR));
@@ -68,6 +65,71 @@ int main(void) {
     }
     CHECK(fnd_sgc_set_resolution(h, 2) == FND_E_BAD_ARG);
     CHECK(fnd_sgc_get_status(h, 0, &st) == FND_OK && st.status == 0);
+    /* Double buffering: argument checks, then 'd' leaves the new rectangle hidden and 'f' shows it. */
+    CHECK(fnd_sgc_flip(h, 0) == FND_E_BAD_ARG);
+    CHECK(fnd_sgc_set_double_buffer(h, 2) == FND_E_BAD_ARG);
+    CHECK(fnd_sgc_set_resolution(h, 1) == FND_OK);
+    CHECK(fnd_sgc_set_double_buffer(h, 1) == FND_E_NO_MEDIA); /* second High plane needs more than 8 MiB */
+    CHECK(fnd_sgc_set_resolution(h, 0) == FND_OK);
+    CHECK(fnd_sgc_set_double_buffer(h, 1) == FND_OK);
+    CHECK(fnd_sgc_flip(h, 10) == FND_OK);
+    CHECK(fnd_sgc_flip(h, 10) == FND_OK);
+    CHECK(fnd_sgc_set_double_buffer(h, 0) == FND_OK);
+    CHECK(fnd_sgc_flip(h, 0) == FND_E_BAD_ARG);
+    CHECK(fnd_sgc_get_status(h, 0, &st) == FND_OK && st.status == 0);
+    if (arg[0] == 'd' || arg[0] == 'f') {
+        /* First frame: a rectangle at (20,30), flipped to the screen. Second: one at (60,30). */
+        uint32_t one[] = {FND_SGC_OP_SET_COLOR | 1u, FND_SGC_OP_RECT, 20, 30, 30, 36};
+        uint32_t two[] = {FND_SGC_OP_SET_COLOR | 1u, FND_SGC_OP_RECT, 60, 30, 70, 36};
+        CHECK(fnd_sgc_set_double_buffer(h, 1) == FND_OK);
+        CHECK(fnd_sgc_submit(h, one, 6, &done) == FND_OK && done == 6);
+        CHECK(fnd_sgc_flip(h, 60) == FND_OK); /* parks until a VDP frame drains the FIFO */
+        CHECK(fnd_sgc_submit(h, two, 6, &done) == FND_OK && done == 6);
+        fnd_sys_sleep(5);
+        if (arg[0] == 'f') CHECK(fnd_sgc_flip(h, 60) == FND_OK);
+        for (;;) fnd_sys_sleep(10);
+    }
+    if (arg[0] == 'p' || arg[0] == 'q') {
+        /* A window-pool surface (40x20 at stride 48) is copied to fb0 at (100,100) with FB_BLIT POOL; 'q' forces the CPU path. */
+        uint32_t pool = FND_SGC_TARGET_POOL + 16u;
+        CHECK(fnd_fb_set_format(fb, FND_FB_INDEX8_640) == FND_OK);
+        CHECK(fnd_sgc_set_format(h, 1) == FND_OK);
+        CHECK(fnd_sgc_set_target(h, pool, 40, 20, 48) == FND_OK);
+        uint32_t cmd[] = {FND_SGC_OP_SET_COLOR | 1u, FND_SGC_OP_RECT, 0, 0, 40, 20,
+                          FND_SGC_OP_SET_COLOR | 0u, FND_SGC_OP_RECT, 10, 5, 20, 10};
+        CHECK(fnd_sgc_submit(h, cmd, 12, &done) == FND_OK && done == 12);
+        fnd_fb_blit bad = {FND_FB_BLIT_POOL, 0, FND_FB_ROP_COPY, FND_SGC_TARGET_POOL - 4u, 0, 100, 100, 40, 20, 48, 0};
+        CHECK(fnd_fb_blit_op(fb, &bad, 0, 0) == FND_E_BAD_ARG); /* below the pool */
+        bad.color = pool; bad.sx = 39;
+        CHECK(fnd_fb_blit_op(fb, &bad, 0, 0) == FND_E_BAD_ARG); /* stride below width */
+        bad.sx = 48; bad.color = FND_SGC_TARGET_POOL_END - 40u;
+        CHECK(fnd_fb_blit_op(fb, &bad, 0, 0) == FND_E_BAD_ARG); /* rows leave the pool */
+        fnd_fb_blit blit = {FND_FB_BLIT_POOL, arg[0] == 'q' ? FND_FB_BLIT_NO_DMA : 0u, FND_FB_ROP_COPY, pool, 0,
+                            100, 100, 40, 20, 48, 0};
+        uint32_t dma = 9;
+        CHECK(fnd_fb_blit_op(fb, &blit, 0, &dma) == FND_OK && dma == (arg[0] == 'q' ? 0u : 1u));
+        for (;;) fnd_sys_sleep(10);
+    }
+    if (arg[0] == 'i') {
+        /* INDEX8: argument checks, then a rectangle drawn with CLUT index 1 reaches the screen. */
+        CHECK(fnd_sgc_set_format(h, 2) == FND_E_BAD_ARG);
+        CHECK(fnd_sgc_set_target(h, FND_SGC_TARGET_POOL, 40, 20, 64) == FND_E_BAD_ARG); /* RGBA8888 */
+        CHECK(fnd_sgc_set_format(h, 1) == FND_OK);
+        CHECK(fnd_sgc_set_target(h, FND_SGC_TARGET_POOL - 4u, 40, 20, 64) == FND_E_BAD_ARG);
+        CHECK(fnd_sgc_set_target(h, FND_SGC_TARGET_POOL + 1u, 40, 20, 64) == FND_E_BAD_ARG);
+        CHECK(fnd_sgc_set_target(h, FND_SGC_TARGET_POOL, 0, 20, 64) == FND_E_BAD_ARG);
+        CHECK(fnd_sgc_set_target(h, FND_SGC_TARGET_POOL, 64, 20, 40) == FND_E_BAD_ARG); /* stride < width */
+        CHECK(fnd_sgc_set_target(h, FND_SGC_TARGET_POOL_END - 64u, 64, 2, 0) == FND_E_BAD_ARG); /* past the pool */
+        CHECK(fnd_sgc_set_target(h, FND_SGC_TARGET_POOL, 40, 20, 64) == FND_OK);
+        CHECK(fnd_sgc_set_clip(h, 0, 0, 40, 20) == FND_OK);
+        CHECK(fnd_sgc_set_target(h, 0xFFFFFFFFu, 0, 0, 0) == FND_OK);
+        uint32_t cmd[] = {FND_SGC_OP_SET_COLOR | 1u, FND_SGC_OP_RECT, 20, 30, 30, 36};
+        CHECK(fnd_sgc_submit(h, cmd, 6, &done) == FND_OK && done == 6);
+        fnd_sys_sleep(5);
+        CHECK(fnd_sgc_get_status(h, 0, &st) == FND_OK && st.fifo_used == 0 && !(st.status & 0x16));
+        if (arg[1] == 'c') return 0; /* checks only */
+        for (;;) fnd_sys_sleep(10);
+    }
     if (arg[0] == 's' || arg[0] == 'h') {
         if (arg[0] == 'h') {
             CHECK(fnd_sgc_set_resolution(h, 1) == FND_OK);

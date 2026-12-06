@@ -1,20 +1,20 @@
 /* The display server "gui" (doc/spec_Foundation_gui.md §5).
  *
  * It registers as "gui". The first window opens /dev/fb0 (INDEX8 640x480, which hides the console) and
- * grabs /dev/input; the last one gives both back. Windows have a server-side INDEX8 buffer; clients
- * send the commands libgui recorded (GUIS_EXEC), which the server runs into the buffer. The screen is
- * composed in a RAM shadow (desktop, then every window bottom to top with its decoration) and the
- * damaged part is sent to the display with FB_BLIT; the cursor is added only on the way out, so
- * moving it never touches the shadow. The server polls the input state every tick while a session is
- * open (the loop's receive timeout is one tick). */
+ * /dev/sgc (INDEX8 surfaces) and grabs /dev/input; the last one gives all of them back. Every window owns an
+ * INDEX8 surface in the SGC window pool (VRAM): its decoration and its client area. Clients send the
+ * commands libgui recorded (GUIS_EXEC); the server turns them into SGC commands that draw into the window's
+ * surface, so the CPU never touches a pixel. The screen is composed straight from the surfaces: the desktop
+ * color, then every window bottom to top, each as one DMAC copy (FB_BLIT POOL) of its visible part. The
+ * cursor and the drag outline are drawn over the composed region. The server polls the input state every
+ * tick while a session is open (the loop's receive timeout is one tick). */
 #include <foundation/fb.h>
 #include <foundation/fnd.h>
 #include <foundation/guisrv.h>
 #include <foundation/input.h>
 #include <foundation/libgui.h>
+#include <foundation/sgc.h>
 #include <foundation/sys.h>
-
-#include "gui_font.h"
 
 #define SW 640
 #define SH 480
@@ -24,6 +24,7 @@
 #define EVENTS 32u
 #define LOOKUP_BADGE 0x80000000u
 #define STRIP_BYTES 4000u
+#define NO_KEY 0xFFu /* a color index nothing uses: transparent in overlays */
 
 struct client {
     uint32_t badge; /* 0: free */
@@ -38,7 +39,9 @@ struct window {
     uint32_t client; /* index in clients[] */
     uint32_t flags;  /* GUIS_WF_* */
     int32_t x, y, w, h; /* client area on the screen */
-    uint8_t *pix;
+    uint32_t vofs;      /* VRAM offset of the surface in the SGC window pool */
+    int32_t bw, bh;     /* surface size: the outer rectangle (decoration included) */
+    int32_t ox, oy;     /* the client area's origin in the surface */
     char title[32];
 };
 
@@ -47,8 +50,7 @@ static struct window wins[MAX_WINDOWS];
 static uint8_t zorder[MAX_WINDOWS]; /* indices into wins[], bottom first */
 static uint32_t nz, next_id, next_badge;
 static uint32_t focus_id;
-static uint8_t *shadow;
-static fnd_handle fbh, inh;
+static fnd_handle fbh, inh, sgch;
 static int session;
 static int32_t mx = SW / 2, my = SH / 2;
 static int dragging;
@@ -145,107 +147,243 @@ static void notify_windows(void) {
         if (clients[i].badge && clients[i].watch) push_event(i, GUIS_EV_WINDOWS, 0, 0, 0, 0);
 }
 
+/* ---- SGC drawing into window surfaces ---- */
+
+static uint32_t sg_words[FND_SGC_FIFO_WORDS];
+static uint32_t sg_n, sg_color;
+#define SG_NO_COLOR 0xFFFFFFFFu
+
+/* fnd_sgc_submit stops short when the FIFO holds the start of a command, so go on until every word is in. */
+static void sg_flush(void) {
+    uint32_t total = 0;
+    while (total < sg_n) {
+        uint32_t done = 0;
+        fnd_sgc_submit(sgch, sg_words + total, sg_n - total, &done);
+        if (!done) break;
+        total += done;
+    }
+    sg_n = 0;
+}
+
+/* Makes room for a whole command (at most 6 words with its SET_COLOR) so none is cut between submissions. */
+static void sg_reserve(uint32_t words) {
+    if (sg_n + words > FND_SGC_FIFO_WORDS) sg_flush();
+}
+
+static void sg_put(uint32_t word) { sg_words[sg_n++] = word; }
+
+static void sg_set_color(uint32_t color) {
+    if (color == sg_color) return;
+    sg_put(FND_SGC_OP_SET_COLOR | (color & 0xFFu));
+    sg_color = color;
+}
+
+/* A filled rectangle in surface coordinates; the SGC clips it. */
+static void sg_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color) {
+    if (w <= 0 || h <= 0) return;
+    sg_reserve(6);
+    sg_set_color(color);
+    sg_put(FND_SGC_OP_RECT);
+    sg_put((uint32_t)x & 0xFFFFu);
+    sg_put((uint32_t)y & 0xFFFFu);
+    sg_put((uint32_t)(x + w) & 0xFFFFu);
+    sg_put((uint32_t)(y + h) & 0xFFFFu);
+}
+
+static uint32_t utf8_next(const char **ps) {
+    const uint8_t *s = (const uint8_t *)*ps;
+    uint32_t cp = s[0];
+    int32_t n = 0;
+    if (cp < 0x80) n = 1;
+    else if ((cp & 0xE0) == 0xC0) { cp &= 0x1F; n = 2; }
+    else if ((cp & 0xF0) == 0xE0) { cp &= 0x0F; n = 3; }
+    else if ((cp & 0xF8) == 0xF0) { cp &= 0x07; n = 4; }
+    else { *ps += 1; return 0xFFFD; }
+    for (int32_t i = 1; i < n; i++) {
+        if ((s[i] & 0xC0) != 0x80) { *ps += i; return 0xFFFD; }
+        cp = (cp << 6) | (s[i] & 0x3F);
+    }
+    *ps += n;
+    return cp;
+}
+
+/* Text at (x, y) with the SGC's Unifont: 8 pixels per cell, two cells for code points from U+0800 on (as
+ * libgui's gui_text_width counts them). Glyphs outside [clip.x, clip.x + clip.w) are not sent. */
+static void sg_text(const char *s, uint32_t len, int32_t x, int32_t y, uint32_t color, rect clip) {
+    const char *end = s + len;
+    while (s < end) {
+        uint32_t cp = utf8_next(&s);
+        int32_t cells = cp < 0x800 ? 1 : 2;
+        if (cp > 0xFFFFu) cp = 0xFFFD;
+        if (cp > 0x20 && x < clip.x + clip.w && x + cells * 8 > clip.x) {
+            sg_reserve(5);
+            sg_set_color(color);
+            sg_put(FND_SGC_OP_GLYPH);
+            sg_put(cp);
+            sg_put((uint32_t)x & 0xFFFFu);
+            sg_put((uint32_t)y & 0xFFFFu);
+        }
+        x += cells * 8;
+    }
+}
+
+/* Points the SGC at the window's surface with a clip in surface coordinates. */
+static void sg_target(const struct window *w, rect clip) {
+    sg_flush();
+    fnd_sgc_set_target(sgch, w->vofs, (uint32_t)w->bw, (uint32_t)w->bh, 0);
+    fnd_sgc_set_clip(sgch, (uint32_t)clip.x, (uint32_t)clip.y, (uint32_t)(clip.x + clip.w), (uint32_t)(clip.y + clip.h));
+    sg_color = SG_NO_COLOR;
+}
+
+static rect surface_rect(const struct window *w) {
+    rect r = {0, 0, w->bw, w->bh};
+    return r;
+}
+
+static uint32_t title_color(const struct window *w) {
+    return w->id == focus_id ? GUIS_PAL_TITLE : GUIS_PAL_TITLE_OFF;
+}
+
+/* The title bar (background, title, close box) in surface coordinates; the clip is the title bar. */
+static void draw_title(const struct window *w) {
+    if (w->flags & GUIS_WF_BARE) return;
+    rect bar = {1, 1, w->w, TITLE_H};
+    uint32_t n = 0;
+    while (w->title[n] && n < 31u) ++n;
+    sg_target(w, bar);
+    sg_rect(bar.x, bar.y, bar.w, bar.h, title_color(w));
+    sg_text(w->title, n, bar.x + 4, bar.y + 1, GUIS_PAL_WHITE, bar);
+    sg_rect(bar.x + w->w - 16, bar.y + 1, 16, 16, GUIS_PAL_FACE);
+    sg_text("x", 1, bar.x + w->w - 12, bar.y + 1, GUIS_PAL_BLACK, bar);
+    sg_flush();
+}
+
+/* The whole surface: face color, frame, title bar. The client area starts as the face color. */
+static void draw_decoration(const struct window *w) {
+    rect all = surface_rect(w);
+    sg_target(w, all);
+    sg_rect(0, 0, w->bw, w->bh, GUIS_PAL_FACE);
+    if (!(w->flags & GUIS_WF_BARE)) {
+        sg_rect(0, 0, w->bw, 1, GUIS_PAL_BLACK);
+        sg_rect(0, w->bh - 1, w->bw, 1, GUIS_PAL_BLACK);
+        sg_rect(0, 0, 1, w->bh, GUIS_PAL_BLACK);
+        sg_rect(w->bw - 1, 0, 1, w->bh, GUIS_PAL_BLACK);
+    }
+    sg_flush();
+    draw_title(w);
+}
+
+/* ---- the window pool in VRAM ---- */
+
+/* First fit over the surfaces in use; returns 0 when nothing fits. */
+static uint32_t pool_alloc(uint32_t bytes) {
+    bytes = (bytes + 3u) & ~3u;
+    uint32_t start = FND_SGC_TARGET_POOL;
+    for (;;) {
+        uint32_t moved = 0;
+        for (uint32_t i = 0; i < MAX_WINDOWS; ++i) {
+            if (!wins[i].id) continue;
+            uint32_t a = wins[i].vofs, b = a + (((uint32_t)(wins[i].bw * wins[i].bh) + 3u) & ~3u);
+            if (start < b && a < start + bytes) { start = b; moved = 1; }
+        }
+        if (!moved) break;
+    }
+    return start + bytes <= FND_SGC_TARGET_POOL_END ? start : 0;
+}
+
 /* ---- composition ---- */
 
-static void compose_window(const struct window *w, rect clip) {
-    gui_surface s = {shadow, SW, SH, SW};
-    gui_rect c = {(int16_t)clip.x, (int16_t)clip.y, (int16_t)clip.w, (int16_t)clip.h};
-    rect o = outer(w);
-    char text[40];
-    uint32_t n = 0;
-    while (w->title[n] && n < 31) { text[n] = w->title[n]; ++n; }
-    text[n] = 'x';
-    uint8_t title_color = w->id == focus_id ? GUIS_PAL_TITLE : GUIS_PAL_TITLE_OFF;
-    gui_cmd cmds[6] = {
-        {GUI_OP_RECT, GUIS_PAL_FACE, 0, 0, (int16_t)o.x, (int16_t)o.y, (int16_t)o.w, (int16_t)o.h, 0, 0},
-        {GUI_OP_FRAME, GUIS_PAL_BLACK, 0, 0, (int16_t)o.x, (int16_t)o.y, (int16_t)o.w, (int16_t)o.h, 0, 0},
-        {GUI_OP_RECT, title_color, 0, 0, (int16_t)w->x, (int16_t)(w->y - TITLE_H), (int16_t)w->w, TITLE_H, 0, 0},
-        {GUI_OP_TEXT, GUIS_PAL_WHITE, 0, 0, (int16_t)(w->x + 4), (int16_t)(w->y - TITLE_H + 1), (int16_t)(n * 8), 16, 0,
-         (uint16_t)n},
-        {GUI_OP_RECT, GUIS_PAL_FACE, 0, 0, (int16_t)(w->x + w->w - 17), (int16_t)(w->y - TITLE_H + 1), 16, 16, 0, 0},
-        {GUI_OP_TEXT, GUIS_PAL_BLACK, 0, 0, (int16_t)(w->x + w->w - 13), (int16_t)(w->y - TITLE_H + 1), 8, 16, (uint16_t)n, 1},
-    };
-    if (!(w->flags & GUIS_WF_BARE)) gui_exec(cmds, 6, text, gui_font_8x16, &s, &c);
-    rect area = {w->x, w->y, w->w, w->h};
-    int32_t x0 = imax(area.x, clip.x), y0 = imax(area.y, clip.y);
-    int32_t x1 = imin(area.x + area.w, clip.x + clip.w), y1 = imin(area.y + area.h, clip.y + clip.h);
-    for (int32_t y = y0; y < y1; ++y) {
-        const uint8_t *src = w->pix + (uint32_t)(y - w->y) * (uint32_t)w->w + (uint32_t)(x0 - w->x);
-        uint8_t *dst = shadow + (uint32_t)y * SW + (uint32_t)x0;
-        for (int32_t x = 0; x < x1 - x0; ++x) dst[x] = src[x];
-    }
+static void blit_fill(rect r, uint32_t color) {
+    fnd_fb_blit b = {FND_FB_BLIT_FILL, 0, FND_FB_ROP_COPY, color, 0, r.x, r.y, r.w, r.h, 0, 0};
+    fnd_fb_blit_op(fbh, &b, 0, 0);
 }
 
+static int covers(rect o, rect r) {
+    return o.x <= r.x && o.y <= r.y && o.x + o.w >= r.x + r.w && o.y + o.h >= r.y + r.h;
+}
+
+/* Puts the screen rectangle r together from the window surfaces. A window that covers all of r hides
+ * everything below it, so composition starts there and the screen never shows the desktop color
+ * through it. */
 static void compose(rect r) {
     r = clip_screen(r);
-    if (!r.w || !r.h) return;
-    for (int32_t y = r.y; y < r.y + r.h; ++y)
-        for (int32_t x = r.x; x < r.x + r.w; ++x) shadow[(uint32_t)y * SW + (uint32_t)x] = GUIS_PAL_DESKTOP;
-    for (uint32_t i = 0; i < nz; ++i) compose_window(&wins[zorder[i]], r);
-}
-
-static void overlay_cursor(uint8_t *buf, int32_t bx, int32_t by, int32_t bw, int32_t bh) {
-    for (int32_t cy = 0; cy < 16; ++cy) {
-        int32_t y = my + cy - by;
-        if (y < 0 || y >= bh) continue;
-        for (int32_t cx = 0; cx < 12; ++cx) {
-            int32_t x = mx + cx - bx;
-            char c = cursor_shape[cy][cx];
-            if (x < 0 || x >= bw || (c != 'X' && c != '.')) continue;
-            buf[y * bw + x] = c == 'X' ? GUIS_PAL_BLACK : GUIS_PAL_WHITE;
-        }
+    if (!r.w || !r.h || !session) return;
+    uint32_t first = 0;
+    int hidden = 0;
+    for (uint32_t i = nz; i-- > 0;) {
+        if (covers(outer(&wins[zorder[i]]), r)) { first = i; hidden = 1; break; }
+    }
+    if (!hidden) blit_fill(r, GUIS_PAL_DESKTOP);
+    for (uint32_t i = first; i < nz; ++i) {
+        const struct window *w = &wins[zorder[i]];
+        rect o = outer(w);
+        int32_t x0 = imax(o.x, r.x), y0 = imax(o.y, r.y);
+        int32_t x1 = imin(o.x + o.w, r.x + r.w), y1 = imin(o.y + o.h, r.y + r.h);
+        if (x1 <= x0 || y1 <= y0) continue;
+        fnd_fb_blit b = {FND_FB_BLIT_POOL, 0, FND_FB_ROP_COPY, w->vofs + (uint32_t)(y0 - o.y) * (uint32_t)w->bw + (uint32_t)(x0 - o.x), 0,
+                         x0, y0, x1 - x0, y1 - y0, w->bw, 0};
+        fnd_fb_blit_op(fbh, &b, 0, 0);
     }
 }
 
-/* The drag outline is a 2 pixel black/white dotted frame around the would-be outer rectangle, added
- * on the way out like the cursor. */
+/* Overlays (cursor, drag outline) are drawn with DATA blits of the part inside r; NO_KEY pixels are skipped. */
+static void overlay_data(rect part, const uint8_t *pixels) {
+    fnd_fb_blit b = {FND_FB_BLIT_DATA, FND_FB_BLIT_KEY, FND_FB_ROP_COPY, 0, NO_KEY, part.x, part.y, part.w, part.h, 0, 0};
+    fnd_fb_blit_op(fbh, &b, pixels, 0);
+}
+
+static rect intersect(rect a, rect b) {
+    int32_t x0 = imax(a.x, b.x), y0 = imax(a.y, b.y), x1 = imin(a.x + a.w, b.x + b.w), y1 = imin(a.y + a.h, b.y + b.h);
+    rect o = {x0, y0, x1 > x0 ? x1 - x0 : 0, y1 > y0 ? y1 - y0 : 0};
+    return o;
+}
+
+/* The drag outline is a 2 pixel black/white dotted frame around the would-be outer rectangle. */
 static rect outline_rect(void);
-static void overlay_outline(uint8_t *buf, int32_t bx, int32_t by, int32_t bw, int32_t bh) {
+static void overlay_outline(rect r) {
     if (!outline_on) return;
     rect o = outline_rect();
-    for (int32_t j = 0; j < bh; ++j) {
-        int32_t y = by + j;
-        if (y < o.y || y >= o.y + o.h) continue;
-        for (int32_t i = 0; i < bw; ++i) {
-            int32_t x = bx + i;
-            if (x < o.x || x >= o.x + o.w) continue;
-            if (x >= o.x + 2 && x < o.x + o.w - 2 && y >= o.y + 2 && y < o.y + o.h - 2) continue;
-            buf[j * bw + i] = ((x + y) & 1) ? GUIS_PAL_WHITE : GUIS_PAL_BLACK;
-        }
+    rect edges[4] = {{o.x, o.y, o.w, 2}, {o.x, o.y + o.h - 2, o.w, 2}, {o.x, o.y + 2, 2, o.h - 4}, {o.x + o.w - 2, o.y + 2, 2, o.h - 4}};
+    for (uint32_t e = 0; e < 4; ++e) {
+        rect part = intersect(clip_screen(edges[e]), r);
+        if (!part.w || !part.h || (uint32_t)(part.w * part.h) > STRIP_BYTES) continue;
+        for (int32_t j = 0; j < part.h; ++j)
+            for (int32_t i = 0; i < part.w; ++i)
+                strip[j * part.w + i] = ((part.x + i + part.y + j) & 1) ? GUIS_PAL_WHITE : GUIS_PAL_BLACK;
+        overlay_data(part, strip);
     }
 }
 
-/* Sends the rectangle of the shadow (plus the cursor) to the display. */
-static void flush(rect r) {
+static void overlay_cursor(rect r) {
+    rect part = intersect(clip_screen((rect){mx, my, 12, 16}), r);
+    if (!part.w || !part.h) return;
+    for (int32_t j = 0; j < part.h; ++j)
+        for (int32_t i = 0; i < part.w; ++i) {
+            char c = cursor_shape[part.y + j - my][part.x + i - mx];
+            strip[j * part.w + i] = c == 'X' ? GUIS_PAL_BLACK : c == '.' ? GUIS_PAL_WHITE : NO_KEY;
+        }
+    overlay_data(part, strip);
+}
+
+static void overlays(rect r) {
     r = clip_screen(r);
     if (!r.w || !r.h || !session) return;
-    int32_t rows = (int32_t)(STRIP_BYTES / (uint32_t)r.w);
-    for (int32_t y = r.y; y < r.y + r.h; y += rows) {
-        int32_t n = imin(rows, r.y + r.h - y);
-        for (int32_t j = 0; j < n; ++j) {
-            const uint8_t *src = shadow + (uint32_t)(y + j) * SW + (uint32_t)r.x;
-            for (int32_t x = 0; x < r.w; ++x) strip[j * r.w + x] = src[x];
-        }
-        overlay_outline(strip, r.x, y, r.w, n);
-        overlay_cursor(strip, r.x, y, r.w, n);
-        fnd_fb_blit b = {FND_FB_BLIT_DATA, 0, FND_FB_ROP_COPY, 0, 0, r.x, y, r.w, n, 0, 0};
-        fnd_fb_blit_op(fbh, &b, strip, 0);
-    }
-}
-
-static void flush(rect r);
-static void flush_outline_edges(rect o) {
-    rect top = {o.x, o.y, o.w, 2}, bottom = {o.x, o.y + o.h - 2, o.w, 2};
-    rect left = {o.x, o.y + 2, 2, o.h - 4}, right = {o.x + o.w - 2, o.y + 2, 2, o.h - 4};
-    flush(top);
-    flush(bottom);
-    flush(left);
-    flush(right);
+    overlay_outline(r);
+    overlay_cursor(r);
 }
 
 static void redraw(rect r) {
     compose(r);
-    flush(r);
+    overlays(r);
+}
+
+static void redraw_outline_edges(rect o) {
+    rect top = {o.x, o.y, o.w, 2}, bottom = {o.x, o.y + o.h - 2, o.w, 2};
+    rect left = {o.x, o.y + 2, 2, o.h - 4}, right = {o.x + o.w - 2, o.y + 2, 2, o.h - 4};
+    redraw(top);
+    redraw(bottom);
+    redraw(left);
+    redraw(right);
 }
 
 /* ---- events ---- */
@@ -286,17 +424,19 @@ static fnd_handle open_dev(const char *name, uint32_t flags) {
 
 static fnd_status session_start(void) {
     if (session) return FND_OK;
-    if (!shadow && !(shadow = fnd_mem_alloc(SW * SH))) return FND_E_NO_MEMORY;
     fbh = open_dev("dev.fb0", FND_OPEN_READ | FND_OPEN_WRITE);
     if (!fbh) return FND_E_NO_MEDIA;
+    sgch = open_dev("dev.sgc", FND_OPEN_READ | FND_OPEN_WRITE);
     inh = open_dev("dev.input", FND_OPEN_READ);
-    if (fnd_fb_set_format(fbh, FND_FB_INDEX8_640) != FND_OK ||
+    if (!sgch || fnd_sgc_set_format(sgch, 1) != FND_OK || fnd_fb_set_format(fbh, FND_FB_INDEX8_640) != FND_OK ||
         fnd_fb_clut_write(fbh, 0, 10, palette) != FND_OK) {
         fnd_close(fbh);
+        if (sgch) fnd_close(sgch);
         if (inh) fnd_close(inh);
-        fbh = inh = 0;
+        fbh = inh = sgch = 0;
         return FND_E_NO_MEDIA;
     }
+    sg_n = 0;
     if (inh) fnd_input_grab(inh, 1);
     session = 1;
     rect all = {0, 0, SW, SH};
@@ -309,7 +449,8 @@ static void session_end(void) {
     session = 0;
     if (inh) fnd_close(inh); /* closing releases the grab */
     fnd_close(fbh); /* restores the console */
-    fbh = inh = 0;
+    fnd_close(sgch); /* resets the SGC */
+    fbh = inh = sgch = 0;
     dragging = 0;
     capture_id = 0;
 }
@@ -323,10 +464,16 @@ static void set_focus(uint32_t id) {
     notify_windows();
     if (old) {
         push_event(old->client, GUIS_EV_FOCUS, old->id, 0, 0, 0);
-        rect o = outer(old);
-        redraw(o);
+        draw_title(old);
+        rect bar = {old->x - 1, old->y - 1 - TITLE_H, old->w + 2, TITLE_H + 2};
+        redraw(bar);
     }
-    if (now) push_event(now->client, GUIS_EV_FOCUS, now->id, 0, 0, 1);
+    if (now) {
+        push_event(now->client, GUIS_EV_FOCUS, now->id, 0, 0, 1);
+        draw_title(now);
+        rect bar = {now->x - 1, now->y - 1 - TITLE_H, now->w + 2, TITLE_H + 2};
+        redraw(bar);
+    }
 }
 
 static void remove_z(uint32_t index) {
@@ -348,9 +495,8 @@ static void destroy_window(struct window *w) {
     uint32_t index = (uint32_t)(w - wins);
     remove_z(index);
     uint32_t id = w->id;
-    fnd_mem_free(w->pix);
     w->id = 0;
-    w->pix = 0;
+    w->vofs = 0;
     if (capture_id == id) {
         if (outline_on) { /* the dragged window is gone: show the screen without the outline */
             outline_on = 0;
@@ -379,10 +525,8 @@ static void move_window(struct window *w, int32_t x, int32_t y) {
     w->x = x;
     w->y = y;
     rect after = outer(w);
-    compose(before);
-    compose(after);
-    flush(before);
-    flush(after);
+    redraw(before);
+    redraw(after);
 }
 
 /* The window under (x, y) and which part: 1 client area, 2 title bar, 3 close box. */
@@ -426,8 +570,8 @@ static void on_move(void) {
             rect old = outline_rect();
             outline_x = mx - drag_dx;
             outline_y = my - drag_dy;
-            flush_outline_edges(old); /* erases it, except where the new outline lies */
-            flush_outline_edges(outline_rect());
+            redraw_outline_edges(old); /* erases it, except where the new outline lies */
+            redraw_outline_edges(outline_rect());
         }
         return;
     }
@@ -455,7 +599,7 @@ static void on_button_down(void) {
         outline_x = w->x;
         outline_y = w->y;
         outline_on = 1;
-        flush_outline_edges(outline_rect());
+        redraw_outline_edges(outline_rect());
     } else {
         capture_id = w->id;
         send_window_event(w, GUIS_EV_MOUSE_DOWN, mx, my, 0);
@@ -468,7 +612,7 @@ static void on_button_up(void) {
     if (w && dragging && outline_on) {
         rect o = outline_rect();
         outline_on = 0;
-        flush_outline_edges(o); /* the outline is gone from the output; the old contents show */
+        redraw_outline_edges(o); /* the outline is gone from the output; the old contents show */
         move_window(w, outline_x, outline_y);
     }
     outline_on = 0;
@@ -487,8 +631,8 @@ static void input_poll(void) {
         mx = x;
         my = y;
         rect now = {mx, my, 12, 16};
-        flush(old);
-        flush(now);
+        redraw(old);
+        overlays(now);
         on_move();
     }
     if (pressed & 1u) on_button_down();
@@ -518,12 +662,13 @@ static int32_t op_create(uint32_t client, const fnd_recv *r, uint32_t *id_out) {
     if (!win) return FND_E_LIMIT;
     fnd_status st = session_start();
     if (st != FND_OK) return st;
-    uint8_t *pix = fnd_mem_alloc((uint32_t)(w * h));
-    if (!pix) {
+    int bare = (flags & GUIS_WF_BARE) != 0;
+    int32_t bw = bare ? w : w + 2, bh = bare ? h : h + 2 + TITLE_H;
+    uint32_t vofs = pool_alloc((uint32_t)(bw * bh));
+    if (!vofs) {
         if (!nz) session_end();
         return FND_E_NO_MEMORY;
     }
-    for (int32_t i = 0; i < w * h; ++i) pix[i] = GUIS_PAL_FACE;
     next_id = next_id >= 0x7FFFFFFFu ? 1u : next_id + 1u;
     win->id = next_id;
     win->client = client;
@@ -532,11 +677,16 @@ static int32_t op_create(uint32_t client, const fnd_recv *r, uint32_t *id_out) {
     win->y = (int32_t)m->a1;
     win->w = w;
     win->h = h;
-    win->pix = pix;
+    win->vofs = vofs;
+    win->bw = bw;
+    win->bh = bh;
+    win->ox = bare ? 0 : 1;
+    win->oy = bare ? 0 : 1 + TITLE_H;
     for (uint32_t i = 0; i < r->total; ++i) win->title[i] = (char)data[i];
     win->title[r->total] = 0;
     insert_z((uint32_t)(win - wins));
     rect o = outer(win);
+    draw_decoration(win);
     if (!(flags & GUIS_WF_BARE)) set_focus(win->id);
     redraw(o);
     notify_windows();
@@ -559,14 +709,24 @@ static int32_t op_exec(uint32_t client, const fnd_recv *r) {
     rect clip = {(int16_t)(m->a1 >> 16), (int16_t)(m->a1 & 0xFFFFu), (int16_t)(m->a2 >> 16), (int16_t)(m->a2 & 0xFFFFu)};
     int32_t x0 = imax(clip.x, 0), y0 = imax(clip.y, 0), x1 = imin(clip.x + clip.w, w->w), y1 = imin(clip.y + clip.h, w->h);
     if (x1 <= x0 || y1 <= y0) return FND_OK;
-    if (m->a3 & GUIS_EXEC_CLEAR) {
-        uint8_t bg = (uint8_t)(m->a3 >> 8);
-        for (int32_t y = y0; y < y1; ++y)
-            for (int32_t x = x0; x < x1; ++x) w->pix[y * w->w + x] = bg;
+    rect sclip = {x0 + w->ox, y0 + w->oy, x1 - x0, y1 - y0}; /* in surface coordinates */
+    sg_target(w, sclip);
+    if (m->a3 & GUIS_EXEC_CLEAR) sg_rect(sclip.x, sclip.y, sclip.w, sclip.h, (uint32_t)(m->a3 >> 8) & 0xFFu);
+    for (uint32_t i = 0; i < ncmd; ++i) {
+        const gui_cmd *c = &cmds[i];
+        int32_t cx = c->x + w->ox, cy = c->y + w->oy;
+        if (c->op == GUI_OP_RECT) {
+            sg_rect(cx, cy, c->w, c->h, c->color);
+        } else if (c->op == GUI_OP_FRAME && c->w > 0 && c->h > 0) {
+            sg_rect(cx, cy, c->w, 1, c->color);
+            sg_rect(cx, cy + c->h - 1, c->w, 1, c->color);
+            sg_rect(cx, cy, 1, c->h, c->color);
+            sg_rect(cx + c->w - 1, cy, 1, c->h, c->color);
+        } else if (c->op == GUI_OP_TEXT) {
+            sg_text(text + c->text_off, c->text_len, cx, cy, c->color, sclip);
+        }
     }
-    gui_surface s = {w->pix, w->w, w->h, w->w};
-    gui_rect c = {(int16_t)x0, (int16_t)y0, (int16_t)(x1 - x0), (int16_t)(y1 - y0)};
-    gui_exec(cmds, ncmd, text, gui_font_8x16, &s, &c);
+    sg_flush();
     rect dirty = {w->x + x0, w->y + y0, x1 - x0, y1 - y0};
     redraw(dirty);
     return FND_OK;

@@ -7,7 +7,7 @@
 - FS2: 連続 sector は `sec_write_run`（`v->out`、最大8）で1コマンドにする。順序の契約は spec_FS2 §9.1。DIRTY の設定と解除は操作ごとのままで、残る単一 sector 書込の多くはこれと inode、末尾の連結。
 - 測定（HDD モデル、bench_disk）: 64 KiB 書込 5.7→1.45 s、`uxn` 起動 1.32→0.17〜0.22 s、IDC read 382→48 回、ベンチ全体のホスト時間 約64〜81→23 s。
 - 再測定: `foundation/tests/perf/bench_disk.c` を WAX v3（`--import-wal .../fnd.1.wal`）でビルドし、`build.py --bin-dir` で image に入れて、`--stop-ticks 6000`、testbench `--frames 3000 --type '120=bench_disk\n'` で実行する。
-- 残る改善候補: DIRTY 解除の遅延（耐久性の契約が変わる）、disk キャッシュ窓の増量、テストの並列実行（シェルテストは1件ごとに固定660フレーム）。
+- 残る改善候補: DIRTY 解除の遅延（耐久性の契約が変わる）、テストの並列実行（シェルテストは1件ごとに固定660フレーム）。disk キャッシュ窓の増量と追記の末尾 block の二重書込は 2026-12-04 に対処（`memory/2026-12-04-foundation-disk-commands.md`）。
 - 既存の失敗: `foundation/tests/fs` の `test_root_listing_reserved_names_once`（期待値に `/dev/input` がない）。
 - シェルテスト33件の所要時間は、テストごとの計測を付けた回で358→294秒（全件が短縮）。付けない回は353→369秒で、ばらつきがある。前後比較は `--durations 0` を付けて同条件で繰り返す。
 - Windows の Git Bash から `tools/solc/test_sol_foundation.py` を実行すると `WinError 6`（標準入力ハンドル）で3件失敗することがある。PowerShell では27件通過する。`foundation/tests/wax` と `fs` のホストテストは `CC` に MinGW gcc（wax は `-fPIC`）を指定する。

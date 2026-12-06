@@ -1,6 +1,6 @@
 # pkcl 仕様（POSIX Kernel Compatibility Layer）v0.1
 
-pkcl（発音は paxel）は、POSIX の関数呼び出しを Foundation の IPC・libfnd 呼び出しへ**コンパイル時にリンクして**変換する層です。Fuchsia の fdio に相当します。POSIX のコード（最終目標は BusyBox）を、カーネルや fs を POSIX 化せずに Foundation 上で動かすために置きます。
+pkcl（発音は pickle）は、POSIX の関数呼び出しを Foundation の IPC・libfnd 呼び出しへ**コンパイル時にリンクして**変換する層です。Fuchsia の fdio に相当します。POSIX のコード（最終目標は BusyBox）を、カーネルや fs を POSIX 化せずに Foundation 上で動かすために置きます。
 
 状態：v0.1 は設計と最小実装（M0、§10）です。この文書の「実装済み」と書いた部分だけが動きます。
 
@@ -50,11 +50,11 @@ pkcl は**ソースを一緒にコンパイルして静的にリンク**しま�
 ```
 python tools/llvm-src32/driver.py app.c foundation/lib/pkcl/*.c \
     -I foundation/include/pkcl -I foundation/include -I sdk/cpt32/include \
-    --entry pkcl_start --wax3 --import-wal root/lib/fnd.1.wal ...
+    --entry pkcl_start --wax4 --import-wal root/lib/fnd.1.wal ...
 ```
 
 - libc なしなら `-I foundation/include/pkcl-nolibc` を先頭に置きます。Newlib を使うときは `--newlib-profile posix`（§9）と `-I foundation/include/pkcl-posix`、`-DPKCL_LIBC` を指定します。
-- WAL `fnd` を import する WAX v3 が基本です。静的 libfnd（WAX v2）でも動きます。
+- WAL `fnd` を import する WAX v4 が基本です。静的 libfnd（WAX v2）でも動きます。
 
 ### 3.3 起動
 

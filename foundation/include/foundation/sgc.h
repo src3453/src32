@@ -11,6 +11,11 @@
 #define FND_SGC_SAT_WRITE 0x1205u
 #define FND_SGC_PATTERN_WRITE 0x1206u
 #define FND_SGC_SET_RESOLUTION 0x1207u
+#define FND_SGC_SET_DOUBLE_BUFFER 0x1208u
+#define FND_SGC_FLIP 0x1209u
+#define FND_SGC_SET_FORMAT 0x120Au
+#define FND_SGC_SET_TARGET 0x120Bu
+#define FND_SGC_SET_CLIP 0x120Cu
 
 #define FND_SGC_STATUS_BUSY 0x01u
 #define FND_SGC_STATUS_INVALID_CONFIG 0x02u
@@ -98,5 +103,40 @@ static inline fnd_status fnd_sgc_pattern_write(fnd_handle h, uint32_t offset, co
 static inline fnd_status fnd_sgc_set_resolution(fnd_handle h, uint32_t high) {
     uint32_t args[4] = {high, 0, 0, 0};
     return fnd_call(h, FND_SGC_SET_RESOLUTION, args, 0, 0, 0, 0, 0);
+}
+/* Double buffering (§9.3). While enabled the FIFO draws into a hidden plane and
+ * fnd_sgc_flip shows it. Both calls that change the mode clear both planes.
+ * FND_E_BUSY while commands are queued. RESET and SET_RESOLUTION turn it off. */
+static inline fnd_status fnd_sgc_set_double_buffer(fnd_handle h, uint32_t enable) {
+    uint32_t args[4] = {enable, 0, 0, 0};
+    return fnd_call(h, FND_SGC_SET_DOUBLE_BUFFER, args, 0, 0, 0, 0, 0);
+}
+/* Waits until the FIFO is drained (timeout in ticks; FND_FOREVER allowed, 0 never
+ * waits and gives WOULD_BLOCK), then swaps the shown and the drawn plane. With
+ * libsgc call cpt_sgc_flush_wait first. The new hidden plane holds an old frame. */
+static inline fnd_status fnd_sgc_flip(fnd_handle h, uint32_t timeout) {
+    uint32_t args[4] = {0, timeout, 0, 0};
+    return fnd_call(h, FND_SGC_FLIP, args, 0, 0, 0, 0, 0);
+}
+/* INDEX8 surfaces (spec_SGC.md). format 1 makes the surfaces 8-bit CLUT indices
+ * (SET_COLOR takes 0..255, index 0 is transparent); 0 is RGBA8888. Both clear the
+ * surfaces and drop any target. BUSY while commands are queued. */
+static inline fnd_status fnd_sgc_set_format(fnd_handle h, uint32_t index8) {
+    uint32_t args[4] = {index8, 0, 0, 0};
+    return fnd_call(h, FND_SGC_SET_FORMAT, args, 0, 0, 0, 0, 0);
+}
+/* Points the FIFO at an INDEX8 surface in the window pool (VRAM offsets
+ * 0x240000..0x3FFFFF, 4-byte aligned). Pass offset 0xFFFFFFFF to return to the
+ * default plane. stride 0 means width. BUSY while commands are queued. */
+#define FND_SGC_TARGET_POOL 0x240000u
+#define FND_SGC_TARGET_POOL_END 0x400000u
+static inline fnd_status fnd_sgc_set_target(fnd_handle h, uint32_t offset, uint32_t w, uint32_t h_px, uint32_t stride) {
+    uint32_t args[4] = {offset, w | (h_px << 16), stride, 0};
+    return fnd_call(h, FND_SGC_SET_TARGET, args, 0, 0, 0, 0, 0);
+}
+/* Clip rectangle in target pixels: [x0, x1) x [y0, y1). Default is the whole surface. */
+static inline fnd_status fnd_sgc_set_clip(fnd_handle h, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
+    uint32_t args[4] = {x0 | (y0 << 16), x1 | (y1 << 16), 0, 0};
+    return fnd_call(h, FND_SGC_SET_CLIP, args, 0, 0, 0, 0, 0);
 }
 #endif

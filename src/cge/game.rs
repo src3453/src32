@@ -219,7 +219,7 @@ pub fn launch(dir: &Path, built: &Built, options: &Options, log: &mut dyn FnMut(
     std::fs::create_dir_all(&run).map_err(io(&run))?;
     let disk = run.join("disk.img");
     std::fs::copy(&built.disk, &disk).map_err(io(&disk))?;
-    let mut config = "cpu:\n  microarchitecture: cached-relaxed\nmemory:\n  ram_mib: 16\n  vram_mib: 4\n".to_string();
+    let mut config = "cpu:\n  microarchitecture: cached-relaxed\nmemory:\n  ram_mib: 16\n  vram_mib: 8\n".to_string();
     let font = options.root.join("assets/UNSCII.F08");
     if font.is_file() {
         config += &format!("pcg:\n  font: {}\n", yaml_string(&font));

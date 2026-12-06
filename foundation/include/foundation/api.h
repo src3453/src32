@@ -107,6 +107,8 @@
 /* §8.2, §8.3 console. */
 #define FND_CON_LINE 0u
 #define FND_CON_RAW 1u
+/* RAW, and Ctrl+C is an ordinary key even while CON_BREAK_WAIT waits (§8.4). */
+#define FND_CON_RAW_NOBREAK 2u
 #define FND_CON_SET_MODE 0x1000u
 #define FND_CON_READ_KEY 0x1001u
 #define FND_CON_NOWAIT 1u /* CON_READ_KEY a0: FND_END instead of waiting */
@@ -154,6 +156,8 @@
 #define FND_KEY_END 9u
 #define FND_KEY_TAB 10u
 #define FND_KEY_ESC 11u
+#define FND_KEY_PAGE_UP 12u
+#define FND_KEY_PAGE_DOWN 13u
 #define FND_KEY_CHAR 0x100u
 
 #define FND_MOD_SHIFT 1u

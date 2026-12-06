@@ -166,7 +166,7 @@ def main():
     run = out / ('run-' + args.cpu + ('-fast' if args.fast_disk else ''))
     run.mkdir(exist_ok=True)
     (run / 'disk.img').write_bytes((out / 'foundation.img').read_bytes())
-    config = ('memory:\n  ram_mib: 16\n  vram_mib: 4\ndisk:\n'
+    config = ('memory:\n  ram_mib: 16\n  vram_mib: 8\ndisk:\n'
               '  - slot: 0\n    type: hdd\n    image: disk.img\n')
     if args.fast_disk:
         config += '    access_latency_ms: 0\n    transfer_rate_bytes_per_second: 1000000000\n'

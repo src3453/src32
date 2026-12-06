@@ -1,6 +1,7 @@
 #ifndef FOUNDATION_FB_H
 #define FOUNDATION_FB_H
 #include <foundation/fnd.h>
+#include <foundation/sgc.h>
 
 /* /dev/fb0, spec_Foundation_API.md §9.1. Pixel bytes are in VDP order. */
 #define FND_FB_GET_INFO 0x1100u
@@ -18,6 +19,9 @@
 #define FND_FB_BLIT_FILL 0u /* fill the destination with `color` */
 #define FND_FB_BLIT_COPY 1u /* copy a rectangle of the same bitmap (overlap is safe) */
 #define FND_FB_BLIT_DATA 2u /* the w*h pixels follow the descriptor, rows packed */
+/* POOL: copy w*h pixels from an INDEX8 surface in the SGC window pool (<foundation/sgc.h>): `color` is the
+ * VRAM offset of the source's first pixel, `sx` its row stride (at least w). rop and KEY work as for COPY. */
+#define FND_FB_BLIT_POOL 3u
 #define FND_FB_BLIT_KEY 1u      /* flags: skip source pixels equal to `key` */
 #define FND_FB_BLIT_NO_DMA 2u   /* flags: force the CPU path (for testing) */
 #define FND_FB_ROP_COPY 0u

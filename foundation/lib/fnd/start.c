@@ -105,7 +105,22 @@ fnd_handle fnd_fs(void) {
     return roles[FND_ROLE_FS];
 }
 
+/* The v4 startup information (doc/spec_WAX_v4.md §9), which the compiler's
+ * startup passes before it runs INIT; 0 for older formats. */
+static const uint32_t *runtime_info;
+
+void fnd_runtime_start(const void *info) { runtime_info = info; }
+
 void fnd_exit(int32_t code) {
+#if defined(__SRC32_CALL_ABI__) && __SRC32_CALL_ABI__ == 2
+    const uint32_t *info = runtime_info;
+    runtime_info = 0; /* once, also if a finalizer exits */
+    if (info) {
+        void (*const *fini)(void) = (void (*const *)(void))(uintptr_t)info[4];
+        for (uint32_t i = 0; i < info[3]; ++i)
+            fini[i]();
+    }
+#endif
     for (;;)
         fnd_sys_proc_exit(code);
 }

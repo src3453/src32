@@ -60,7 +60,7 @@ def main(argv=None):
                "-D", "LUA_USE_JUMPTABLE=0",  # computed goto (indirectbr) is not supported by the backend
                "--newlib-source", str(args.newlib_source.resolve()), "--newlib-profile", "posix",
                "--newlib-cache", str((args.cache or args.out / "newlib-cache").resolve()),
-               "--entry", "pkcl_start", "--wax3", "--pie", "--page-align", "--image-id", "lua",
+               "--entry", "pkcl_start", "--wax4", "--image-id", "lua",
                "--user-stack-size", "0x20000", "--heap-hint", "0x400000",
                "--import-wal", str(args.fnd_wal.resolve()), "-o", str(args.out / "lua.wax")]
     if args.clang:

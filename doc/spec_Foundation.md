@@ -20,7 +20,7 @@ Revision 1.0、2026-10-22。Status: **仕様確定**。§3 のトラップスタ
 | OS ABI 名 | `foundation`（WAX v3 の `os_id`） |
 | OS ABI 版 | major 1、minor 0 |
 | 対象 CPU | Extension I と [Extension P](spec_CPU_priv.md) を持つ SRC32 |
-| 実行形式 | WAX v2 の `PROTECTED` 付き。[WAX v3](spec_WAX_v3.md) が実装された後は、`os_id = foundation`、`os_major = 1` の v3 も受け付ける |
+| 実行形式 | [WAX v4](spec_WAX_v4.md)（標準）。`os_id = foundation`、`os_major = 1`。[WAX v3](spec_WAX_v3.md) と `PROTECTED` 付きの WAX v2 も受け付ける |
 | 実装言語 | カーネルは C11（`tools/llvm-src32`）。ユーザープログラムは C11、C++17、sol（§13） |
 
 本書が定めないもの：
@@ -458,7 +458,8 @@ CPU が Extension V を報告するとき（`CPU_FEATURES` bit 9）、カーネ�
 
 `proc_spawn` と §11 の同梱モジュールの起動は、どちらも次の規則で WAX を読み込みます。[WAX v3 §4.1・§7](spec_WAX_v3.md) が OS に委ねている選択と配置の方針も、ここで定めます。
 
-- **受け付ける形式**：PROTECTED の WAX v2 と、type が WAX の v3。v3 では、すべての画像（WAX と WAL）が `call_abi = 1`、`os_id = foundation`、`os_major = 1`、`os_min_minor` ≤ カーネルの minor（現在 0）でなければなりません。検証と束縛は WAX v3 §2〜§7 に従います。
+- **受け付ける形式**：PROTECTED の WAX v2 と、type が WAX の v3 と v4。v3 と v4 では、すべての画像（WAX と WAL）が `os_id = foundation`、`os_major = 1`、`os_min_minor` ≤ カーネルの minor（現在 0）でなければなりません。`call_abi` は v3 が 1、v4 が 2 で、1 回の起動に混ぜられません。依存の提供者は、実行ファイルと同じ版の WAL だけです。検証と束縛は、v3 は WAX v3 §2〜§7、v4 は [WAX v4](spec_WAX_v4.md) に従います。
+- **v4 の配置**：以下の「置き場所」「WAL の配置」は v3 の規則です。v4 は [WAX v4 §10](spec_WAX_v4.md#10-配置と保護領域) のとおり、スタック、全 TEXT、全 DATA と起動情報の順に 1 つの範囲に詰め、保護領域を 3 つ使います。圧縮されたセグメント（codec 2）の展開には、カーネルが staging 領域の端の 128 KiB を作業領域に使います。起動する画像と重なって空きがなければ `FND_E_UNSUPPORTED` です。
 - **置き場所**（nommu は §5.2、仮想記憶は §5.5）：WAX の予約範囲（最も低いブロックから最も高いブロックの末尾まで、穴を含む）、スタック、読み込む全 WAL は、1 つの範囲（固定アドレスの実行形式では予約範囲を 4 KiB 境界に広げたもの、再配置可能な実行形式ではアリーナ）に収まらなければなりません。収まらなければ `FND_E_FORMAT` です。
 - **提供者の選択**：候補は、カーネルに渡されたライブラリ一覧のうち、検証に通る WAL で `image_id` と `abi_major` が要求と一致するものです。その中で `abi_minor` が最大のものを選び、同じなら一覧で先にあるものを選びます。選んだ WAL の `abi_minor` が、同じ ID へのすべての要求の `min_minor` の最大値に満たなければ失敗します。
 - **WAL の配置**：依存の帰りがけ順（依存される WAL が先）に、その範囲の先頭からの first fit で置きます。各 WAL の基底 B は、その WAL のブロック整列の最大値に揃えた、WAX の予約範囲・スタック・配置済みの WAL と重ならない最も低いアドレスです。
@@ -626,9 +627,10 @@ stage1 は、`kernel_load` = `0x00010000`、`kernel_size` ≤ `0xE0000`（§5.1 
 
 - ABI ヘッダ `foundation/include/foundation/{abi.h,errors.h,ipc.h}` に、本書の番号と構造体を定義します。
 - ラッパーは `cpt32_syscall(n, 0, a1, a2, a3, a4)` で書きます。
-- ユーザープログラムは `tools/llvm-src32` の `--wax3 --pie`（どこにでも読み込める再配置可能な WAX v3）でビルドするのが標準です。固定アドレスにしたいときは `--protected` や `--origin` で origin とスタックを指定します。
+- ユーザープログラムは `tools/llvm-src32` の `--wax4`（[WAX v4](spec_WAX_v4.md)。常に位置独立）でビルドするのが標準です。固定アドレスにしたいときは `--protected`（v2）や `--wax3 --origin` を使います。
 - 起動コードの終端にある `SYSCALL 0` は Foundation では `sys_info` にあたり、終了処理になりません。Foundation 向けの起動コードは `proc_exit` を呼ばなければなりません。`tools/llvm-src32` の `--wax3`（`--os foundation`、既定）が作る WAX v3 の起動コードは、`main` の戻り値で `proc_exit` を呼びます。`--protected`（WAX v2）の起動コードは今も `SYSCALL 0` なので、v2 のプログラムは自分で `proc_exit` を呼んで終わる必要があります。
-- 共有ライブラリは `--wal` で WAL として作り、使う側は `--import-wal` で WAL を指定して WAX v3 にします（[WAX v3 §6](spec_WAX_v3.md) の call ABI 1）。
+- 共有ライブラリは `--wal4` で WAL として作り、使う側は `--import-wal` で WAL を指定して WAX v4 にします（[WAX v4 §11](spec_WAX_v4.md#11-call-abi-2) の call ABI 2）。Foundation の `/lib` には v4 の WAL だけを置くので、`/lib/fnd.1.wal` を import する v3 のプログラムは起動できません。
+- call ABI 2 では関数ポインタは記述子のアドレスです。`thread_create` はコードのアドレスを受け取るので、`fnd_sys_thread_create`（`foundation/sys.h`）の中継を通してください。渡す `sp` の上下に 8 bytes ずつ余裕が必要です。
 
 ## 13. sol 互換 ABI：`!abi_compat "Foundation"`
 

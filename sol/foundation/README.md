@@ -8,7 +8,7 @@ sol VM 上では実行できません。
 ```sh
 # C libfnd を静的リンクした PROTECTED WAX v2
 python tools/solc/build_foundation.py main.sol -o app.wax
-# 既存の fnd WAL を使う WAX v3（Foundation boot build が生成するもの）
+# v3 の fnd WAL を使う WAX v3
 python tools/solc/build_foundation.py main.sol -o app.wax --import-wal target/boot/root/lib/fnd.1.wal
 ```
 
@@ -19,7 +19,7 @@ python tools/solc/build_foundation.py main.sol -o app.wax --import-wal target/bo
 
 sol のコード・文字列・変数を slot の先頭から1 MiB以内に置き、C bridge をその後に配置します。
 スタックは slot 末尾（既定256 KiB）です。重複と slot 超過は拒否します。
-WAL 版では既存の WAX v3 loader が fnd の記述子と R30 を設定します。
+WAL 版では WAX v3 loader が fnd の記述子と R30 を設定します。sol は call ABI 1 だけなので、`--import-wal` には v3 の WAL が必要です。Foundation boot build の `/lib/fnd.1.wal` は WAX v4 なので指定できず、Foundation のディスクにも v3 の WAL はありません。通常は静的リンク（v2）を使ってください。
 ディレクトリAPIを加えた WAL は `fnd` **1.1**（パスは major を使う `/lib/fnd.1.wal`）です。
 1.0 の利用者とは互換ですが、新しいラッパーを使うゲストは1.1以上を必要とします。
 静的版も同じ C 実装を使い、ABI は同じです。R26/R27、R30 を橋渡しで保存し、

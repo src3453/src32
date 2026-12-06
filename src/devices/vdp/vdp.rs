@@ -30,8 +30,9 @@ use crate::devices::vdp::reg::{BitmapColorMode, DisplayMode};
 use crate::devices::vpu::vpu::{Vpu, VPU_MMIO_BASE, VPU_MMIO_SIZE};
 
 pub const VDP_VRAM_BASE: u32 = 0x10000000;
-pub const DEFAULT_VDP_VRAM_SIZE: u32 = 0x00400000; // 4 MiB
-pub const MIN_VDP_VRAM_SIZE: u32 = 0x00400000;
+pub const DEFAULT_VDP_VRAM_SIZE: u32 = 0x00800000; // 8 MiB
+/// The default SGC and VPU surfaces live in 4..8 MiB.
+pub const MIN_VDP_VRAM_SIZE: u32 = 0x00800000;
 pub const MAX_VDP_VRAM_SIZE: u32 = 0x08000000; // 128 MiB, ends before PCMRAM
 pub const VDP_REG_BASE: u32 = 0x80000000;
 pub const VDP_REG_SIZE: u32 = 0x00010000;
@@ -382,8 +383,7 @@ impl Vdp {
     pub fn with_vram_size(vram_size: u32) -> Self {
         assert!((MIN_VDP_VRAM_SIZE..=MAX_VDP_VRAM_SIZE).contains(&vram_size));
         let vram = Rc::new(RefCell::new(vec![0; vram_size as usize]));
-        let vpu = Rc::new(RefCell::new(Vpu::new()));
-        vpu.borrow_mut().set_vram_size(vram_size);
+        let vpu = Rc::new(RefCell::new(Vpu::new(Rc::clone(&vram))));
         let sgc = Sgc::new(Rc::clone(&vram));
         let gp0 = Gp0::new(Rc::clone(&vram));
         let pcg = PcgRenderer::new(Rc::clone(&vram));
@@ -707,9 +707,10 @@ impl VdpDevice {
 
 impl Device for VdpDevice {
     /// VRAM, VDP and SGC state advance with host frames (`Vdp::tick`), not the
-    /// bus clock, and raise no IRQ source.
+    /// bus clock, and raise no IRQ source. With `gpu_timing` the SGC register
+    /// window reads the bus clock (BUSY, FIFO space).
     fn is_timing_insensitive(&self) -> bool {
-        true
+        !(matches!(self.port, VdpPort::Sgc) && self.vdp.borrow().sgc.timing_enabled())
     }
 
     fn debug_read(&mut self, addr: u32) -> Option<u8> {
@@ -1082,6 +1083,16 @@ mod tests {
     }
 
     #[test]
+    fn vpu_display_base_is_a_guest_visible_word_register() {
+        let mut bus = Bus::new();
+        let vdp = connect_vdp(&mut bus);
+        bus.write_u32_be(VPU_MMIO_BASE + 0x1c, 0x0070_0000);
+        assert_eq!(bus.read_u32_be(VPU_MMIO_BASE + 0x1c), 0x0070_0000);
+        bus.write_u32_be(VDP_VRAM_BASE + 0x70_0000, 0x0102_03ff);
+        assert_eq!(vdp.borrow().framebuffer().get_pixel(0, 0), (1, 2, 3));
+    }
+
+    #[test]
     fn vpu_fifo_word_from_a_32bit_store_executes() {
         let mut bus = Bus::new();
         let vdp = connect_vdp(&mut bus);
@@ -1111,6 +1122,148 @@ mod tests {
         assert_eq!(framebuffer.get_pixel(3, 4), (240, 20, 10));
         assert_eq!(framebuffer.get_pixel(4, 4), (0, 0, 0));
     }
+
+    fn gpu_bus(timing: bool) -> Bus {
+        let mut bus = Bus::new();
+        connect_vdp_with_timing(&mut bus, DEFAULT_VDP_VRAM_SIZE, timing);
+        bus.write_u8(SGC_MMIO_BASE + 0x07, 1);
+        bus
+    }
+
+    fn sgc_push(bus: &mut Bus, words: &[u32]) {
+        for word in words {
+            for (lane, byte) in word.to_be_bytes().into_iter().enumerate() {
+                bus.write_u8(SGC_MMIO_BASE + 0x20 + lane as u32, byte);
+            }
+        }
+    }
+
+    fn sgc_busy(bus: &mut Bus) -> bool {
+        bus.read_u8(SGC_MMIO_BASE + 0x0b) & 1 != 0
+    }
+
+    fn sgc_fifo_depth(bus: &mut Bus) -> u32 {
+        bus.read_u32_be(SGC_MMIO_BASE + 0x24) >> 16
+    }
+
+    const SET_COLOR: u32 = 0x0100_0001;
+    const RECT_100X50: [u32; 5] = [0x1100_0000, 0, 0, 100, 50];
+
+    #[test]
+    fn sgc_without_gpu_timing_finishes_a_command_in_zero_time() {
+        let mut bus = gpu_bus(false);
+        sgc_push(&mut bus, &[SET_COLOR]);
+        sgc_push(&mut bus, &RECT_100X50);
+        assert!(!sgc_busy(&mut bus));
+        assert_eq!(sgc_fifo_depth(&mut bus), 0);
+    }
+
+    #[test]
+    fn sgc_is_busy_for_the_rtl_cycle_count_of_a_rectangle() {
+        let mut bus = gpu_bus(true);
+        sgc_push(&mut bus, &[SET_COLOR]);
+        sgc_push(&mut bus, &RECT_100X50);
+        // SET_COLOR 2 cycles, then 17 + 100 * 50 for the rectangle.
+        let total = 2 + 17 + 100 * 50;
+        assert!(sgc_busy(&mut bus));
+        bus.advance_system_cycles(total - 1);
+        assert!(sgc_busy(&mut bus));
+        bus.advance_system_cycles(1);
+        assert!(!sgc_busy(&mut bus));
+        // The pixels were drawn at once; timing only hides when the engine is free.
+        assert_eq!(
+            bus.read_u8(
+                VDP_VRAM_BASE + crate::devices::sgc::sgc::SGC_DEFAULT_SURFACE_BASE + 3
+            ),
+            255
+        );
+    }
+
+    #[test]
+    fn sgc_fifo_counts_commands_that_have_not_started() {
+        let mut bus = gpu_bus(true);
+        sgc_push(&mut bus, &[SET_COLOR]);
+        for _ in 0..3 {
+            sgc_push(&mut bus, &RECT_100X50);
+        }
+        // SET_COLOR runs at once; the three rectangles wait behind it.
+        assert_eq!(sgc_fifo_depth(&mut bus), 15);
+        bus.advance_system_cycles(2);
+        assert_eq!(sgc_fifo_depth(&mut bus), 10);
+        bus.advance_system_cycles(17 + 5000);
+        assert_eq!(sgc_fifo_depth(&mut bus), 5);
+        bus.advance_system_cycles(2 * (17 + 5000));
+        assert_eq!(sgc_fifo_depth(&mut bus), 0);
+        assert!(!sgc_busy(&mut bus));
+    }
+
+    #[test]
+    fn sgc_fifo_overflows_when_the_engine_cannot_keep_up() {
+        let mut bus = gpu_bus(true);
+        sgc_push(&mut bus, &[SET_COLOR]);
+        for _ in 0..60 {
+            sgc_push(&mut bus, &RECT_100X50);
+        }
+        assert_eq!(bus.read_u8(SGC_MMIO_BASE + 0x0b) & 0x08, 0x08);
+        assert!(sgc_fifo_depth(&mut bus) <= 256);
+        // FIFO_CLEAR drops the queue and the command in flight.
+        bus.write_u8(SGC_MMIO_BASE + 0x2b, 1);
+        assert_eq!(sgc_fifo_depth(&mut bus), 0);
+        assert!(!sgc_busy(&mut bus));
+    }
+
+    fn vpu_push(bus: &mut Bus, words: &[u32]) {
+        for word in words {
+            bus.write_u32_be(VPU_MMIO_BASE + 0x2c, *word);
+        }
+    }
+
+    fn vpu_busy(bus: &mut Bus) -> bool {
+        bus.read_u8(VPU_MMIO_BASE + 7) & 1 != 0
+    }
+
+    #[test]
+    fn vpu_flat_triangle_is_busy_for_setup_scan_and_shading() {
+        let mut bus = gpu_bus(true);
+        let triangle = [
+            0x1200_000b, 0, 0, 0, 10, 0, 0, 0, 10, 0, 0x00ff_0000, 255,
+        ];
+        vpu_push(&mut bus, &triangle);
+        // 11 x 11 bounding box, 66 covered pixels at 157 cycles each.
+        let total = 6 + (121 - 66) + 66 * 157;
+        assert!(vpu_busy(&mut bus));
+        bus.advance_system_cycles(total - 1);
+        assert!(vpu_busy(&mut bus));
+        bus.advance_system_cycles(1);
+        assert!(!vpu_busy(&mut bus));
+    }
+
+    #[test]
+    fn vpu_commands_queue_behind_the_running_one() {
+        let mut bus = gpu_bus(true);
+        let nop = [0x7f00_0000u32];
+        let triangle = [
+            0x1200_000b, 0, 0, 0, 10, 0, 0, 0, 10, 0, 0x00ff_0000, 255,
+        ];
+        vpu_push(&mut bus, &triangle);
+        vpu_push(&mut bus, &triangle);
+        assert_eq!(bus.read_u32_be(VPU_MMIO_BASE + 0x0c), 12);
+        vpu_push(&mut bus, &nop);
+        assert_eq!(bus.read_u32_be(VPU_MMIO_BASE + 0x0c), 13);
+        bus.advance_system_cycles(1_000_000);
+        assert_eq!(bus.read_u32_be(VPU_MMIO_BASE + 0x0c), 0);
+        assert!(!vpu_busy(&mut bus));
+    }
+
+    #[test]
+    fn vpu_without_gpu_timing_is_never_busy() {
+        let mut bus = gpu_bus(false);
+        vpu_push(
+            &mut bus,
+            &[0x1200_000b, 0, 0, 0, 10, 0, 0, 0, 10, 0, 0x00ff_0000, 255],
+        );
+        assert!(!vpu_busy(&mut bus));
+    }
 }
 
 pub fn connect_vdp(bus: &mut Bus) -> Rc<RefCell<Vdp>> {
@@ -1118,7 +1271,22 @@ pub fn connect_vdp(bus: &mut Bus) -> Rc<RefCell<Vdp>> {
 }
 
 pub fn connect_vdp_with_vram_size(bus: &mut Bus, vram_size: u32) -> Rc<RefCell<Vdp>> {
+    connect_vdp_with_timing(bus, vram_size, false)
+}
+
+/// `connect_vdp_with_vram_size`; with `gpu_timing` the SGC and VPU charge the
+/// cycle counts measured on the RTL (see `devices::gpu_timing`).
+pub fn connect_vdp_with_timing(
+    bus: &mut Bus,
+    vram_size: u32,
+    gpu_timing: bool,
+) -> Rc<RefCell<Vdp>> {
     let vdp = Rc::new(RefCell::new(Vdp::with_vram_size(vram_size)));
+    if gpu_timing {
+        let mut vdp = vdp.borrow_mut();
+        vdp.sgc.enable_timing(bus.cycle_clock());
+        vdp.vpu.borrow_mut().enable_timing(bus.cycle_clock());
+    }
     let vpu = Rc::clone(&vdp.borrow().vpu);
     bus.add_device(
         VDP_VRAM_BASE,
@@ -1150,9 +1318,10 @@ impl VpuRegisterDevice {
     }
 }
 impl Device for VpuRegisterDevice {
-    /// VPU commands run synchronously on write; no clock, IRQ or DMA coupling.
+    /// VPU commands run synchronously on write; no IRQ or DMA coupling. With
+    /// `gpu_timing` BUSY and the FIFO depth read the bus clock.
     fn is_timing_insensitive(&self) -> bool {
-        true
+        !self.0.borrow().timing_enabled()
     }
 
     fn debug_read(&mut self, addr: u32) -> Option<u8> {
@@ -1161,11 +1330,12 @@ impl Device for VpuRegisterDevice {
         let v = self.0.borrow();
         Some(match reg {
             0 => (0x5650_5531u32 >> shift) as u8,
-            4 => (v.status >> shift) as u8,
-            0x0c => ((v.fifo.len() as u32) >> shift) as u8,
+            4 => (v.status_now() >> shift) as u8,
+            0x0c => (v.fifo_depth() >> shift) as u8,
             0x10 => (4096u32 >> shift) as u8,
             0x14 => ((v.output_gp as u32) >> shift) as u8,
             0x18 => ((v.high_resolution() as u32) >> shift) as u8,
+            0x1c => (v.display_base() >> shift) as u8,
             _ => 0,
         })
     }
@@ -1176,11 +1346,12 @@ impl Device for VpuRegisterDevice {
         let v = self.0.borrow();
         match reg {
             0 => (0x5650_5531u32 >> shift) as u8,
-            4 => (v.status >> shift) as u8,
-            0x0c => ((v.fifo.len() as u32) >> shift) as u8,
+            4 => (v.status_now() >> shift) as u8,
+            0x0c => (v.fifo_depth() >> shift) as u8,
             0x10 => (4096u32 >> shift) as u8,
             0x14 => (v.output_gp as u32 >> shift) as u8,
             0x18 => (v.high_resolution() as u32 >> shift) as u8,
+            0x1c => (v.display_base() >> shift) as u8,
             _ => 0,
         }
     }
@@ -1191,6 +1362,7 @@ impl Device for VpuRegisterDevice {
         match reg {
             4 => v.status &= !((value as u32) << shift),
             8 if shift == 0 && value & 2 != 0 => {
+                v.reset_timing();
                 v.fifo.clear();
                 v.command.clear();
                 v.expected = None;
@@ -1199,14 +1371,14 @@ impl Device for VpuRegisterDevice {
                 v.write_mask = 0;
             }
             8 if shift == 0 && value & 4 != 0 => {
+                v.reset_timing();
                 v.fifo.clear();
                 v.command.clear();
                 v.expected = None;
                 v.status = 0;
                 v.write_latch = 0;
                 v.write_mask = 0;
-                v.set_high_resolution(false);
-                v.plane.fill(0);
+                v.reset_display();
             }
             0x14 if shift == 0 => {
                 if value < 8 {
@@ -1219,6 +1391,7 @@ impl Device for VpuRegisterDevice {
                 0 | 1 => v.set_high_resolution(value != 0),
                 _ => v.status |= 1 << 3,
             },
+            0x1c => v.write_display_base(addr & 3, value),
             0x2c if shift == 0 => {
                 /* The last byte of a 32-bit store; the first three set bits 0..2. */
                 if v.write_mask == 0x07 {

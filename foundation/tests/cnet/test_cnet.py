@@ -168,7 +168,7 @@ class CnetTests(unittest.TestCase):
     def run_shell(self, *batches, card=True, step=60):
         run = Path(tempfile.mkdtemp(dir=self.work))
         (run / 'disk.img').write_bytes(self.disk)
-        config = 'memory:\n  ram_mib: 16\n  vram_mib: 4\n'
+        config = 'memory:\n  ram_mib: 16\n  vram_mib: 8\n'
         config += 'disk:\n  - slot: 0\n    type: "hdd"\n    image: "disk.img"\n    read_only: false\n'
         if card:
             (run / 'cnet.cpt32card').write_bytes(self.card)

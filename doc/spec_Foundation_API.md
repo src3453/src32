@@ -17,7 +17,7 @@ Revision 0.1、2026-10-24。Status: **ドラフト（主要な設計判断は確
 |---|---|
 | プロトコル | [Foundation §8](spec_Foundation.md) の IPC（`fnd_msg`、`ipc_call`、ハンドル転送）の上に載る、サービスとクライアントの約束 |
 | サービス | fs（`svc_lookup("fs")`）、console（`svc_lookup("console")`）、デバイスサービス |
-| ライブラリ | libfnd（`foundation/lib/fnd`、C11、WAL `fnd` 1.3 または静的リンク） |
+| ライブラリ | libfnd（`foundation/lib/fnd`、C11、WAL `fnd` 1.4 または静的リンク） |
 | ヘッダ | `foundation/include/foundation/{fnd.h,api.h}`。`api.h` は本書の番号と構造体、`fnd.h` は libfnd の関数 |
 
 本書が定めないもの：
@@ -212,7 +212,7 @@ console サービスは、画面（PCG/VDP）とキー入力を受け持ちま�
 
 FPGA 等での検証用に、console は PeC UART にも常時入出力を複製します。`ST_WRITE` と行編集のエコーは PCG と UART の両方へ出力し、UART だけ LF を CRLF に変換します（既存 CRLF はそのまま、呼び出し境界をまたぐ CR も保持）。UTF-8 と ANSI のバイト列はそれ以外変換しません。`CON_CLEAR`、`CON_SET_CURSOR`、`CON_SET_COLOR` は UART にも ANSI シーケンスを送ります。`CON_SET_DISPLAY` 成功時は UART も消去・ホームしますが、端末サイズの変更は要求しません。サイズ・カーソル位置の問い合わせは PCG の状態を返します。
 
-UART 受信は PeC キーボードと共通のキー待ち行列へ追加し、`LINE`／`RAW`、`CON_READ_KEY`、Ctrl+C の待機に同じ規則を適用します。ポーリングはメッセージ処理間と最長1 tick（10 ms）の受信待ち後に行い、1回でキーボードを先に処理し、UART は最大256キーまで処理します。キュー満杯時は後着キーを捨てます。UART は UTF-8（分割受信可）、CR／LF／CRLF の Enter、BS／DEL の Backspace、Tab、制御バイトの Ctrl+文字（特に Ctrl+C/D）を扱います。矢印・Home／End は `ESC [ A/B/C/D/H/F` と `ESC O A/B/C/D/H/F`、Home／End／Delete は `ESC [ 1~/4~/7~/8~/3~` を扱います。単独 ESC は5 tick（50 ms）待って確定し、未完の CSI も同じ期限で破棄します。不正 UTF-8 の完結列や不正先頭バイトは U+FFFD、継続中に別の先頭バイトを受けた場合はそこから再同期します。修飾キー付き CSI はサポートしません。UART 入力は物理 HID の押下状態を持たず、`CON_KEY_STATE` には現れません。
+UART 受信は PeC キーボードと共通のキー待ち行列へ追加し、`LINE`／`RAW`、`CON_READ_KEY`、Ctrl+C の待機に同じ規則を適用します。ポーリングはメッセージ処理間と最長1 tick（10 ms）の受信待ち後に行い、1回でキーボードを先に処理し、UART は最大256キーまで処理します。キュー満杯時は後着キーを捨てます。UART は UTF-8（分割受信可）、CR／LF／CRLF の Enter、BS／DEL の Backspace、Tab、制御バイトの Ctrl+文字（特に Ctrl+C/D）を扱います。矢印・Home／End は `ESC [ A/B/C/D/H/F` と `ESC O A/B/C/D/H/F`、Home／End／Delete は `ESC [ 1~/4~/7~/8~/3~` を扱います。単独 ESC は5 tick（50 ms）待って確定し、未完の CSI も同じ期限で破棄します。不正 UTF-8 の完結列や不正先頭バイトは U+FFFD、継続中に別の先頭バイトを受けた場合はそこから再同期します。PageUp／PageDown は `ESC [ 5~/6~`、Shift+Tab は `ESC [ Z` です。xterm の修飾付き形式（`ESC [ 1;m A` や `ESC [ 5;m ~`。`m` − 1 の bit 0 Shift、bit 1 Alt、bit 2 Ctrl、`m` は 8 まで）は修飾キーとして扱います。UART 入力は物理 HID の押下状態を持たず、`CON_KEY_STATE` には現れません。
 
 console は UART の MMIO に触れません。回線はカーネルの SLINK ドライバ（[SLINK 仕様](spec_SLINK.md)）が持ち、console は `dev.conserial` を読み書きします。互換モードでは回線のバイト列そのもの、SLINK モードでは CONSOLE チャネルです。互換モードでは `/dev/uart0` と受信キューを共有するため、console 動作中に同デバイスを直接読むと入力を取り合います。通常の対話には `/dev/con` を使ってください。シリアル端末は UTF-8・ANSI、ローカルエコーなしで接続します。
 
@@ -236,6 +236,7 @@ console は UART の MMIO に触れません。回線はカーネルの SLINK �
 | `CSI n G`、`CSI n d` | 桁／行を絶対指定（他方は保持） |
 | `CSI row ; col H` または `f` | 行・桁を絶対指定。`CSI H` は左上 |
 | `CSI n J` | 0: カーソルから画面末尾、1: 画面先頭からカーソル、2: 画面全体を消去 |
+| `CSI n L`／`CSI n M` | カーソル行に n 行を挿入／カーソル行から n 行を削除。カーソル行から画面の最下行までが下／上へ動き、入る行は現在の色の空白。カーソルは行頭へ。省略と 0 は 1 |
 | `CSI n K` | 0: カーソルから行末、1: 行頭からカーソル、2: 行全体を消去 |
 | `CSI s/u`、`ESC 7/8` | カーソル位置のみ保存／復元（共通の保存先） |
 | `CSI ? 25 h/l` | カーソル表示／非表示 |
@@ -249,7 +250,7 @@ SGR は `0`（属性初期化）、`1`／`22`（前景の高輝度化／解除�
 
 解析状態・色・保存位置・カーソルは画面全体で共有し、別ストリームや別プロセスにも引き継がれます。シーケンスは複数の `ST_WRITE` に分割できます。各書き込みは到着順に連結して解析し、プロセス終了時には自動リセットしません。アプリは終了前に `SGR 0` と必要なカーソル表示復帰を送ってください。入力キー形式は変えず、端末応答も生成しません。
 
-未対応の CSI／ESC は最終 byte まで消費して無視します。CSI は最大16引数、各値0–9999で、超過・不正な引数や中間 byte を持つ CSI は全体を無視します。未対応 SGR 属性は無視し、`38/48;5;n` と `38/48;2;r;g;b` は色情報をまとめて読み飛ばします（256色・RGB色は未対応）。OSC は BEL または `ESC \`、DCS／SOS／PM／APC は `ESC \` まで内容を捨て、保存用バッファは使いません。CAN／SUB は途中のシーケンスを中止し、CSI／ESC の途中の新しい ESC は解析をやり直します。途中のその他の C0 と DEL は無視します。8-bit CSI、下線・点滅、スクロール領域、代替画面、端末問合せは未対応です。
+未対応の CSI／ESC は最終 byte まで消費して無視します。CSI は最大16引数、各値0–9999で、超過・不正な引数や中間 byte を持つ CSI は全体を無視します。未対応 SGR 属性は無視し、`38/48;5;n` と `38/48;2;r;g;b` は色情報をまとめて読み飛ばします（256色・RGB色は未対応）。OSC は BEL または `ESC \`、DCS／SOS／PM／APC は `ESC \` まで内容を捨て、保存用バッファは使いません。CAN／SUB は途中のシーケンスを中止し、CSI／ESC の途中の新しい ESC は解析をやり直します。途中のその他の C0 と DEL は無視します。8-bit CSI、下線・点滅、スクロール領域（`CSI r`）、代替画面、端末問合せは未対応です。
 
 シーケンスの意味は [XTerm Control Sequences](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html) を参照し、対応範囲・制限は本節を優先します。従来の LF の行頭復帰、TAB の空白書き込み、右端での即時折り返しは維持します。
 
@@ -277,6 +278,7 @@ SGR は `0`（属性初期化）、`1`／`22`（前景の高輝度化／解除�
 |---|---|
 | 0 `LINE`（既定） | console が行を編集し、Enter で確定した行を LF 付きで返す。編集中の文字はエコーする。編集できるのは末尾への入力と Backspace だけ。1 行は 1023 bytes まで |
 | 1 `RAW` | 入力された文字を、エコーせずに UTF-8 で返す。文字にならないキー（矢印など）は `ST_READ` に現れない |
+| 2 `RAW_NOBREAK` | `RAW` と同じで、`CON_BREAK_WAIT` を待つクライアントがいても Ctrl+C を通常のキーとして渡す（§8.4）。スクリーンエディタ用 |
 
 - `LINE` で確定した行が `a0` より長い場合、残りは次の `ST_READ` で返します。
 - Ctrl+D（行の先頭で押した場合）は `LINE` での EOF です。そのときの `ST_READ` は 0 bytes を返します。
@@ -312,6 +314,8 @@ SGR は `0`（属性初期化）、`1`／`22`（前景の高輝度化／解除�
 | 5 | → | 11 | Esc |
 | 6 | ↑ | 0x100 | 文字（`a1` に文字） |
 
+このほか、12 が PageUp、13 が PageDown です。
+
 修飾キーは bit 0 Shift、bit 1 Ctrl、bit 2 Alt です。Ctrl と文字の組み合わせ（例：Ctrl+A）は、キーコード 0x100、`a1` = 文字（`a`）、Ctrl の bit で表します。
 
 - 範囲外の座標と色は `FND_E_BAD_ARG` です。
@@ -333,7 +337,7 @@ SGR は `0`（属性初期化）、`1`／`22`（前景の高輝度化／解除�
 
 ### 8.4 中断（Ctrl+C）
 
-- `CON_BREAK_WAIT` を待っているクライアントがいるとき、Ctrl+C は入力として扱いません。console は次のことをします。
+- `CON_BREAK_WAIT` を待っているクライアントがいて、入力モードが `RAW_NOBREAK`（§8.2）でないとき、Ctrl+C は入力として扱いません。console は次のことをします。
   1. `CON_BREAK_WAIT` に応答する（成功）。
   2. そのコンソールで保留中の `ST_READ` と `CON_READ_KEY` を、すべて `FND_E_INTERRUPTED` で終わらせる。
   3. `LINE` モードの編集中の行を捨てる。
@@ -384,7 +388,7 @@ CLUT操作はどの形式でも可能で、範囲は `first <= 256 && count <= 2
 
 **形式 3（INDEX8 640×480）。** VDP の `BITMAP_COLOR_MODE` 3（[VDP §2.2](spec_VDP.md)）。`fnd_fb_info` は幅 640、高さ 480、stride 640、size 307200。選ぶと画面全体が 640×480 になる。BMC の VRAM 容量が `0x17B000` 未満なら NO_MEDIA。FPGA（`FND_PLATFORM_TANG`）では NO_MEDIA。
 
-**`FB_BLIT`。** 8 ビット形式（INDEX8、INDEX8 640×480）の矩形操作で、WRITE が必要（権限不足は ACCESS、他の形式は UNSUPPORTED）。記述子は native の u32/i32 で `{kind, flags, rop, color, key, dx, dy, w, h, sx, sy}`（`<foundation/fb.h>` の `fnd_fb_blit`）。`kind` は 0 `FILL`（`color` で塗る）、1 `COPY`（同じビットマップ内の `(sx, sy)` から `(dx, dy)` へ。重なっても結果は元の画素から作ったものと同じ）、2 `DATA`（記述子の後ろに w×h 画素を行ごとに詰めて続ける）。`rop` は 0 COPY／1 AND／2 OR／3 XOR（`s op d`）。`flags` の bit 0 `KEY` は、元の値が `key` の下位 8 bit に等しい画素を飛ばす（FILL では `color` が元の値）。bit 1 `NO_DMA` は CPU 経路を強制する（テスト用）。範囲外（`dx`、`dy`、`sx`、`sy` が負、矩形が画面を出る）、`w`／`h` が 0 以下、未知の `kind`／`rop`／flag、データ長の不一致は BAD_ARG で、何も書かない。位置（`ST_SEEK`）は変わらない。画素の寸法を超える `DATA` は 1 回 4096 bytes（記述子込み）まで。
+**`FB_BLIT`。** 8 ビット形式（INDEX8、INDEX8 640×480）の矩形操作で、WRITE が必要（権限不足は ACCESS、他の形式は UNSUPPORTED）。記述子は native の u32/i32 で `{kind, flags, rop, color, key, dx, dy, w, h, sx, sy}`（`<foundation/fb.h>` の `fnd_fb_blit`）。`kind` は 0 `FILL`（`color` で塗る）、1 `COPY`（同じビットマップ内の `(sx, sy)` から `(dx, dy)` へ。重なっても結果は元の画素から作ったものと同じ）、2 `DATA`（記述子の後ろに w×h 画素を行ごとに詰めて続ける）、3 `POOL`（SGC の窓プールの INDEX8 の面から複写する。`color` = 面内の複写元の先頭画素の VRAM オフセット、`sx` = 元の行間隔（w 以上）。元の行が窓プール `0x240000〜0x3FFFFF` に収まらない、`sx` < w は BAD_ARG、VRAM が 4 MiB 未満は NO_MEDIA。`rop` とキーは COPY と同じ。DMAC で実行）。`rop` は 0 COPY／1 AND／2 OR／3 XOR（`s op d`）。`flags` の bit 0 `KEY` は、元の値が `key` の下位 8 bit に等しい画素を飛ばす（FILL では `color` が元の値）。bit 1 `NO_DMA` は CPU 経路を強制する（テスト用）。範囲外（`dx`、`dy`、`sx`、`sy` が負、矩形が画面を出る）、`w`／`h` が 0 以下、未知の `kind`／`rop`／flag、データ長の不一致は BAD_ARG で、何も書かない。位置（`ST_SEEK`）は変わらない。画素の寸法を超える `DATA` は 1 回 4096 bytes（記述子込み）まで。
 
 カーネルは DMAC の BitBlt（ch1、[BMC/DMAC §2.4](spec_BMC_DMAC.md)）で実行し、DMAC が無い・BitBlt 非対応・ch1 が使用中なら、同じ結果を CPU で出します（応答の `a0` で分かる）。同じ行が自分と重なる `COPY`（`dy == sy` で x が重なる）は DMAC の順序では壊れるので CPU で処理します。DMAC がエラーで止まったときは、ROP やキーの再実行で結果が変わるので再試行せず IO を返します。C API は `fnd_fb_blit_op`（`__attribute__((noinline))`、4 KiB のバッファを呼び出しごとのスタックに複製しないため）。
 
@@ -448,7 +452,7 @@ close（強制終了を含む）は従来通り全chを消音・停止します�
 
 - WRITE 付き open でレジスタ（CONTROL、SAT_BASE、SPRITE_COUNT、OUTPUT_GP）を保存し、SGC を soft reset して有効化します（FIFO 空、描画面は透明、出力 GP 1、現在色0）。最後の参照が閉じる（正常終了・fault・kill・ハンドル確保失敗を含む）と、soft reset で FIFO と描画済み画素を捨て、保存したレジスタを戻します。READ だけの open は SGC を変更しません。
 - `ST_WRITE` は SGC の FIFO word 列（big-endian、[SGC §7](spec_SGC.md)）を投入します。長さは4の倍数で、そうでなければ BAD_ARG。FIFO の空きに入る分だけ（word 単位）を投入し、`a0` に投入した byte 数を返します。要求より少ない場合があります（短い書き込み）。空きがなければ WOULD_BLOCK で、待ちません。コマンドの途中でも分割して投入できます。コマンドの内容はカーネルが検査せず、不正なコマンドは SGC の FIFO_ERROR になります。
-- FIFO は VDP の1フレームにつき1回、完全なコマンドが消費されます（最大256 word で、満杯でも描画は進みます）。描画面はフレームをまたいで保持されるので、変化した部分だけを送れます。
+- FIFO のコマンドは、最後の word が届いた時点で実行されます（[SGC 仕様 §6](spec_SGC.md)）。1 回の書き込みは FIFO の大きさ（256 word）で切られますが、続けて何度でも書けます。残るのは途中までのコマンドだけです。描画面はフレームをまたいで保持されるので、変化した部分だけを送れます。
 - `ST_STAT` は DEVICE、mode `0x0036`、size 0（READ だけなら READ_ONLY）。`ST_SYNC` は即時成功で描画完了を保証しません。`ST_READ`、`ST_SEEK`、`ST_TRUNCATE` は UNSUPPORTED。
 
 | op | 名前 | 要求 | 応答 |
@@ -460,13 +464,20 @@ close（強制終了を含む）は従来通り全chを消音・停止します�
 | `0x1204` | `SGC_SPRITE_INIT` | `a0` = 枚数（1〜256。範囲外は BAD_ARG） | `a0` = パターン領域の大きさ（byte、905,216）。SAT を置き、全エントリを無効にして SAT_BASE と SPRITE_COUNT を設定する。VRAM が 1 MiB 未満なら NO_MEDIA |
 | `0x1205` | `SGC_SAT_WRITE` | `a0` = 先頭エントリ、データ = 16 byte × 件数（`ST_WRITE` と違い全件を書く。長さが 16 の倍数でない、`先頭 + 件数 > 枚数`、`SPRITE_INIT` 前は BAD_ARG） | — |
 | `0x1206` | `SGC_PATTERN_WRITE` | `a0` = パターン領域内のオフセット（byte）、データ = パターン（領域の外にはみ出す、長さ 0、`SPRITE_INIT` 前は BAD_ARG） | — |
-| `0x1207` | `SGC_SET_RESOLUTION` | `a0` = 0（320×240）か 1（640×480）。他は BAD_ARG | SGC の `RESOLUTION` を設定する。描画面は透明に戻る（SAT とパターンは残る） |
+| `0x1207` | `SGC_SET_RESOLUTION` | `a0` = 0（320×240）か 1（640×480）。他は BAD_ARG | SGC の `RESOLUTION` を設定する。描画面は透明に戻る（SAT とパターンは残る）。ダブルバッファは解除する |
+| `0x1208` | `SGC_SET_DOUBLE_BUFFER` | `a0` = 0（解除）か 1（有効）。他は BAD_ARG | — |
+| `0x1209` | `SGC_FLIP` | `a1` = タイムアウト（tick、`FND_FOREVER` 可） | FIFO が空になってから表示面と描画面を入れ替える。0 で BUSY なら WOULD_BLOCK、時間切れは TIMEOUT |
+| `0x120A` | `SGC_SET_FORMAT` | `a0` = 0（RGBA8888）か 1（INDEX8、[SGC 仕様](spec_SGC.md)「INDEX8 面」）。他は BAD_ARG | 両方の面を消し、描画先をリセット時の面へ戻す。BUSY（FIFO に語が残っている）なら BUSY。ダブルバッファは解除する。INDEX8 では `SET_COLOR` が 0〜255 を取り、index 0 は透明 |
+| `0x120B` | `SGC_SET_TARGET` | `a0` = VRAM オフセット（窓プール `0x240000〜0x3FFFFF` の中、4 の倍数）か `0xFFFFFFFF`（既定の面とクリップへ戻る）、`a1` = 幅 \| 高さ << 16、`a2` = stride（0 は幅） | INDEX8 のときだけ。FIFO の描画先を窓プール内のオフスクリーン面にする（クリップは変えない）。幅・高さが 0、stride < 幅、範囲外は BAD_ARG、RGBA のときも BAD_ARG、BUSY なら BUSY |
+| `0x120C` | `SGC_SET_CLIP` | `a0` = x \| y << 16、`a1` = 右 \| 下 << 16（排他） | 描画先のクリップ矩形（面と交差させる。既定は全体）。BUSY なら BUSY |
+
+**ダブルバッファ**。有効の間、FIFO のコマンドは表示していない面に描き、`SGC_FLIP` でその面を表示します。面の番地はドライバが決めます（[CGE 仕様 §10.1](spec_CGE.md)）。`SGC_SET_DOUBLE_BUFFER` は BUSY（FIFO に語が残っている）の間は BUSY エラーで、有効化と解除はどちらの面も透明にします（解除済みの解除は何もしません）。2枚目の面が VRAM に収まらない場合は NO_MEDIA（320×240 は 8 MiB で足り、640×480 は `0x9DC000` 以上が必要）、`DISPLAY_BASE` のないデバイスは UNSUPPORTED です。有効でないときの `SGC_FLIP` は BAD_ARG です。flip 後の描画面には前の frame が残るので、`SCREEN_FILL` などで描き直してください（`SCREEN_FILL` は不透明色です）。スプライトはダブルバッファの対象外です。`SGC_RESET`、`SGC_SET_RESOLUTION`、open、close は解除します。VBlank のラッチはないので、`FB_WAIT_VSYNC` の直後に flip してください。2つの操作は WRITE が必要です。
 
 スプライトのプール（VRAM `0x22000〜0xFFFFF`）は、先頭の 4096 byte が SAT（256 エントリ分、枚数によらず固定）、その後ろ（`0x23000〜`）がパターン領域です。**SAT のエントリの pattern offset（`+0x06`）と `SGC_PATTERN_WRITE` の `a0` は、パターン領域の先頭からのオフセット**です。`SGC_SAT_WRITE` は、有効なエントリ（flags の bit0）について幅・高さが 1〜64 で、パターン（`ceil(幅×高さ/2)` byte）が領域に収まるかを確かめ、満たさなければ全体を書かずに BAD_ARG を返します（無効なエントリは検査せず、オフセットだけを直す）。ドライバが VRAM の絶対オフセットへ直し、予約 byte（`+0x0F`）は 0 にします。一度に送れるデータは 4096 byte（SAT は 256 エントリまで）です。4 つとも WRITE が必要です（READ だけなら ACCESS）。soft reset（open、`SGC_RESET`、最後の close）で枚数は 0 に戻ります。
 
 `fnd_sgc_status` は big-endian u32 の `{id, control, status, fifo_used, fifo_free, output_gp}`。権限不足は ACCESS、応答容量不足は LIMIT、未知の操作は UNSUPPORTED。
 
-C API は `<foundation/sgc.h>` の `fnd_sgc_get_status`、`fnd_sgc_set_output`、`fnd_sgc_reset`、`fnd_sgc_fifo_clear`、`fnd_sgc_sprite_init`、`fnd_sgc_sat_write`、`fnd_sgc_pattern_write`、`fnd_sgc_set_resolution`、`fnd_sgc_submit`（空きの分だけ投入し、word 数を返す。空きが全くなければ WOULD_BLOCK）とコマンド定数。既存 `fnd_call` を使う header helper で、WAL ABI は追加しません。`fnd_write` は短い書き込みを IO にするので、`/dev/sgc` には `fnd_sgc_submit` を使ってください。
+C API は `<foundation/sgc.h>` の `fnd_sgc_get_status`、`fnd_sgc_set_output`、`fnd_sgc_reset`、`fnd_sgc_fifo_clear`、`fnd_sgc_sprite_init`、`fnd_sgc_sat_write`、`fnd_sgc_pattern_write`、`fnd_sgc_set_resolution`、`fnd_sgc_set_double_buffer`、`fnd_sgc_flip`、`fnd_sgc_submit`（空きの分だけ投入し、word 数を返す。空きが全くなければ WOULD_BLOCK）とコマンド定数。既存 `fnd_call` を使う header helper で、WAL ABI は追加しません。`fnd_write` は短い書き込みを IO にするので、`/dev/sgc` には `fnd_sgc_submit` を使ってください。
 
 #### libsgc（WAL `sgc` 1.0、`/lib/sgc.1.wal`）
 
@@ -478,6 +489,39 @@ C API は `<foundation/sgc.h>` の `fnd_sgc_get_status`、`fnd_sgc_set_output`�
 - `cpt_sgc_ellipse(cx, cy, rx, ry, color)` は楕円の輪郭、`cpt_sgc_fill_ellipse` は内部を描きます。半径は0..32767（範囲外はBAD_ARG）、同じ半径で円になります。0半径は線分または点です。中心のclamp、色、buffer/flushは他の描画関数と共通です。WALの既存export順は維持し、この2関数を末尾へ追加しています。
 - `cpt_sgc_cancel`（未送信を捨てて FIFO clear）、`cpt_sgc_reset`、`cpt_sgc_set_output`、`cpt_sgc_status` は対応するデバイス操作です。cancel／reset と raw の後は現在色が不明になり、次の描画で SET_COLOR を送り直します。
 - テストは `foundation/tests/libsgc`（ホスト側のモデルでコマンド列と FIFO 満杯・バッファ満杯を検証、Foundation 上で WAL を呼んで画素を確認）。`chip8` が利用者の例です。
+
+#### libobj（WAL `obj` 1.0、`/lib/obj.1.wal`）
+
+Wavefront OBJ／MTL の読み込みライブラリです。ヘッダーは `<foundation/libobj.h>`、実装は `foundation/lib/obj`。`fnd` を import し（ファイルとヒープに使う）、利用側は `--import-wal` で `fnd` と `obj` の両方を指定します。
+
+- `cpt_obj_load(path, max_triangles, &model, &error)` がファイルと `mtllib` を読み、`cpt_obj_free(model)` で解放します。モデルのメモリは fnd のヒープです。
+- 読むのは `v`、`vt`、`vn`、`f`（`v`、`v/t`、`v//n`、`v/t/n`、負の添字、凸多角形は扇形に分割）、`usemtl`、`mtllib` と、MTL の `newmtl`、`Kd`、`map_Kd`（最後の語をファイル名とし、MTL の場所から解決）です。他の行は無視します。座標は変換せず、画像も読みません。
+- 添字は `positions`／`texcoords`／`normals` への 0 始まりです。`t`、`n` はないか範囲外なら -1、`v` が範囲外なら FORMAT です。材質のない面は `CPT_OBJ_NO_MATERIAL` です。
+- 存在しない `mtllib` は失敗にせず、最初の 1 つを `missing_library` に残します。
+- 失敗時は `error.path` と、OBJ の行が原因なら `error.line` を返します。面がない、面の頂点の添字が不正なら FORMAT、`max_triangles`（0 は無制限）、1 面 64 頂点、ファイル 8 MiB を超えると LIMIT です。
+
+#### libstb（WAL `stb` 1.0、`/lib/stb.1.wal`）
+
+[stb](https://github.com/nothings/stb) のライブラリをまとめた WAL です。ヘッダーは `<foundation/libstb.h>`、実装は `foundation/lib/stb`（上流の版は `vendor/UPSTREAM.md`、無改変）。`fnd` を import し（ヒープに使う）、利用側は `--import-wal` で `fnd` と `stb` の両方を指定します。stb のヘッダーを直接 include せず、`*_IMPLEMENTATION` は定義しません。libc を持たないプログラムは `-I foundation/include/stb-nolibc` も指定します（stb のヘッダーが `<stdlib.h>` を include するため）。
+
+| 収録 | 用途 |
+|---|---|
+| stb_image / stb_image_write | PNG・JPEG・BMP・TGA・GIF・PSD・HDR・PNM などの読み込みと PNG・BMP・TGA・JPEG・HDR の書き出し、deflate |
+| stb_truetype / stb_rect_pack | TrueType フォントの描画・SDF・アトラス作成、矩形詰め込み |
+| stb_image_resize2 | 画像の拡大縮小（`stbir_resize*` の 4 関数のみ） |
+| stb_sprintf | `float` も扱える `stbsp_snprintf` など |
+| stb_perlin / stb_easy_font / stb_dxt | ノイズ、簡易ベクタ文字、DXT／BC 圧縮 |
+| stb_vorbis | Ogg Vorbis のデコード（メモリ上のデータ、pushdata） |
+
+名前と型は上流と同じです。違いは次のとおりです。
+
+- stdio とコールバックはありません。ファイルは fnd で読み、`*_from_memory`／`*_to_mem` を使います。画像の書き出しは `stbi_write_png_to_mem` と `cpt_stbi_write_{bmp,tga,jpg,hdr}_to_mem` です。`stbi_io_callbacks`、`*_to_func`、`stbsp_vsprintfcb`、stbir の拡張 API（`STBIR_RESIZE`）は export しません。
+- 戻されたメモリはライブラリのヒープ（fnd のヒープに独自のヘッダーを付けたもの）なので、`stbi_image_free`／`stbtt_FreeBitmap`／`cpt_stb_free` で解放します（`fnd_mem_free` は使えません）。`STBI_MALLOC` などの差し替えはできません。
+- `float`／`char` の引数や `float`／構造体の戻り値を持つ関数は、call ABI 1 を越えられないため `cpt_<名前>` で export し、ヘッダーが上流の名前を inline 関数に割り当てます。関数ポインタは取れません。
+- FPU がないので浮動小数点は SoftFloat です。フォント描画・拡大縮小・Vorbis デコードは遅く、Vorbis の実時間再生は期待できません。
+- 利用側の stack は大きめにします（テストは `--user-stack-size 0x10000`）。WAL は約 1.9 MiB あり、起動のたびに読み込まれます（exec の上限は 3 MiB）。
+
+`stb_image_resize2` は静的な関数ポインタ表を持ち、WAL には置けないため、`gen_resize.py` がビルド時に「実行時に代入する」コピーを作ります。`stb.exports`、`wrappers.c`、`<foundation/libstb_abi.h>` は `gen_abi.py` の生成物です（手で直さない）。テストは `python3 -m unittest discover -s foundation/tests/stb`。
 
 ### 9.4 PeC 乱数・UART `/dev/trng`・`/dev/prng`・`/dev/uart0`
 
@@ -607,9 +651,10 @@ UID 0、mode `0x0024`。READ のみで開け（WRITE は BAD_ARG）、同時に 
 `foundation/kernel/vpu.c` が提供するカーネルドライバです。UID 0、mode `0x0036`。fs が予約サービス `dev.vpu`（`svc_register` は EXISTS）へ `DEV_OPEN` を送り、ストリーム CHANNEL を転送します。ハードウェアは [VPU 仕様](spec_VPU.md)。READ／WRITE のどちらか以上で開け、同時に開けるストリームは1個（2個目は BUSY）。dup・転送は権限と寿命を共有します。VPU の ID が `VPU1` でなければ NO_MEDIA です。
 
 - WRITE 付き open は OUTPUT_GP を保存して VPU を soft reset し、`RESOLUTION`=0 と色・Z ターゲット（§10.1 の `Low`）を設定します。最後の参照が閉じると soft reset して保存した OUTPUT_GP を戻します。READ だけの open は VPU を変更しません。
-- 色・Z ターゲットの設定はドライバの仕事です。クライアントは `SET_TARGET` を送れません（送ると BAD_ARG）。VRAM が `Low` の Z ターゲット末尾（`0x396000`）に満たない環境では open は NO_MEDIA、`VPU_SET_RESOLUTION(1)` は `0x388000` を確かめて NO_MEDIA です。
+- 色・Z ターゲットの設定はドライバの仕事です。クライアントは `SET_TARGET` を送れません（送ると BAD_ARG）。ターゲットは [CGE 仕様 §10.1](spec_CGE.md) の番地（色 `0x400000`、Z `0x52C000`）です。VRAM が `Low` の Z ターゲット末尾（`0x577000`）に満たない環境では open は NO_MEDIA、`VPU_SET_RESOLUTION(1)` は `0x658000` を確かめて NO_MEDIA です。
 - `ST_WRITE` は VPU のコマンド語の列（big-endian）です。長さは4の倍数で、そうでなければ BAD_ARG。**1回の呼び出しはコマンドの先頭から始まらなければならず、コマンドを呼び出しにまたがって分割できません。** 許可するのは、ペイロードにシステムアドレスを含まない `0x00` END、`0x01` SET_STATE、`0x02` SET_MATRIX、`0x04` CLEAR、`0x12` DRAW_FLAT_TRIANGLE、`0x14` DRAW_TL_TRIANGLE、`0x15` SET_LIGHT、`0x16` DRAW_TL_LIT_TRIANGLE、`0x17` TEXTURE_UPLOAD、`0x18` DRAW_TEXTURED_TRIANGLE、`0x19` DRAW_TEXTURED_LIT_TRIANGLE、`0x1A` MODEL_UPLOAD、`0x1B` DRAW_MODEL、`0x7F` NOP だけです。`0x03` SET_TARGET、`0x10` DRAW_TRIANGLES、`0x11` DRAW_INDEXED と未知の opcode、固定長の不一致、データ末尾で切れたコマンドは BAD_ARG で、`a0` にその手前までに投入した byte 数を返します。FIFO（4096 語）に入る完全なコマンドだけを投入し、1個も入らなければ WOULD_BLOCK です。短い書き込みはコマンドの境界で止まるので、呼び出し側は `a0` の語数から再開できます。
-- IPC のデータは 4096 bytes までなので、`ST_WRITE` 1回で送れる最大のコマンドは 1024 語です。それより大きい `TEXTURE_UPLOAD`／`MODEL_UPLOAD` は分割できません（この API の制限）。
+- IPC のデータは 4096 bytes までなので、`ST_WRITE` 1回で送れる最大のコマンドは 1024 語です。それより大きい `TEXTURE_UPLOAD`／`MODEL_UPLOAD` は `VPU_WRITE_PART` で分けて送ります。
+- `VPU_WRITE_PART` は WRITE が必要で、`TEXTURE_UPLOAD`（`0x17`）か `MODEL_UPLOAD`（`0x1A`）**1個**を複数回の呼び出しに分けて送ります。最初の呼び出しはコマンドの header から始め、続きの呼び出しは残りの語だけを送ります。他の opcode、コマンド長を超えるデータは BAD_ARG です（送りかけの状態は変わりません）。FIFO の空きの分だけ受け付けて `a0` に byte 数を返し、空きがなければ WOULD_BLOCK です。コマンドが完成するまで `ST_WRITE` と `VPU_SET_RESOLUTION` は BUSY です。`VPU_RESET` と close は送りかけのコマンドを捨てます。
 - `ST_STAT` は DEVICE、mode `0x0036`、size 0（READ だけなら READ_ONLY）。`ST_SYNC` は即時成功で、描画完了を保証しません。`ST_READ`、`ST_SEEK`、`ST_TRUNCATE` は UNSUPPORTED。
 
 | op | 名前 | 要求 | 応答 |
@@ -619,10 +664,15 @@ UID 0、mode `0x0024`。READ のみで開け（WRITE は BAD_ARG）、同時に 
 | `0x1602` | `VPU_RESET` | — | soft reset し、`RESOLUTION`=0 とターゲットを設定し直す |
 | `0x1603` | `VPU_WAIT_IDLE` | `a1` = タイムアウト（tick、`FND_FOREVER` 可） | BUSY が解けたら返る。0 で BUSY なら WOULD_BLOCK |
 | `0x1604` | `VPU_SET_RESOLUTION` | `a0` = 0（320×240）か 1（640×480）。他は BAD_ARG | `RESOLUTION` を設定し、ターゲットを `Low`／`High` へ置き直す。面は消える |
+| `0x1605` | `VPU_WRITE_PART` | データ = アップロードコマンドの一部（4〜4096 bytes） | `a0` = 受け付けた byte 数、`a1` = 残りの語数 |
+| `0x1606` | `VPU_SET_DOUBLE_BUFFER` | `a0` = 0（解除）か 1（有効）。他は BAD_ARG | — |
+| `0x1607` | `VPU_FLIP` | `a1` = タイムアウト（tick、`FND_FOREVER` 可） | VPU が idle になってから表示面と描画面を入れ替える。0 で BUSY なら WOULD_BLOCK、時間切れは TIMEOUT |
+
+**ダブルバッファ**。有効の間、描画コマンドは表示していない色面に描き、`VPU_FLIP` でその面を表示します。Z 面は1枚を共用します。面の番地はドライバが決めます（[CGE 仕様 §10.1](spec_CGE.md)）。`VPU_SET_DOUBLE_BUFFER` は VPU が BUSY か `VPU_WRITE_PART` の途中なら BUSY エラーです。有効化は1枚目の面を表示し、2枚目の色面（透明）と Z 面（1.0）を消します。解除は1枚目の面を表示して描画先にします（内容は消しません）。2枚目の面が VRAM に収まらない場合は NO_MEDIA（320×240 は 8 MiB で足り、640×480 は `0x8B0000` 以上が必要）、`DISPLAY_BASE` のないデバイスは UNSUPPORTED です。有効でないときの `VPU_FLIP` は BAD_ARG です。flip 後の描画面には前の frame が残るので `CLEAR` してください。`VPU_RESET`、`VPU_SET_RESOLUTION`、open、close は解除します。VBlank のラッチはないので、`FB_WAIT_VSYNC` の直後に flip してください。2つの操作は WRITE が必要です。
 
 STATUS の bit は `0x01` BUSY、`0x02` FIFO_FULL、`0x04` DONE、`0x08` COMMAND_ERROR、`0x10` TARGET_ERROR、`0x20` FIFO_OVERFLOW です（`<foundation/vpu.h>` の `FND_VPU_STATUS_*`）。DONE とエラーは W1C です。
 
-C API は `<foundation/vpu.h>` の `fnd_vpu_get_status`、`fnd_vpu_set_output`、`fnd_vpu_reset`、`fnd_vpu_wait_idle`、`fnd_vpu_set_resolution`、`fnd_vpu_submit`（コマンド境界で分けて投入し、語数を返す。1個も入らなければ WOULD_BLOCK）とコマンド定数です。`fnd_write` は短い書き込みを IO にするので、`/dev/vpu` には `fnd_vpu_submit` を使ってください。
+C API は `<foundation/vpu.h>` の `fnd_vpu_get_status`、`fnd_vpu_set_output`、`fnd_vpu_reset`、`fnd_vpu_wait_idle`、`fnd_vpu_set_resolution`、`fnd_vpu_set_double_buffer`、`fnd_vpu_flip`、`fnd_vpu_submit`（コマンド境界で分けて投入し、語数を返す。1個も入らなければ WOULD_BLOCK）、`fnd_vpu_upload`（`VPU_WRITE_PART` で大きなアップロードコマンド1個を送り切る）とコマンド定数です。`fnd_write` は短い書き込みを IO にするので、`/dev/vpu` には `fnd_vpu_submit` を使ってください。
 
 ## 10. 構造体
 
@@ -782,6 +832,8 @@ fnd_status fnd_proc_wait(fnd_handle proc, int32_t *code);
 fnd_status fnd_proc_kill(fnd_handle proc);
 ```
 
+`fnd_runtime_start(info)` は WAL `fnd` 1.4 の追加で、コンパイラの起動コードが [WAX v4 §9](spec_WAX_v4.md#9-init-と-fini) の起動情報を渡すためのものです。`fnd_exit` はこれを使って FINI を呼びます。プログラムから呼ぶ必要はありません。
+
 `fnd_proc_fork()` は WAL `fnd` 1.2 の追加 API です。カーネルの `proc_fork` を呼び、親に子の PROCESS ハンドル、子に 0、失敗時に負のエラーを返します。VM・単一スレッドなどの制約は [カーネル仕様 §9.6](spec_Foundation.md) を参照してください。ハンドルが指すファイル位置・fs セッション・cwd などのサービス側状態は親子で共有します。
 
 環境変数は `WAL fnd 1.3` で加わりました。`fnd_envc()` と `fnd_env(i)` が、起動ブロック（[Foundation §9.3](spec_Foundation.md)、version 2）の環境を返します。子へは `fnd_exec_t.envp` で渡し、`fork` した子は環境をメモリごと引き継ぎます。環境と引数は合わせて起動ブロックの 4096 bytes に収まらなければならず、環境は 128 件までです。
@@ -791,7 +843,7 @@ fnd_status fnd_proc_kill(fnd_handle proc);
 1. `path` を `EXEC` で開き（X 権限の検査）、全体を `fnd_mem_alloc` の領域に読み込んで閉じる。大きさの上限は `FND_EXEC_IMAGE_MAX`（3 MiB）で、超えれば `FND_E_LIMIT`。カーネルの `FND_SPAWN_IMAGE_MAX` も 3 MiB で、WAX と依存 WAL の合計（4-byte 境界のパディングを含む）が staging 領域 `0x00100000..0x00400000` に収まらない場合も `FND_E_LIMIT`。親のヒープと子の実行用 RAM は別途必要。
 2. `FS_SESSION_NEW` で子のための fs セッションを作る。
 3. 起動ブロックを作る。cwd は `ex->cwd`、なければ `fnd_cwd_get` の値。役割表は 1 `STDIN`、2 `STDOUT`、3 `STDERR`、4 `FS`、5 `CONSOLE` で、`handles` にこの順に並べる（CONSOLE の役割がなければ 5 は省く）。
-4. イメージが依存を持つ WAX v3 なら、依存する WAL を集める（[Foundation §9.5](spec_Foundation.md)）。依存表の各 `(library_id, abi_major)` について `/lib/<library_id>.<abi_major>.wal` を `EXEC` で開いて読み込み、その WAL の依存表も同じようにたどる。同じ ID と major は 1 回だけ読む。ファイルがなければ `FND_E_DEPENDENCY`、合計が WAX を含めて 8 個を超えれば `FND_E_LIMIT` で、起動しない。WAL の中身の検証と minor の確認はカーネルが行う。
+4. イメージが依存を持つ WAX v3／v4 なら、依存する WAL を集める（[Foundation §9.5](spec_Foundation.md)）。依存表の各 `(library_id, abi_major)` について `/lib/<library_id>.<abi_major>.wal` を `EXEC` で開いて読み込み、その WAL の依存表も同じようにたどる。同じ ID と major は 1 回だけ読む。ファイルがなければ `FND_E_DEPENDENCY`、合計が WAX を含めて 8 個を超えれば `FND_E_LIMIT` で、起動しない。WAL の中身の検証と minor の確認はカーネルが行う。
 5. `proc_spawn` を `priority = APP`、`caps = 0`、MMIO の付与なし、`name` = パスの最後の成分から `.wax` を除いた先頭 15 bytes、`libs` = 手順 4 の一覧（なければ 0）で呼ぶ。
 6. 成否にかかわらず、イメージと WAL の領域と、手順 2 のセッションのハンドルを解放する（子には dup されている）。
 
@@ -834,6 +886,10 @@ ASCII の英語の短い文を返します。カーネルのコードの文は [
 | `FND_E_NOT_EMPTY` | `directory not empty` | `FND_E_INTERRUPTED` | `interrupted` |
 | `FND_E_BAD_PATH` | `bad path` | `FND_E_NEEDS_FSCK` | `needs fsck` |
 | `FND_E_NAME_TOO_LONG` | `name too long` | `FND_E_STALE` | `stale session` |
+
+### 11.10 libtcon（WAL `tcon` 1.0、`/lib/tcon.1.wal`）
+
+curses 風の差分描画の画面ライブラリです。`<foundation/libtcon.h>` と [edit／tcon 仕様 §6](spec_Foundation_edit.md) を参照してください。
 
 ## 12. 起動時のハンドルの受け渡し
 
