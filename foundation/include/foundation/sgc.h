@@ -16,6 +16,7 @@
 #define FND_SGC_SET_FORMAT 0x120Au
 #define FND_SGC_SET_TARGET 0x120Bu
 #define FND_SGC_SET_CLIP 0x120Cu
+#define FND_SGC_POOL_WRITE 0x120Du
 
 #define FND_SGC_STATUS_BUSY 0x01u
 #define FND_SGC_STATUS_INVALID_CONFIG 0x02u
@@ -32,6 +33,7 @@
 #define FND_SGC_OP_SCREEN_FILL 0x14000000u
 #define FND_SGC_OP_ELLIPSE 0x15000000u
 #define FND_SGC_OP_FILL_ELLIPSE 0x16000000u
+#define FND_SGC_OP_BLIT 0x17000000u /* header | levels << 16, then src, h << 16 | w, src stride, x, y (spec_SGC.md) */
 #define FND_SGC_OP_NOP 0xFF000000u
 
 typedef struct {
@@ -138,5 +140,12 @@ static inline fnd_status fnd_sgc_set_target(fnd_handle h, uint32_t offset, uint3
 static inline fnd_status fnd_sgc_set_clip(fnd_handle h, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) {
     uint32_t args[4] = {x0 | (y0 << 16), x1 | (y1 << 16), 0, 0};
     return fnd_call(h, FND_SGC_SET_CLIP, args, 0, 0, 0, 0, 0);
+}
+/* Writes bytes into the window pool (offset in VRAM, FND_SGC_TARGET_POOL..POOL_END). The data of
+ * one call is at most FND_IPC_MAX_DATA bytes. The pool holds window surfaces and, for the guisrv, the
+ * glyph atlas that BLIT reads (8-bit alpha). */
+static inline fnd_status fnd_sgc_pool_write(fnd_handle h, uint32_t offset, const void *data, uint32_t bytes) {
+    uint32_t args[4] = {offset, 0, 0, 0};
+    return fnd_call(h, FND_SGC_POOL_WRITE, args, data, bytes, 0, 0, 0);
 }
 #endif

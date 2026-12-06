@@ -439,10 +439,14 @@ def main(argv=None):
         # guisrv (doc/spec_Foundation_gui.md §5): the display server. It holds /dev/fb0 only while a window
         # exists. The window surfaces live in the SGC window pool (VRAM).
         dict(name="guisrv", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
-             image=pool.submit(static, [services / "gui/main.c"], out / "guisrv.wax", args,
+             image=pool.submit(static, [services / "gui/main.c", services / "gui/font.c",
+                                        FOUNDATION / "lib/stb/libm.c", FOUNDATION / "lib/stb/libc.c",
+                                        FOUNDATION / "lib/stb/rect_pack.c"], out / "guisrv.wax", args,
                                "-I", str(services / "gui"),
                                "-I", str(gui_font.write_header(out / "guisrv/gui_font.h").parent),
-                               heap=0x200000)) if not fpga else None,
+                               # stb_truetype (guisrv's TrueType text, services/gui/font.c) is compiled in.
+                               "-I", str(FOUNDATION / "lib/stb/compat"), "-I", str(FOUNDATION / "lib/stb/vendor"),
+                               heap=0x600000)) if not fpga else None,
         # slinkfsd (doc/spec_SLINK.md §10): files for a SLINK host; opening dev.slinkfs needs CAP_SVC.
         # Application priority: a transfer keeps it busy, which would starve the shell at SERVICE.
         dict(name="slinkfsd", priority=FND_PRIO_APP, caps=FND_CAP_SVC,

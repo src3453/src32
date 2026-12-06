@@ -60,6 +60,8 @@ const SGC_ELLIPSE_OFFSCREEN: u64 = 19;
 const SGC_ELLIPSE_PER_PIXEL: u64 = 3;
 /// 32 font bytes with 8 bits each, independent of position and clipping.
 const SGC_GLYPH: u64 = 367;
+/// BLIT has no RTL (the RTL SGC lacks it): setup plus one cycle per source pixel, an estimate.
+const SGC_BLIT_SETUP: u64 = 8;
 
 /// Cycles the RTL SGC needs for one FIFO command (`words[0]` is the header).
 /// `clip` is the surface rectangle intersected with CLIP_MIN/CLIP_MAX.
@@ -121,6 +123,15 @@ pub fn sgc_command_cycles(words: &[u32], clip: ClipBox) -> u64 {
                 reject
             }
         }
+        0x17 => match coords(4..6) {
+            Some(c) if words.len() == 6 && header & 0xffff == 0 => {
+                let (w, h) = (i64::from(words[2] & 0xffff), i64::from(words[2] >> 16));
+                let cw = (c[0] + w).min(i64::from(clip.x1)) - c[0].max(i64::from(clip.x0));
+                let ch = (c[1] + h).min(i64::from(clip.y1)) - c[1].max(i64::from(clip.y0));
+                SGC_BLIT_SETUP + (cw.max(0) * ch.max(0)) as u64
+            }
+            _ => reject,
+        },
         0x15 | 0x16 => match coords(1..5) {
             Some(c) if header_clean && c[2] >= 0 && c[3] >= 0 => {
                 let (lx, hx) = (c[0] - c[2], c[0] + c[2]);

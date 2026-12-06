@@ -182,6 +182,35 @@ class ServerTests(unittest.TestCase):
         logs = [line['text'] for line in self.manager.journal.after(0)]
         self.assertTrue(any('slink mode' in text for text in logs), logs)
 
+    def test_traffic_counts_per_channel(self):
+        events = self.socket('/ws/events')
+        self.start()
+        term = self.socket('/ws/stream/term')
+        time.sleep(0.3)
+        term.send(b'hi')
+        self.read_until(term, b'hi')
+        traffic = self.manager.traffic
+        self.assertEqual(traffic['UART'], [2, 2])  # legacy mode: only the line itself
+        self.assertEqual(traffic['CONSOLE'], [0, 0])
+
+        self.call('POST', '/api/daemon/switch')
+        wait_until(lambda: self.call('GET', '/api/status')[1]['mode'] == 'slink')
+        term.send(b'abc')
+        self.read_until(term, b'ABC')
+        for name in ('LINK', 'CONSOLE'):
+            self.assertTrue(all(traffic[name]), (name, traffic))
+        self.assertEqual(traffic['AUX'], [0, 0])
+        self.assertEqual(traffic['PERIPH'][1], 0)  # the clock goes one way
+        self.assertGreater(traffic['PERIPH'][0], 0)
+
+        deadline = time.monotonic() + 5
+        while json.loads(events.recv(timeout=5))['traffic']['CONSOLE'] != traffic['CONSOLE']:
+            self.assertLess(time.monotonic(), deadline)
+        self.call('POST', '/api/daemon/stop')
+        self.board = test_slink.FakeBoard(self.root)  # it takes one connection
+        self.start()
+        self.assertEqual(self.manager.traffic['CONSOLE'], [0, 0])  # counted anew
+
     def test_files(self):
         self.start(slink=True)
         wait_until(lambda: self.call('GET', '/api/status')[1]['mode'] == 'slink')

@@ -40,6 +40,7 @@ const OP_GLYPH: u8 = 0x13;
 const OP_SCREEN_FILL: u8 = 0x14;
 const OP_ELLIPSE: u8 = 0x15;
 const OP_FILL_ELLIPSE: u8 = 0x16;
+const OP_BLIT: u8 = 0x17;
 const OP_NOP: u8 = 0xff;
 
 pub struct Sgc {
@@ -391,6 +392,7 @@ impl Sgc {
                 OP_LINE | OP_RECT | OP_ELLIPSE | OP_FILL_ELLIPSE => 5,
                 OP_TRIANGLE => 7,
                 OP_GLYPH => 4,
+                OP_BLIT => 6,
                 _ => 1,
             };
             if fifo.len() < length {
@@ -484,6 +486,53 @@ impl Sgc {
                     let y0 = words[3] as u16 as i16 as i32;
                     let paint = Paint::Glyph(code_unit, x0, y0);
                     self.paint(&mut vram, &range, &mut discarded, paint);
+                }
+                OP_BLIT => {
+                    // 8-bit alpha source in VRAM -> INDEX8 ramp indices (spec_SGC.md BLIT).
+                    let levels = ((header >> 16) & 0xff) as usize;
+                    let (w, h) = ((words[2] & 0xffff) as usize, (words[2] >> 16) as usize);
+                    let stride = words[3] as usize;
+                    let src = words[1] as usize;
+                    let base = self.color_index.get() as usize;
+                    let at = coordinates(&words[4..6]);
+                    let src_end = if w > 0 && h > 0 {
+                        src.checked_add((h - 1) * stride + w)
+                    } else {
+                        None
+                    };
+                    let valid = header & 0xffff == 0
+                        && self.index8
+                        && (1..=64).contains(&levels)
+                        && base + levels <= 256
+                        && w > 0
+                        && h > 0
+                        && words[3] & 0xffff_0000 == 0
+                        && stride >= w
+                        && src_end.is_some_and(|end| end <= vram.len())
+                        && at.is_some();
+                    if !valid {
+                        self.set_error(STATUS_FIFO_ERROR);
+                        continue;
+                    }
+                    let Some(range) = &range else { continue };
+                    let at = at.unwrap();
+                    let (x0, y0) = (at[0], at[1]);
+                    let clip = self.clip();
+                    let mut row = vec![0u8; w];
+                    for r in 0..h {
+                        let y = y0 + r as i32;
+                        if y < clip.y0 || y >= clip.y1 {
+                            continue;
+                        }
+                        row.copy_from_slice(&vram[src + r * stride..src + r * stride + w]);
+                        let dst = &mut vram[range.clone()];
+                        for (i, &a) in row.iter().enumerate() {
+                            if a != 0 {
+                                let index = (base + ((a as usize * levels) >> 8)) as u8;
+                                put_pixel(dst, clip, x0 + i as i32, y, index);
+                            }
+                        }
+                    }
                 }
                 OP_NOP => {
                     if header & 0x00ff_ffff != 0 {
@@ -1080,6 +1129,41 @@ mod tests {
         assert_eq!(read_word(&sgc, 0x2c), SGC_DEFAULT_SURFACE_BASE);
         assert_eq!(read_word(&sgc, 0x30), SGC_DEFAULT_SURFACE_BASE);
         assert_eq!(&sgc.vram.borrow()[first..first + 4], &[0; 4]);
+    }
+
+    #[test]
+    fn blit_maps_alpha_to_a_ramp_and_clips() {
+        let mut sgc = enabled_sgc();
+        sgc.write_register(0x37, 1); // INDEX8, 320x240
+        let src = 0x10_0000usize;
+        // 3x2 alpha source with stride 4: row0 = 0, 64, 255; row1 = 128, 0, 1.
+        sgc.vram.borrow_mut()[src..src + 3].copy_from_slice(&[0, 64, 255]);
+        sgc.vram.borrow_mut()[src + 4..src + 7].copy_from_slice(&[128, 0, 1]);
+        push_word(&mut sgc, 0x0100_0010); // ramp base 16
+        push_word(&mut sgc, 0x1704_0000); // 4 levels
+        for v in [src as u32, 2 << 16 | 3, 4, 10, 20] {
+            push_word(&mut sgc, v);
+        }
+        sgc.tick();
+        assert_eq!(read_word(&sgc, 0x08) & STATUS_FIFO_ERROR, 0);
+        let base = SGC_DEFAULT_SURFACE_BASE as usize;
+        let at = |x: usize, y: usize| base + y * 320 + x;
+        {
+            let vram = sgc.vram.borrow();
+            assert_eq!(vram[at(10, 20)], 0); // alpha 0 leaves the pixel
+            assert_eq!(vram[at(11, 20)], 16 + 1); // 64 * 4 >> 8
+            assert_eq!(vram[at(12, 20)], 16 + 3);
+            assert_eq!(vram[at(10, 21)], 16 + 2);
+            assert_eq!(vram[at(11, 21)], 0);
+            assert_eq!(vram[at(12, 21)], 16); // alpha 1 is level 0, not transparent
+        }
+        // Errors: zero levels and a source past VRAM.
+        push_word(&mut sgc, 0x1700_0000);
+        for v in [src as u32, 1 << 16 | 1, 1, 0, 0] {
+            push_word(&mut sgc, v);
+        }
+        sgc.tick();
+        assert_ne!(read_word(&sgc, 0x08) & STATUS_FIFO_ERROR, 0);
     }
 
     #[test]

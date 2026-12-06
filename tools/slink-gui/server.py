@@ -232,12 +232,13 @@ def create_app(manager, token, port, dev_origins=()):
             while True:
                 lines = manager.journal.after(number)
                 status = manager.status()
-                if lines or status != previous:
+                traffic = {name: list(counts) for name, counts in manager.traffic.items()}
+                if lines or (status, traffic) != previous:
                     if lines:
                         number = lines[-1]['n']
-                    previous = status
-                    await socket.send_json({'status': status, 'logs': lines})
-                await asyncio.sleep(0.25)
+                    previous = status, traffic
+                    await socket.send_json({'status': status, 'logs': lines, 'traffic': traffic})
+                await asyncio.sleep(0.1)  # the lamps stay lit longer than this
 
         async def receive():
             while True:

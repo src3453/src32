@@ -15,6 +15,7 @@
 #include <foundation/libgui.h>
 #include <foundation/sgc.h>
 #include <foundation/sys.h>
+#include "font.h"
 
 #define SW 640
 #define SH 480
@@ -207,6 +208,75 @@ static uint32_t utf8_next(const char **ps) {
     return cp;
 }
 
+/* ---- TrueType text: SGC BLIT of cached glyph alphas (font.h) ---- */
+
+#define RAMP_LEVELS 8u
+#define RAMP_FIRST 16u
+#define RAMP_MAX 30u
+static int fonts_loaded;
+/* Reads /etc/gui.conf once, at the first need (the file system is up by then). The glyph atlas it sizes is
+ * kept out of the window pool allocator. */
+static void ensure_fonts(void) {
+    if (fonts_loaded) return;
+    fonts_loaded = 1;
+    font_init();
+}
+static struct { uint8_t fg, bg; } ramps[RAMP_MAX];
+static uint32_t ramp_n, ramp_next;
+
+/* The CLUT index where a RAMP_LEVELS-step ramp from bg to fg starts. A color outside the GUIS_PAL_* palette
+ * (no known RGB) gets no ramp: *levels is 1 and the glyph is a plain mask of fg. Ramps are made when first
+ * needed; with more than RAMP_MAX color pairs the oldest ramp is rewritten. */
+static uint32_t ramp_get(uint32_t fg, uint32_t bg, uint32_t *levels) {
+    if (fg >= sizeof palette / 3u || bg >= sizeof palette / 3u || !fbh) {
+        *levels = 1;
+        return fg;
+    }
+    *levels = RAMP_LEVELS;
+    for (uint32_t i = 0; i < ramp_n; ++i)
+        if (ramps[i].fg == fg && ramps[i].bg == bg) return RAMP_FIRST + i * RAMP_LEVELS;
+    uint32_t slot = ramp_n < RAMP_MAX ? ramp_n++ : ramp_next++ % RAMP_MAX;
+    ramps[slot].fg = (uint8_t)fg;
+    ramps[slot].bg = (uint8_t)bg;
+    uint8_t rgb[RAMP_LEVELS * 3];
+    for (uint32_t k = 0; k < RAMP_LEVELS; ++k)
+        for (uint32_t c = 0; c < 3u; ++c) {
+            uint32_t a = palette[bg * 3u + c], b = palette[fg * 3u + c];
+            rgb[k * 3u + c] = (uint8_t)((a * (RAMP_LEVELS - 1u - k) + b * (k + 1u)) / RAMP_LEVELS);
+        }
+    sg_flush();
+    fnd_fb_clut_write(fbh, RAMP_FIRST + slot * RAMP_LEVELS, RAMP_LEVELS, rgb);
+    return RAMP_FIRST + slot * RAMP_LEVELS;
+}
+
+/* Text at (x, y) (the top of the line) in TrueType font `font`; bg is the color the text lies on. */
+static void sg_text_ttf(uint32_t font, const char *s, uint32_t len, int32_t x, int32_t y, uint32_t color,
+                        uint32_t bg, rect clip) {
+    const char *end = s + len;
+    uint32_t levels, base = ramp_get(color, bg, &levels);
+    while (s < end) {
+        uint32_t cp = utf8_next(&s);
+        font_glyph g;
+        if (cp > 0xFFFFu) cp = 0xFFFD;
+        if (cp <= 0x20u) {
+            x += font_advance(font, cp);
+            continue;
+        }
+        if (!font_glyph_get(font, cp, &g)) return;
+        if (g.w && x + g.xoff < clip.x + clip.w && x + g.xoff + g.w > clip.x) {
+            sg_reserve(7);
+            sg_set_color(base);
+            sg_put(FND_SGC_OP_BLIT | (levels << 16));
+            sg_put(g.src);
+            sg_put((uint32_t)g.h << 16 | g.w);
+            sg_put(g.stride);
+            sg_put((uint32_t)(x + g.xoff) & 0xFFFFu);
+            sg_put((uint32_t)(y + g.yoff) & 0xFFFFu);
+        }
+        x += g.adv;
+    }
+}
+
 /* Text at (x, y) with the SGC's Unifont: 8 pixels per cell, two cells for code points from U+0800 on (as
  * libgui's gui_text_width counts them). Glyphs outside [clip.x, clip.x + clip.w) are not sent. */
 static void sg_text(const char *s, uint32_t len, int32_t x, int32_t y, uint32_t color, rect clip) {
@@ -288,7 +358,7 @@ static uint32_t pool_alloc(uint32_t bytes) {
         }
         if (!moved) break;
     }
-    return start + bytes <= FND_SGC_TARGET_POOL_END ? start : 0;
+    return start + bytes <= FND_SGC_TARGET_POOL_END - font_atlas_bytes() ? start : 0;
 }
 
 /* ---- composition ---- */
@@ -422,6 +492,7 @@ static fnd_handle open_dev(const char *name, uint32_t flags) {
     return st >= 0 && (rep.flags & FND_MSG_XFER_HANDLE) ? rep.a3 : 0;
 }
 
+static void ensure_fonts(void);
 static fnd_status session_start(void) {
     if (session) return FND_OK;
     fbh = open_dev("dev.fb0", FND_OPEN_READ | FND_OPEN_WRITE);
@@ -437,6 +508,9 @@ static fnd_status session_start(void) {
         return FND_E_NO_MEDIA;
     }
     sg_n = 0;
+    ensure_fonts();
+    ramp_n = 0;
+    font_session_begin(sgch);
     if (inh) fnd_input_grab(inh, 1);
     session = 1;
     rect all = {0, 0, SW, SH};
@@ -447,6 +521,7 @@ static fnd_status session_start(void) {
 static void session_end(void) {
     if (!session) return;
     session = 0;
+    font_session_end();
     if (inh) fnd_close(inh); /* closing releases the grab */
     fnd_close(fbh); /* restores the console */
     fnd_close(sgch); /* resets the SGC */
@@ -722,6 +797,15 @@ static int32_t op_exec(uint32_t client, const fnd_recv *r) {
             sg_rect(cx, cy + c->h - 1, c->w, 1, c->color);
             sg_rect(cx, cy, 1, c->h, c->color);
             sg_rect(cx + c->w - 1, cy, 1, c->h, c->color);
+        } else if (c->op == GUI_OP_TEXT && c->reserved0 && font_metrics(c->reserved0, 0)) {
+            uint32_t bg = (m->a3 & GUIS_EXEC_CLEAR) ? (uint32_t)(m->a3 >> 8) & 0xFFu : GUIS_PAL_FACE;
+            for (uint32_t k = i; k-- > 0;) /* the topmost earlier rectangle that holds the text's origin */
+                if (cmds[k].op == GUI_OP_RECT && c->x >= cmds[k].x && c->y >= cmds[k].y &&
+                    c->x < cmds[k].x + cmds[k].w && c->y < cmds[k].y + cmds[k].h) {
+                    bg = cmds[k].color;
+                    break;
+                }
+            sg_text_ttf(c->reserved0, text + c->text_off, c->text_len, cx, cy, c->color, bg, sclip);
         } else if (c->op == GUI_OP_TEXT) {
             sg_text(text + c->text_off, c->text_len, cx, cy, c->color, sclip);
         }
@@ -821,6 +905,24 @@ static int handle(fnd_handle port, const fnd_recv *r, int32_t *result) {
             ++n;
         }
         reply(r->token, FND_OK, n, list, n * (uint32_t)sizeof list[0]);
+        return 1;
+    }
+    case GUIS_TEXT_METRICS: {
+        /* a0 = font (0: the Unifont), data = UTF-8 text. Reply a0 = width, a1 = line height, a2 = ascent. */
+        ensure_fonts();
+        uint32_t font = m->a0, width = 0;
+        int32_t ascent = 14, line = 16;
+        if (font) {
+            line = font_metrics(font, &ascent);
+            if (!line) { *result = FND_E_BAD_ARG; return 0; }
+        }
+        data[r->total < sizeof data ? r->total : sizeof data - 1u] = 0;
+        for (const char *p = (const char *)data; *p;) {
+            uint32_t cp = utf8_next(&p);
+            width += font ? (uint32_t)font_advance(font, cp > 0xFFFFu ? 0xFFFDu : cp) : (cp < 0x800 ? 8u : 16u);
+        }
+        fnd_msg msg = {FND_OK, 0, width, (uint32_t)line, (uint32_t)ascent, 0, 0, 0};
+        fnd_sys_ipc_reply(r->token, &msg);
         return 1;
     }
     case GUIS_WATCH:

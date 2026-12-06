@@ -276,6 +276,18 @@ int32_t sgc_call(struct fnd_proc *proc, const fnd_msg *m, fnd_msg *r, uint32_t c
         REG(CLIP_MIN) = m->a0;
         REG(CLIP_MAX) = m->a1;
         return FND_OK;
+    case FND_SGC_POOL_WRITE: {
+        uint8_t data[FND_IPC_MAX_DATA];
+        if (!(rights & FND_OPEN_WRITE)) return FND_E_ACCESS;
+        if (!m->len || m->len > sizeof data) return FND_E_BAD_ARG;
+        if (m->a0 < FND_SGC_TARGET_POOL || m->a0 > FND_SGC_TARGET_POOL_END ||
+            m->len > FND_SGC_TARGET_POOL_END - m->a0)
+            return FND_E_BAD_ARG;
+        if (bmc_vram_bytes() < FND_SGC_TARGET_POOL_END) return FND_E_NO_MEDIA;
+        mm_copy_from_user(data, proc, m->buf, m->len);
+        fb_vram_write(VRAM_ABS + m->a0, data, m->len);
+        return FND_OK;
+    }
     case FND_SGC_FLIP:
         /* Parked and retried by the IPC layer while the FIFO is not drained. */
         if (!(rights & FND_OPEN_WRITE)) return FND_E_ACCESS;

@@ -19,6 +19,8 @@ import slinkd  # noqa: E402
 CHANNEL_NAMES = ('LINK', 'CONSOLE', 'LOG', 'CNET', 'MONITOR', 'FILE', 'AUX', 'PERIPH')
 ROLE_NAMES = {slink.ROLE_BIOS: 'BIOS', slink.ROLE_FOUNDATION: 'Foundation'}
 LOG_LINES = 2000
+# The serial line itself (both modes), then SLINK's channels.
+LAMPS = ('UART', *CHANNEL_NAMES)
 DEFAULTS = {
     'port': '', 'baud': 3_000_000, 'slink': True, 'no_time': False,
     'term': 5760, 'aux': 5761, 'api': 5762, 'input': 5763,
@@ -80,6 +82,7 @@ class Manager:
         self.error = ''
         self.started = 0.0
         self.stopping = False
+        self.traffic = self._no_traffic()
         slinkd.log = self._daemon_log
 
     def _daemon_log(self, *args):
@@ -116,7 +119,31 @@ class Manager:
             self.thread.start()
             self.journal.add('gui', f'slinkd を起動しました ({self.config["port"]})')
 
+    @staticmethod
+    def _no_traffic():
+        """[TX, RX] counts: bytes on UART, frames on a channel. TX is host to board."""
+        return {name: [0, 0] for name in LAMPS}
+
     def _observe(self, daemon):
+        # A new table each start, so a stopped daemon cannot count into it.
+        traffic = self.traffic = self._no_traffic()
+        read, write = daemon.line.read, daemon.line.write
+
+        def line_read():
+            data = read()
+            traffic['UART'][1] += len(data)
+            return data
+
+        def line_write(data):
+            write(data)
+            traffic['UART'][0] += len(data)
+
+        def frame(direction, chan):
+            if chan < len(CHANNEL_NAMES):
+                traffic[CHANNEL_NAMES[chan]][direction == 'rx'] += 1
+
+        daemon.line.read, daemon.line.write = line_read, line_write
+        daemon.session.link.on_frame = frame
         log = daemon.session.on_log
 
         def board_log(payload):

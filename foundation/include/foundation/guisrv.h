@@ -17,6 +17,7 @@
 #define GUIS_LIST 0x8030u     /* data = guis_winfo[] of the decorated windows (bottom first); a0 = count */
 #define GUIS_WATCH 0x8031u    /* a0 = 1: this client gets GUIS_EV_WINDOWS whenever the window list changes; 0: stop */
 #define GUIS_ACTIVATE 0x8032u /* a0 = id of any decorated window: raise it and give it the focus */
+#define GUIS_TEXT_METRICS 0x8040u /* a0 = font id (0: Unifont, 1..4: /etc/gui.conf), data = UTF-8; a0 = width, a1 = line height, a2 = ascent (BAD_ARG: no such font) */
 #define GUIS_NEXT_EVENT 0x8020u /* a0 = 0 poll (WOULD_BLOCK when empty) or FND_FOREVER (wait); data = guis_event */
 
 /* Window flags (GUIS_CREATE a3 >> 16). A bare window has no decoration and never takes the focus; it is
@@ -119,6 +120,23 @@ static inline fnd_status guis_destroy(fnd_handle h, uint32_t id) {
 static inline fnd_status guis_move(fnd_handle h, uint32_t id, int32_t x, int32_t y) {
     uint32_t args[4] = {id, (uint32_t)x, (uint32_t)y, 0};
     return fnd_call(h, GUIS_MOVE, args, 0, 0, 0, 0, 0);
+}
+
+/* Width, line height and ascent in pixels of UTF-8 text in a font (0: the Unifont, 1..4: /etc/gui.conf; BAD_ARG
+ * for a font that is not loaded). Any of the outputs may be 0. Text drawn in a font sets gui_cmd.reserved0 to
+ * its id (the commands libgui records leave it 0). */
+static inline fnd_status guis_text_metrics(fnd_handle h, uint32_t font, const char *text, uint32_t *width,
+                                           uint32_t *line, uint32_t *ascent) {
+    uint32_t args[4] = {font, 0, 0, 0}, n = 0;
+    while (text[n]) ++n;
+    fnd_msg rep;
+    fnd_status st = fnd_call(h, GUIS_TEXT_METRICS, args, text, n, 0, 0, &rep);
+    if (st == FND_OK) {
+        if (width) *width = rep.a0;
+        if (line) *line = rep.a1;
+        if (ascent) *ascent = rep.a2;
+    }
+    return st;
 }
 
 /* timeout: 0 polls (FND_E_WOULD_BLOCK when empty), FND_FOREVER waits. */

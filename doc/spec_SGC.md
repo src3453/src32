@@ -118,9 +118,12 @@ reset時は`SURFACE_BASE`と`DISPLAY_BASE`が同じで、ダブルバッファ�
 | `0x14` | SCREEN_FILL | 1 word。現在の`RESOLUTION`の描画plane全体を現在のCLUT色で塗りつぶす |
 | `0x15` | ELLIPSE | 5 words。中心X、中心Y、X半径、Y半径。輪郭を描く |
 | `0x16` | FILL_ELLIPSE | 5 words。同じ引数で内部を塗りつぶす |
+| `0x17` | BLIT | 6 words。header bit23:16は階調数N(1〜64)、bit15:0は0。続く5 wordは複写元VRAM byte offset、`高さ<<16 \| 幅`、複写元stride(byte)、先X、先Y |
 | `0xFF` | NOP | 1 word。予約・整列用 |
 
 `GLYPH`の第2 wordはBMP code unitを格納し、bit31:16を0とする。第3/第4 wordはglyph左上pixelのsigned 16-bit X/Yで、各wordのbit31:16を0とする。glyph rowはVDP PCGと同じ読み取り専用GNU Unifont + Jiskan16 BMP CHR ROMを参照する（配置とfallbackはVDP仕様を参照）。現在の`SET_COLOR`色を前景色として使い、0-bitは透明、1-bitは前景色で描く。画面外pixelはclipする。8×16 glyphは16×16 slotの左側8 pixelを使う。未収録code unitとsurrogateはU+FFFD glyphを使う。描画は既存spriteの後、FIFO順に行う。
+
+`BLIT`はINDEX8面専用で、VRAM上の8-bitアルファ画像（1画素1 byte、行間は複写元stride）を描画面へ複写する。アルファ0の画素は書かず、それ以外は現在の`SET_COLOR`色Cをramp先頭として、画素値`a`に対し index = C + ((a × N) >> 8)（0〜N-1段）を書く。N=1なら単色マスク（a≥1でC）になる。ramp（C〜C+N-1）はCLUTに用意するのが呼び出し側の責任で、C+N>256、N=0または64超、幅・高さ0、stride<幅、複写元がVRAMを超える、RGBA8888面のときはFIFO_ERRORにして6 wordを消費する。先座標はsigned 16-bitでclipされる。複写元はVRAMの任意の位置でよい（描画面と重なる場合は行単位で読み出してから書く）。RTLのSGCには未実装で、`gpu_timing`の所要は見積もり（setup 8 + clip内の画素数）である。
 
 座標payload wordはbit31:16を0、bit15:0をsigned座標とする。三角形は各整数座標位置をsampleし、辺を含めて塗りつぶす。RECTで右下座標が左上以下の場合、または三角形の全頂点が一直線上の場合は何も描かず、FIFO_ERRORを記録する。未定義opcode、予約bit違反、コマンド途中でのFIFO clearはFIFO_ERRORをstickyに記録する。既知opcodeの不正コマンドはそのopcodeの宣言word数を消費し、後続の解釈を継続する。長さを定義していないopcodeはheader 1 wordのみを消費する。
 
