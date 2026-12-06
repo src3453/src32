@@ -48,6 +48,7 @@ pub mod devices {
     }
     pub mod vpu {
         pub mod vpu;
+        pub mod plane_raster;
     }
     pub mod pec {
         pub mod pec;

@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::devices::vpu::plane_raster;
 use crate::devices::gpu_timing::{
     CommandTimer, PixelShader, vpu_command_cycles, vpu_geometry_cycles, vpu_raster_cycles,
 };
@@ -128,6 +129,16 @@ impl Target {
         let rgb555 = rgb555_dither(rgba[..3].try_into().unwrap(), x, y);
         vram[index..index + 3].copy_from_slice(&rgb555);
         vram[index + 3] = rgba[3];
+    }
+
+    /// Stores a pixel the shader already quantized to RGB555 (no second dither).
+    fn write_quantized_pixel(&self, vram: &mut [u8], x: usize, y: usize, rgba: [u8; 4]) {
+        let (width, height) = self.size();
+        if x >= width || y >= height {
+            return;
+        }
+        let index = self.color_offset(x, y);
+        vram[index..index + 4].copy_from_slice(&rgba);
     }
 
     fn depth_bits(&self, vram: &[u8], x: usize, y: usize) -> u32 {
@@ -832,115 +843,81 @@ impl Vpu {
         mode: u32,
         flat_color: [f32; 4],
     ) {
-        let target = self.target;
-        let (vp_width, vp_height) = target.size();
-        let mut screen = [[0.0f32; 2]; 3];
-        let mut inv_w = [0.0; 3];
-        let mut depth = [0.0; 3];
-        for i in 0..3 {
-            let w = tri[i].position[3];
-            if w <= f32::EPSILON {
-                return;
+        let mut tri = tri;
+        if mode == 1 {
+            for vertex in &mut tri {
+                vertex.color = flat_color;
             }
-            inv_w[i] = 1.0 / w;
-            screen[i] = [
-                (tri[i].position[0] * inv_w[i] + 1.0) * vp_width as f32 * 0.5,
-                (1.0 - tri[i].position[1] * inv_w[i]) * vp_height as f32 * 0.5,
-            ];
-            depth[i] = tri[i].position[2] * inv_w[i];
         }
-        let edge = |a: usize, b: usize, x: f32, y: f32| {
-            (x - screen[a][0]) * (screen[b][1] - screen[a][1])
-                - (y - screen[a][1]) * (screen[b][0] - screen[a][0])
+        let texel = |x: u32, y: u32| -> u16 {
+            let i = (y as usize * width + x as usize) * 4;
+            (0..4).fold(0u16, |acc, c| acc << 4 | (data[i + c] / 17) as u16)
         };
-        let area = edge(0, 1, screen[2][0], screen[2][1]);
-        if area.abs() <= f32::EPSILON {
-            return;
-        }
-        let minx = screen
-            .iter()
-            .map(|p| p[0].floor() as i32)
-            .min()
-            .unwrap()
-            .max(0) as usize;
-        let maxx = screen
-            .iter()
-            .map(|p| p[0].ceil() as i32)
-            .max()
-            .unwrap()
-            .min(vp_width as i32 - 1);
-        let miny = screen
-            .iter()
-            .map(|p| p[1].floor() as i32)
-            .min()
-            .unwrap()
-            .max(0) as usize;
-        let maxy = screen
-            .iter()
-            .map(|p| p[1].ceil() as i32)
-            .max()
-            .unwrap()
-            .min(vp_height as i32 - 1);
-        if maxx < minx as i32 || maxy < miny as i32 {
-            return;
-        }
-        let bbox = (maxx as u64 - minx as u64 + 1) * (maxy as u64 - miny as u64 + 1);
-        let mut covered = 0u64;
-        for y in miny..=maxy as usize {
-            for x in minx..=maxx as usize {
-                let weights = [
-                    edge(1, 2, x as f32 + 0.5, y as f32 + 0.5),
-                    edge(2, 0, x as f32 + 0.5, y as f32 + 0.5),
-                    edge(0, 1, x as f32 + 0.5, y as f32 + 0.5),
-                ];
-                if !weights
-                    .iter()
-                    .all(|w| if area > 0.0 { *w >= 0.0 } else { *w <= 0.0 })
-                {
-                    continue;
-                }
-                covered += 1;
-                let b = weights.map(|w| w / area);
-                let z = b[0] * depth[0] + b[1] * depth[1] + b[2] * depth[2];
-                if z < 0.0 || z > 1.0 || z >= f32::from_bits(target.depth_bits(mem, x, y)) {
-                    continue;
-                }
-                target.set_depth_bits(mem, x, y, z.to_bits());
-                let interp = |f: fn(ClipVertex) -> [f32; 2]| {
-                    std::array::from_fn::<_, 2, _>(|c| (0..3).map(|i| b[i] * f(tri[i])[c]).sum())
-                };
-                let uv: [f32; 2] = interp(|v| v.uv);
-                let c: [f32; 4] = if mode == 1 {
-                    flat_color
-                } else {
-                    std::array::from_fn(|ch| {
-                        (0..3)
-                            .map(|i| b[i] * tri[i].color[ch])
-                            .sum::<f32>()
-                            .clamp(0.0, 1.0)
-                    })
-                };
-                let tx = (uv[0] * width as f32)
-                    .floor()
-                    .clamp(0.0, (width - 1) as f32) as usize;
-                let ty = (uv[1] * height as f32)
-                    .floor()
-                    .clamp(0.0, (height - 1) as f32) as usize;
-                let ti = (ty * width + tx) * 4;
-                let rgba: [u8; 4] = std::array::from_fn(|ch| {
-                    let t = data[ti + ch] as f32 / 255.0;
-                    let v = if mode == 0 { t } else { t * c[ch] };
-                    (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
-                });
-                target.write_pixel(mem, x, y, rgba);
-            }
-        }
+        let config = plane_raster::Config {
+            shading_mode: mode,
+            textured: true,
+            tex_width: width as u32,
+            tex_height: height as u32,
+            screen_width: 0,
+            screen_height: 0,
+        };
         let shader = if mode == 2 {
             PixelShader::TexturedGouraud
         } else {
             PixelShader::Textured
         };
-        self.work_cycles += vpu_raster_cycles(shader, bbox, covered);
+        self.shade_triangle(mem, tri, config, &texel, shader);
+    }
+
+    /// Runs the RTL integer shader model (`plane_raster`) on a clipped triangle
+    /// and writes its pixels through the depth test.
+    fn shade_triangle(
+        &mut self,
+        mem: &mut [u8],
+        tri: [ClipVertex; 3],
+        mut config: plane_raster::Config,
+        texel: &dyn Fn(u32, u32) -> u16,
+        shader: PixelShader,
+    ) {
+        let target = self.target;
+        let (vp_width, vp_height) = target.size();
+        config.screen_width = vp_width as i64;
+        config.screen_height = vp_height as i64;
+        let q16 = |value: f32| (value * 65536.0).round() as i32;
+        let mut words = [0i32; 30];
+        for (i, vertex) in tri.iter().enumerate() {
+            let w = vertex.position[3];
+            if w <= f32::EPSILON {
+                return;
+            }
+            let inv_w = 1.0 / w;
+            let o = i * 10;
+            words[o] = q16((vertex.position[0] * inv_w + 1.0) * (vp_width as f32 * 0.5));
+            words[o + 1] = q16((1.0 - vertex.position[1] * inv_w) * (vp_height as f32 * 0.5));
+            words[o + 2] = q16(vertex.position[2] * inv_w);
+            words[o + 3] = q16(inv_w);
+            for c in 0..4 {
+                words[o + 4 + c] = q16(vertex.color[c]);
+            }
+            words[o + 8] = q16(vertex.uv[0]);
+            words[o + 9] = q16(vertex.uv[1]);
+        }
+        let raster = plane_raster::rasterize(&words, &config, texel);
+        if raster.error {
+            self.status |= 1 << 3;
+        }
+        for pixel in &raster.pixels {
+            let (x, y) = (pixel.x as usize, pixel.y as usize);
+            let z = pixel.depth as f32 / 65536.0;
+            if z < 0.0 || z > 1.0 || z >= f32::from_bits(target.depth_bits(mem, x, y)) {
+                continue;
+            }
+            target.set_depth_bits(mem, x, y, z.to_bits());
+            target.write_quantized_pixel(mem, x, y, pixel.rgba);
+        }
+        if raster.bbox > 0 {
+            self.work_cycles += vpu_raster_cycles(shader, raster.bbox, raster.pixels.len() as u64);
+        }
     }
 
     fn draw_transformed_triangle_impl(&mut self, mem: &mut [u8], p: &[u32], has_normal: bool) {
@@ -1050,110 +1027,32 @@ impl Vpu {
         tri: [ClipVertex; 3],
         flat: Option<[f32; 4]>,
     ) {
-        let target = self.target;
-        let (vp_width, vp_height) = target.size();
-        let mut screen = [[0.0f32; 2]; 3];
-        let mut inv_w = [0.0f32; 3];
-        let mut depth = [0.0f32; 3];
-        for i in 0..3 {
-            let w = tri[i].position[3];
-            if w <= f32::EPSILON {
-                return;
+        let mut tri = tri;
+        if let Some(color) = flat {
+            for vertex in &mut tri {
+                vertex.color = color;
             }
-            inv_w[i] = 1.0 / w;
-            screen[i] = [
-                (tri[i].position[0] * inv_w[i] + 1.0) * (vp_width as f32 * 0.5),
-                (1.0 - tri[i].position[1] * inv_w[i]) * (vp_height as f32 * 0.5),
-            ];
-            depth[i] = tri[i].position[2] * inv_w[i];
         }
-        let edge = |a: usize, b: usize, x: f32, y: f32| {
-            (x - screen[a][0]) * (screen[b][1] - screen[a][1])
-                - (y - screen[a][1]) * (screen[b][0] - screen[a][0])
+        let config = plane_raster::Config {
+            shading_mode: u32::from(flat.is_none()),
+            textured: false,
+            tex_width: 0,
+            tex_height: 0,
+            screen_width: 0,
+            screen_height: 0,
         };
-        let area = edge(0, 1, screen[2][0], screen[2][1]);
-        if area.abs() <= f32::EPSILON {
-            return;
-        }
-        let min_x = screen
-            .iter()
-            .map(|p| p[0].floor() as i32)
-            .min()
-            .unwrap()
-            .max(0) as usize;
-        let max_x = screen
-            .iter()
-            .map(|p| p[0].ceil() as i32)
-            .max()
-            .unwrap()
-            .min(vp_width as i32 - 1);
-        let min_y = screen
-            .iter()
-            .map(|p| p[1].floor() as i32)
-            .min()
-            .unwrap()
-            .max(0) as usize;
-        let max_y = screen
-            .iter()
-            .map(|p| p[1].ceil() as i32)
-            .max()
-            .unwrap()
-            .min(vp_height as i32 - 1);
-        if max_x < min_x as i32 || max_y < min_y as i32 {
-            return;
-        }
-        let bbox = (max_x as u64 - min_x as u64 + 1) * (max_y as u64 - min_y as u64 + 1);
-        let mut covered = 0u64;
-        for y in min_y..=max_y as usize {
-            for x in min_x..=max_x as usize {
-                let px = x as f32 + 0.5;
-                let py = y as f32 + 0.5;
-                let weights = [edge(1, 2, px, py), edge(2, 0, px, py), edge(0, 1, px, py)];
-                let inside = if area > 0.0 {
-                    weights.iter().all(|weight| *weight >= 0.0)
-                } else {
-                    weights.iter().all(|weight| *weight <= 0.0)
-                };
-                if !inside {
-                    continue;
-                }
-                covered += 1;
-                let bary = weights.map(|weight| weight / area);
-                let z = bary[0] * depth[0] + bary[1] * depth[1] + bary[2] * depth[2];
-                if z < 0.0 || z > 1.0 || z >= f32::from_bits(target.depth_bits(mem, x, y)) {
-                    continue;
-                }
-                target.set_depth_bits(mem, x, y, z.to_bits());
-                let color = if let Some(flat_color) = flat {
-                    flat_color
-                } else {
-                    let denominator = bary[0] * inv_w[0] + bary[1] * inv_w[1] + bary[2] * inv_w[2];
-                    if denominator.abs() <= f32::EPSILON {
-                        continue;
-                    }
-                    std::array::from_fn(|channel| {
-                        (bary[0] * tri[0].color[channel] * inv_w[0]
-                            + bary[1] * tri[1].color[channel] * inv_w[1]
-                            + bary[2] * tri[2].color[channel] * inv_w[2])
-                            / denominator
-                    })
-                };
-                let rgba = color.map(|value| (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
-                target.write_pixel(mem, x, y, rgba);
-            }
-        }
         let shader = if flat.is_some() {
             PixelShader::Flat
         } else {
             PixelShader::Gouraud
         };
-        self.work_cycles += vpu_raster_cycles(shader, bbox, covered);
+        self.shade_triangle(mem, tri, config, &|_, _| 0, shader);
     }
 }
 
 /// Quantizes RGB888 to RGB555 with a screen-anchored 4x4 Bayer pattern, then
 /// expands the 5-bit channels back to 8-bit values for the VDP compositor.
-fn rgb555_dither(rgb: [u8; 3], x: usize, y: usize) -> [u8; 3] {
+pub(crate) fn rgb555_dither(rgb: [u8; 3], x: usize, y: usize) -> [u8; 3] {
     const BAYER_4X4: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
     let threshold = BAYER_4X4[y & 3][x & 3] as u32;
     rgb.map(|channel| {
@@ -1505,7 +1404,7 @@ mod texture_tests {
     fn textured_triangle_samples_rgba_and_unknown_id_errors() {
         let mut vpu = new_vpu();
         vpu.textures
-            .insert(4, (1, 1, Arc::from(vec![200, 100, 50, 255])));
+            .insert(4, (1, 1, Arc::from(vec![204, 102, 51, 255])));
         let screen = [[20.0, 20.0], [100.0, 20.0], [20.0, 100.0]];
         let tri = std::array::from_fn(|i| ClipVertex {
             position: [
@@ -1530,7 +1429,9 @@ mod texture_tests {
             0,
             [1.0; 4],
         );
-        assert_eq!(vpu.pixel(30, 30), (206, 107, 49, 255));
+        // Uploaded texels are RGBA4444 nibbles expanded to bytes (204 = 12 * 17, ...).
+        let [r, g, b] = rgb555_dither([204, 102, 51], 30, 30);
+        assert_eq!(vpu.pixel(30, 30), (r, g, b, 255));
         let mut command = vec![99, 0];
         command.extend([0, 0, 0, 0, 0, 0xffff_ffff].repeat(3));
         send(&mut vpu, 0x18, &command);
@@ -1559,11 +1460,13 @@ mod texture_tests {
             tri,
             1,
             1,
-            &[200, 100, 50, 255],
+            &[204, 102, 51, 255],
             2,
             [1.0; 4],
         );
-        assert_eq!(vpu.pixel(30, 30), (107, 49, 25, 127));
+        // Texel 204,102,51 modulated by 0.5 (alpha 255 * 0.5 rounds to 128).
+        let [r, g, b] = rgb555_dither([102, 51, 26], 30, 30);
+        assert_eq!(vpu.pixel(30, 30), (r, g, b, 128));
     }
 
     #[test]

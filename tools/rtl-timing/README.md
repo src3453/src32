@@ -4,7 +4,7 @@
 
 ```powershell
 python tools/rtl-timing/measure_sgc.py --json tools/rtl-timing/results/sgc.json   # SGC のコマンド
-python tools/rtl-timing/measure_vpu.py --json tools/rtl-timing/results/vpu.json   # VPU のラスタ・T&L・状態コマンド
+python tools/rtl-timing/measure_vpu.py --plane --json tools/rtl-timing/results/vpu.json   # VPU のラスタ（平面方程式）・T&L・状態コマンド。--plane なしは旧 vpu_shaded_raster
 cargo test --lib gpu_timing                                                       # 式と JSON の一致
 ```
 

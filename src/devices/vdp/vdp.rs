@@ -1229,8 +1229,12 @@ mod tests {
             0x1200_000b, 0, 0, 0, 10, 0, 0, 0, 10, 0, 0x00ff_0000, 255,
         ];
         vpu_push(&mut bus, &triangle);
-        // 11 x 11 bounding box, 66 covered pixels at 157 cycles each.
-        let total = 6 + (121 - 66) + 66 * 157;
+        // 11 x 11 bounding box, 66 covered pixels.
+        let total = crate::devices::gpu_timing::vpu_raster_cycles(
+            crate::devices::gpu_timing::PixelShader::Flat,
+            121,
+            66,
+        );
         assert!(vpu_busy(&mut bus));
         bus.advance_system_cycles(total - 1);
         assert!(vpu_busy(&mut bus));

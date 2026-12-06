@@ -5,7 +5,7 @@
    "mode": "flat",
    "size": 4,
    "bbox": 25,
-   "cycles": 1591,
+   "cycles": 178,
    "pixels": 10,
    "error": 0
   },
@@ -14,7 +14,7 @@
    "mode": "gouraud",
    "size": 4,
    "bbox": 25,
-   "cycles": 4671,
+   "cycles": 335,
    "pixels": 10,
    "error": 0
   },
@@ -23,7 +23,7 @@
    "mode": "tex_modulate",
    "size": 4,
    "bbox": 25,
-   "cycles": 3371,
+   "cycles": 208,
    "pixels": 10,
    "error": 0
   },
@@ -32,7 +32,7 @@
    "mode": "tex_decal",
    "size": 4,
    "bbox": 25,
-   "cycles": 3371,
+   "cycles": 208,
    "pixels": 10,
    "error": 0
   },
@@ -41,7 +41,7 @@
    "mode": "tex_gouraud",
    "size": 4,
    "bbox": 25,
-   "cycles": 3811,
+   "cycles": 228,
    "pixels": 10,
    "error": 0
   },
@@ -50,7 +50,7 @@
    "mode": "flat",
    "size": 8,
    "bbox": 81,
-   "cycles": 5703,
+   "cycles": 338,
    "pixels": 36,
    "error": 0
   },
@@ -59,7 +59,7 @@
    "mode": "gouraud",
    "size": 8,
    "bbox": 81,
-   "cycles": 16791,
+   "cycles": 807,
    "pixels": 36,
    "error": 0
   },
@@ -68,7 +68,7 @@
    "mode": "tex_modulate",
    "size": 8,
    "bbox": 81,
-   "cycles": 12111,
+   "cycles": 420,
    "pixels": 36,
    "error": 0
   },
@@ -77,7 +77,7 @@
    "mode": "tex_decal",
    "size": 8,
    "bbox": 81,
-   "cycles": 12111,
+   "cycles": 420,
    "pixels": 36,
    "error": 0
   },
@@ -86,7 +86,7 @@
    "mode": "tex_gouraud",
    "size": 8,
    "bbox": 81,
-   "cycles": 13695,
+   "cycles": 440,
    "pixels": 36,
    "error": 0
   },
@@ -95,7 +95,7 @@
    "mode": "flat",
    "size": 16,
    "bbox": 289,
-   "cycles": 21511,
+   "cycles": 946,
    "pixels": 136,
    "error": 0
   },
@@ -104,7 +104,7 @@
    "mode": "gouraud",
    "size": 16,
    "bbox": 289,
-   "cycles": 63399,
+   "cycles": 2615,
    "pixels": 136,
    "error": 0
   },
@@ -113,7 +113,7 @@
    "mode": "tex_modulate",
    "size": 16,
    "bbox": 289,
-   "cycles": 45719,
+   "cycles": 1228,
    "pixels": 136,
    "error": 0
   },
@@ -122,7 +122,7 @@
    "mode": "tex_decal",
    "size": 16,
    "bbox": 289,
-   "cycles": 45719,
+   "cycles": 1228,
    "pixels": 136,
    "error": 0
   },
@@ -131,7 +131,7 @@
    "mode": "tex_gouraud",
    "size": 16,
    "bbox": 289,
-   "cycles": 51703,
+   "cycles": 1248,
    "pixels": 136,
    "error": 0
   },
@@ -140,7 +140,7 @@
    "mode": "flat",
    "size": 32,
    "bbox": 1089,
-   "cycles": 83463,
+   "cycles": 3314,
    "pixels": 528,
    "error": 0
   },
@@ -149,7 +149,7 @@
    "mode": "gouraud",
    "size": 32,
    "bbox": 1089,
-   "cycles": 246087,
+   "cycles": 9687,
    "pixels": 528,
    "error": 0
   },
@@ -158,7 +158,7 @@
    "mode": "tex_modulate",
    "size": 32,
    "bbox": 1089,
-   "cycles": 177447,
+   "cycles": 4380,
    "pixels": 528,
    "error": 0
   },
@@ -167,7 +167,7 @@
    "mode": "tex_decal",
    "size": 32,
    "bbox": 1089,
-   "cycles": 177447,
+   "cycles": 4380,
    "pixels": 528,
    "error": 0
   },
@@ -176,7 +176,7 @@
    "mode": "tex_gouraud",
    "size": 32,
    "bbox": 1089,
-   "cycles": 200679,
+   "cycles": 4400,
    "pixels": 528,
    "error": 0
   },
@@ -185,7 +185,7 @@
    "mode": "flat",
    "size": 64,
    "bbox": 4225,
-   "cycles": 328711,
+   "cycles": 12658,
    "pixels": 2080,
    "error": 0
   },
@@ -194,7 +194,7 @@
    "mode": "gouraud",
    "size": 64,
    "bbox": 4225,
-   "cycles": 969351,
+   "cycles": 37655,
    "pixels": 2080,
    "error": 0
   },
@@ -203,7 +203,7 @@
    "mode": "tex_modulate",
    "size": 64,
    "bbox": 4225,
-   "cycles": 698951,
+   "cycles": 16828,
    "pixels": 2080,
    "error": 0
   },
@@ -212,7 +212,7 @@
    "mode": "tex_decal",
    "size": 64,
    "bbox": 4225,
-   "cycles": 698951,
+   "cycles": 16828,
    "pixels": 2080,
    "error": 0
   },
@@ -221,7 +221,7 @@
    "mode": "tex_gouraud",
    "size": 64,
    "bbox": 4225,
-   "cycles": 790471,
+   "cycles": 16848,
    "pixels": 2080,
    "error": 0
   },
@@ -238,67 +238,67 @@
  "geometry": [
   {
    "label": "gouraud_identity",
-   "cycles": 15284,
+   "cycles": 15092,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "flat_identity",
-   "cycles": 15316,
+   "cycles": 15124,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "model_scale_translate",
-   "cycles": 15284,
+   "cycles": 15092,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "view_rotation",
-   "cycles": 15284,
+   "cycles": 15092,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "projection_varying_w",
-   "cycles": 15284,
+   "cycles": 15092,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "clip_0_-1.5",
-   "cycles": 18444,
+   "cycles": 18156,
    "vertices": 4,
    "error": 0
   },
   {
    "label": "clip_0_1.5",
-   "cycles": 18091,
+   "cycles": 17803,
    "vertices": 4,
    "error": 0
   },
   {
    "label": "clip_1_-1.5",
-   "cycles": 17735,
+   "cycles": 17447,
    "vertices": 4,
    "error": 0
   },
   {
    "label": "clip_1_1.5",
-   "cycles": 15945,
+   "cycles": 15721,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "clip_2_-0.5",
-   "cycles": 17014,
+   "cycles": 16726,
    "vertices": 4,
    "error": 0
   },
   {
    "label": "clip_2_1.5",
-   "cycles": 16649,
+   "cycles": 16361,
    "vertices": 4,
    "error": 0
   },
@@ -310,85 +310,85 @@
   },
   {
    "label": "point_light_specular_0",
-   "cycles": 22789,
+   "cycles": 21781,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "point_light_specular_1",
-   "cycles": 27434,
+   "cycles": 25946,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "inverse_transpose_nonuniform_scale",
-   "cycles": 27450,
+   "cycles": 25962,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "eight_lights",
-   "cycles": 64415,
+   "cycles": 58895,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "textured_lighting_0",
-   "cycles": 22856,
+   "cycles": 21848,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "textured_lighting_1",
-   "cycles": 27450,
+   "cycles": 25962,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "textured_non_power_of_two",
-   "cycles": 15284,
+   "cycles": 15092,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "textured_none_non_power_of_two",
-   "cycles": 15284,
+   "cycles": 15092,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "tiny_normal_rescaled",
-   "cycles": 27438,
+   "cycles": 25950,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "distant_point_light_rescaled",
-   "cycles": 27446,
+   "cycles": 25958,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "zero_normal_fallback",
-   "cycles": 25703,
+   "cycles": 24503,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "gouraud_textured_left_clip",
-   "cycles": 22527,
+   "cycles": 21807,
    "vertices": 4,
    "error": 0
   },
   {
    "label": "gouraud_near_clip",
-   "cycles": 16982,
+   "cycles": 16694,
    "vertices": 4,
    "error": 0
   },
   {
    "label": "overbright_gouraud_clamp_after_interpolation",
-   "cycles": 27434,
+   "cycles": 25946,
    "vertices": 3,
    "error": 0
   },
@@ -406,73 +406,73 @@
   },
   {
    "label": "lights_gouraud_1",
-   "cycles": 27434,
+   "cycles": 25946,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "lights_gouraud_2",
-   "cycles": 32645,
+   "cycles": 30581,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "lights_gouraud_3",
-   "cycles": 37856,
+   "cycles": 35216,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "lights_gouraud_4",
-   "cycles": 43067,
+   "cycles": 39851,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "lights_gouraud_6",
-   "cycles": 53489,
+   "cycles": 49121,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "lights_gouraud_8",
-   "cycles": 63911,
+   "cycles": 58391,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "lights_flat_1",
-   "cycles": 22789,
+   "cycles": 21781,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "lights_flat_2",
-   "cycles": 24526,
+   "cycles": 23326,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "lights_flat_3",
-   "cycles": 26263,
+   "cycles": 24871,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "lights_flat_4",
-   "cycles": 28000,
+   "cycles": 26416,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "lights_flat_6",
-   "cycles": 31474,
+   "cycles": 29506,
    "vertices": 3,
    "error": 0
   },
   {
    "label": "lights_flat_8",
-   "cycles": 34948,
+   "cycles": 32596,
    "vertices": 3,
    "error": 0
   }

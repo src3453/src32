@@ -46,7 +46,7 @@ def geo_cases():
             cases.append((f'lights_{tag}_{k}', m))
     return cases
 
-def run(tex_ack, out):
+def run(tex_ack, out, plane=False):
     out.mkdir(parents=True, exist_ok=True)
     sc = shade_cases(); gc = geo_cases()
     (out / 'shade_cases.hex').write_text(''.join(f'{w & 0xffffffff:08x}\n' for c in sc for w in c['words']))
@@ -54,10 +54,14 @@ def run(tex_ack, out):
         (out / f'geo_{i}.hex').write_text(''.join(f'{(v + 2**32) % 2**32:08x}\n' for v in (list(m) + [0] * 2048)[:2048]))
     env = dict(os.environ, PATH=os.pathsep.join([str(OSS / 'bin'), str(OSS / 'lib'), os.environ['PATH']]))
     sim = out / 'vpu.vvp'
+    shader = 'vpu_plane_raster.sv' if plane else 'vpu_shaded_raster.sv'
     srcs = [RTL / 'soc' / f for f in ('vpu_geometry.sv', 'vpu_geometry_ram.sv', 'vpu_math.sv', 'vpu_unsigned_div.sv',
-                                      'vpu_raster.sv', 'vpu_shaded_raster.sv', 'vpu_rgb555.sv')]
-    subprocess.run([tool('iverilog'), '-g2012', '-I', RTL / 'soc', '-s', 'tb_vpu_timing', '-o', sim, *srcs,
-                    Path(__file__).parent / 'tb_vpu_timing.sv'], check=True, env=env)
+                                      'vpu_raster.sv', shader, 'vpu_rgb555.sv')]
+    tb = Path(__file__).parent / 'tb_vpu_timing.sv'
+    if plane:  # same testbench, plane-equation shader
+        tb = out / 'tb_vpu_timing_plane.sv'
+        tb.write_text((Path(__file__).parent / 'tb_vpu_timing.sv').read_text().replace('vpu_shaded_raster shade', 'vpu_plane_raster shade'))
+    subprocess.run([tool('iverilog'), '-g2012', '-I', RTL / 'soc', '-s', 'tb_vpu_timing', '-o', sim, *srcs, tb], check=True, env=env)
     subprocess.run([tool('vvp'), '-n', sim, f'+out={out.as_posix()}', f'+ngeo={len(gc)}', f'+nshade={len(sc)}',
                     f'+tex_ack={tex_ack}'], check=True, env=env)
     state = subprocess.run([tool('iverilog'), '-g2012', '-s', 'tb_vpu_state_timing', '-o', out / 'state.vvp',
@@ -82,8 +86,9 @@ if __name__ == '__main__':
     ap.add_argument('--tex-ack', type=int, default=1)
     ap.add_argument('--out', type=Path, default=Path('build/vpu'))
     ap.add_argument('--json', type=Path)
+    ap.add_argument('--plane', action='store_true', help='measure vpu_plane_raster instead of vpu_shaded_raster')
     a = ap.parse_args()
-    r = run(a.tex_ack, a.out)
+    r = run(a.tex_ack, a.out, a.plane)
     for k in ('shade', 'geometry', 'state'):
         for row in r[k]: print(row)
     if a.json: a.json.write_text(json.dumps(r, indent=1))

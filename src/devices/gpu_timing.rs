@@ -153,28 +153,39 @@ pub enum PixelShader {
     TexturedGouraud,
 }
 
-const VPU_RASTER_SETUP: u64 = 6;
-/// Cycles per covered pixel: two 64-bit barycentric divisions, the perspective
-/// correction and the attribute interpolation of the shader.
+/// Per-triangle setup of the plane-equation shader: six divisions for the
+/// barycentric start values and gradients, then the plane coefficients.
+const fn vpu_setup_cycles(shader: PixelShader) -> u64 {
+    match shader {
+        PixelShader::Flat => 113,
+        PixelShader::Gouraud => 150,
+        PixelShader::Textured => 123,
+        PixelShader::TexturedGouraud => 143,
+    }
+}
+
+/// Cycles per covered pixel: the planes advance by addition, so only Gouraud's
+/// perspective divide (four 4-bit-per-clock dividers, 8 cycles, in parallel) and the texel fetch cost time.
 const fn vpu_pixel_cycles(shader: PixelShader) -> u64 {
     match shader {
-        PixelShader::Flat => 157,
-        PixelShader::Gouraud => 465,
-        PixelShader::Textured => 335,
-        PixelShader::TexturedGouraud => 379,
+        PixelShader::Flat => 5,
+        PixelShader::Gouraud => 17,
+        PixelShader::Textured => 7,
+        PixelShader::TexturedGouraud => 7,
     }
 }
 
 /// Cycles to rasterize one screen-space triangle: setup, one cycle for every
 /// pixel of the clipped bounding box that is not covered, and the shader for
-/// every covered pixel (before the depth test).
+/// every covered pixel (before the depth test). A triangle outside the screen
+/// or with no area only costs the coverage setup.
 pub fn vpu_raster_cycles(shader: PixelShader, bbox: u64, covered: u64) -> u64 {
-    VPU_RASTER_SETUP + bbox.saturating_sub(covered) + covered * vpu_pixel_cycles(shader)
+    vpu_setup_cycles(shader) + bbox.saturating_sub(covered) + covered * vpu_pixel_cycles(shader)
 }
 
-const VPU_GEOMETRY_UNLIT: u64 = 15284;
-const VPU_GEOMETRY_LIT_GOURAUD: (u64, u64) = (22223, 5211);
-const VPU_GEOMETRY_LIT_FLAT: (u64, u64) = (21052, 1737);
+const VPU_GEOMETRY_UNLIT: u64 = 15092;
+const VPU_GEOMETRY_LIT_GOURAUD: (u64, u64) = (21311, 4635);
+const VPU_GEOMETRY_LIT_FLAT: (u64, u64) = (20236, 1545);
 /// Mean of the measured plane cases (+0.7k..+3.2k) for a clipped polygon with 4 or more vertices.
 const VPU_GEOMETRY_CLIPPED: u64 = 2200;
 const VPU_GEOMETRY_REJECTED: u64 = 8385;
