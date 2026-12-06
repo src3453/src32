@@ -58,6 +58,12 @@ pub struct Sgc {
     display_base: u32,
     /// SURFACE_FORMAT: false = RGBA8888, true = INDEX8 (0 transparent).
     index8: bool,
+    /// SURFACE_WIDTH / SURFACE_HEIGHT / SURFACE_STRIDE (0 = default) and the clip rectangle.
+    surface_width: u32,
+    surface_height: u32,
+    surface_stride: u32,
+    clip_min: u32,
+    clip_max: u32,
 }
 
 impl Sgc {
@@ -77,6 +83,11 @@ impl Sgc {
             surface_base: SGC_DEFAULT_SURFACE_BASE,
             display_base: SGC_DEFAULT_SURFACE_BASE,
             index8: false,
+            surface_width: 0,
+            surface_height: 0,
+            surface_stride: 0,
+            clip_min: 0,
+            clip_max: u32::MAX,
         }
     }
 
@@ -128,6 +139,56 @@ impl Sgc {
         (start % 4 == 0 && end <= vram_len).then_some(start..end)
     }
 
+    /// (width, height, stride) of the command surface in pixels.
+    fn draw_geometry(&self) -> (i32, i32, i32) {
+        let width = if self.surface_width != 0 {
+            self.surface_width as i32
+        } else {
+            self.frame_width()
+        };
+        let height = if self.surface_height != 0 {
+            self.surface_height as i32
+        } else {
+            self.frame_height()
+        };
+        let stride = if self.surface_stride != 0 {
+            self.surface_stride as i32
+        } else {
+            width
+        };
+        (width, height, stride)
+    }
+
+    /// Whether the command surface geometry is consistent (stride covers the width).
+    fn draw_geometry_valid(&self) -> bool {
+        let (width, _, stride) = self.draw_geometry();
+        stride >= width
+    }
+
+    /// The effective clip: CLIP_MIN..CLIP_MAX intersected with the surface.
+    fn clip(&self) -> Clip {
+        let (width, height, stride) = self.draw_geometry();
+        Clip {
+            stride,
+            x0: ((self.clip_min & 0xffff) as i32).min(width),
+            y0: ((self.clip_min >> 16) as i32).min(height),
+            x1: ((self.clip_max & 0xffff) as i32).min(width),
+            y1: ((self.clip_max >> 16) as i32).min(height),
+        }
+    }
+
+    /// Byte range of the command surface, or `None` if the geometry is
+    /// invalid, unaligned, or outside VRAM.
+    fn draw_range(&self, vram_len: usize) -> Option<std::ops::Range<usize>> {
+        if !self.draw_geometry_valid() {
+            return None;
+        }
+        let (_, height, stride) = self.draw_geometry();
+        let start = self.surface_base as usize;
+        let end = start.checked_add((stride * height) as usize * self.bytes_per_pixel())?;
+        (start % 4 == 0 && end <= vram_len).then_some(start..end)
+    }
+
     fn bytes_per_pixel(&self) -> usize {
         if self.index8 {
             1
@@ -146,10 +207,11 @@ impl Sgc {
 
     fn clear_surface(&self) {
         let mut vram = self.vram.borrow_mut();
-        for base in [self.surface_base, self.display_base] {
-            if let Some(range) = self.surface_range(base, vram.len()) {
-                vram[range].fill(0);
-            }
+        if let Some(range) = self.draw_range(vram.len()) {
+            vram[range].fill(0);
+        }
+        if let Some(range) = self.surface_range(self.display_base, vram.len()) {
+            vram[range].fill(0);
         }
     }
 
@@ -291,17 +353,16 @@ impl Sgc {
     }
 
     fn execute_fifo(&self) {
-        let width = self.frame_width();
-        let height = self.frame_height();
         let mut fifo = self.fifo.borrow_mut();
         let mut vram = self.vram.borrow_mut();
-        let range = self.surface_range(self.surface_base, vram.len());
+        let range = self.draw_range(vram.len());
         // With an invalid SURFACE_BASE the commands are consumed and their
         // pixels are discarded.
         let mut discarded = Vec::new();
         if range.is_none() && !fifo.is_empty() {
             self.set_error(STATUS_INVALID_CONFIG);
-            discarded = vec![0; (width * height) as usize * self.bytes_per_pixel()];
+            let (_, height, stride) = self.draw_geometry();
+            discarded = vec![0; (stride.max(0) * height) as usize * self.bytes_per_pixel()];
         }
         loop {
             let Some(&header) = fifo.front() else { break };
@@ -414,17 +475,17 @@ impl Sgc {
         discarded: &mut [u8],
         paint: Paint,
     ) -> bool {
-        let (width, height) = (self.frame_width(), self.frame_height());
+        let clip = self.clip();
         if self.index8 {
             let color = self.color_index.get();
             let pixels = match range {
                 Some(range) => &mut vram[range.clone()],
                 None => discarded,
             };
-            paint.run(pixels, width, height, color)
+            paint.run(pixels, clip, color)
         } else {
             let color = color_rgba(vram, self.color_index.get());
-            paint.run(surface(vram, range, discarded), width, height, color)
+            paint.run(surface(vram, range, discarded), clip, color)
         }
     }
 
@@ -452,6 +513,11 @@ impl Sgc {
             0x2c => self.surface_base,
             0x30 => self.display_base,
             0x34 => self.index8 as u32,
+            0x38 => self.surface_width,
+            0x3c => self.surface_height,
+            0x40 => self.surface_stride,
+            0x44 => self.clip_min,
+            0x48 => self.clip_max,
             _ => 0,
         };
         let shift = (3 - (addr & 3)) * 8;
@@ -528,6 +594,11 @@ impl Sgc {
             }
             0x2c => Self::write_u32_byte(&mut self.surface_base, addr, value),
             0x30 => Self::write_u32_byte(&mut self.display_base, addr, value),
+            0x38 => Self::write_u32_byte(&mut self.surface_width, addr, value),
+            0x3c => Self::write_u32_byte(&mut self.surface_height, addr, value),
+            0x40 => Self::write_u32_byte(&mut self.surface_stride, addr, value),
+            0x44 => Self::write_u32_byte(&mut self.clip_min, addr, value),
+            0x48 => Self::write_u32_byte(&mut self.clip_max, addr, value),
             0x34 => {
                 if addr & 3 != 3 {
                     if value != 0 {
@@ -583,6 +654,11 @@ impl Sgc {
         self.surface_base = SGC_DEFAULT_SURFACE_BASE;
         self.display_base = SGC_DEFAULT_SURFACE_BASE;
         self.index8 = false;
+        self.surface_width = 0;
+        self.surface_height = 0;
+        self.surface_stride = 0;
+        self.clip_min = 0;
+        self.clip_max = u32::MAX;
         self.clear_surface();
     }
 
@@ -601,14 +677,14 @@ enum Paint {
 }
 
 impl Paint {
-    fn run<P: Copy>(self, pixels: &mut [P], width: i32, height: i32, color: P) -> bool {
+    fn run<P: Copy>(self, pixels: &mut [P], clip: Clip, color: P) -> bool {
         match self {
-            Paint::Fill => pixels.fill(color),
-            Paint::Line(c) => draw_line(pixels, width, height, c, color),
-            Paint::Rect(c) => draw_rect(pixels, width, height, c, color),
-            Paint::Triangle(c) => return draw_triangle(pixels, width, height, c, color),
-            Paint::Ellipse(c, filled) => draw_ellipse(pixels, width, height, c, color, filled),
-            Paint::Glyph(code, x, y) => draw_glyph(pixels, width, height, code, x, y, color),
+            Paint::Fill => fill_clip(pixels, clip, color),
+            Paint::Line(c) => draw_line(pixels, clip, c, color),
+            Paint::Rect(c) => draw_rect(pixels, clip, c, color),
+            Paint::Triangle(c) => return draw_triangle(pixels, clip, c, color),
+            Paint::Ellipse(c, filled) => draw_ellipse(pixels, clip, c, color, filled),
+            Paint::Glyph(code, x, y) => draw_glyph(pixels, clip, code, x, y, color),
         }
         true
     }
@@ -643,7 +719,38 @@ fn color_rgba(vram: &[u8], index: u8) -> [u8; 4] {
     [vram[offset], vram[offset + 1], vram[offset + 2], 255]
 }
 
-fn draw_line<P: Copy>(pixels: &mut [P], width: i32, height: i32, coords: [i32; 6], color: P) {
+/// Draw geometry: row stride in pixels and the exclusive clip rectangle,
+/// already intersected with the surface.
+#[derive(Clone, Copy)]
+struct Clip {
+    stride: i32,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+}
+
+impl Clip {
+    fn full(width: i32, height: i32) -> Self {
+        Self {
+            stride: width,
+            x0: 0,
+            y0: 0,
+            x1: width,
+            y1: height,
+        }
+    }
+
+    fn contains(&self, x: i32, y: i32) -> bool {
+        (self.x0..self.x1).contains(&x) && (self.y0..self.y1).contains(&y)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.x1 <= self.x0 || self.y1 <= self.y0
+    }
+}
+
+fn draw_line<P: Copy>(pixels: &mut [P], clip: Clip, coords: [i32; 6], color: P) {
     let (mut x0, mut y0, x1, y1) = (coords[0], coords[1], coords[2], coords[3]);
     let dx = (x1 - x0).abs();
     let sx = if x0 < x1 { 1 } else { -1 };
@@ -651,7 +758,7 @@ fn draw_line<P: Copy>(pixels: &mut [P], width: i32, height: i32, coords: [i32; 6
     let sy = if y0 < y1 { 1 } else { -1 };
     let mut error = dx + dy;
     loop {
-        put_pixel(pixels, width, height, x0, y0, color);
+        put_pixel(pixels, clip, x0, y0, color);
         if x0 == x1 && y0 == y1 {
             break;
         }
@@ -667,29 +774,27 @@ fn draw_line<P: Copy>(pixels: &mut [P], width: i32, height: i32, coords: [i32; 6
     }
 }
 
-fn draw_rect<P: Copy>(pixels: &mut [P], width: i32, height: i32, coords: [i32; 6], color: P) {
-    let x0 = coords[0].clamp(0, width);
-    let y0 = coords[1].clamp(0, height);
-    let x1 = coords[2].clamp(0, width);
-    let y1 = coords[3].clamp(0, height);
+fn draw_rect<P: Copy>(pixels: &mut [P], clip: Clip, coords: [i32; 6], color: P) {
+    let x0 = coords[0].clamp(clip.x0, clip.x1);
+    let y0 = coords[1].clamp(clip.y0, clip.y1);
+    let x1 = coords[2].clamp(clip.x0, clip.x1);
+    let y1 = coords[3].clamp(clip.y0, clip.y1);
     for y in y0..y1 {
-        let start = y as usize * width as usize + x0 as usize;
-        let end = y as usize * width as usize + x1 as usize;
+        let start = y as usize * clip.stride as usize + x0 as usize;
+        let end = y as usize * clip.stride as usize + x1 as usize;
         pixels[start..end].fill(color);
     }
+}
+
+fn fill_clip<P: Copy>(pixels: &mut [P], clip: Clip, color: P) {
+    draw_rect(pixels, clip, [clip.x0, clip.y0, clip.x1, clip.y1, 0, 0], color);
 }
 
 fn edge(a: (i32, i32), b: (i32, i32), p: (i32, i32)) -> i64 {
     (b.0 - a.0) as i64 * (p.1 - a.1) as i64 - (b.1 - a.1) as i64 * (p.0 - a.0) as i64
 }
 
-fn draw_triangle<P: Copy>(
-    pixels: &mut [P],
-    width: i32,
-    height: i32,
-    coords: [i32; 6],
-    color: P,
-) -> bool {
+fn draw_triangle<P: Copy>(pixels: &mut [P], clip: Clip, coords: [i32; 6], color: P) -> bool {
     let a = (coords[0], coords[1]);
     let b = (coords[2], coords[3]);
     let c = (coords[4], coords[5]);
@@ -697,17 +802,18 @@ fn draw_triangle<P: Copy>(
     if area == 0 {
         return false;
     }
-    let min_x = a.0.min(b.0).min(c.0).clamp(0, width - 1);
-    let max_x = a.0.max(b.0).max(c.0).clamp(0, width - 1);
-    let min_y = a.1.min(b.1).min(c.1).clamp(0, height - 1);
-    let max_y = a.1.max(b.1).max(c.1).clamp(0, height - 1);
-    if a.0.max(b.0).max(c.0) < 0
-        || a.1.max(b.1).max(c.1) < 0
-        || a.0.min(b.0).min(c.0) >= width
-        || a.1.min(b.1).min(c.1) >= height
+    if clip.is_empty()
+        || a.0.max(b.0).max(c.0) < clip.x0
+        || a.1.max(b.1).max(c.1) < clip.y0
+        || a.0.min(b.0).min(c.0) >= clip.x1
+        || a.1.min(b.1).min(c.1) >= clip.y1
     {
         return true;
     }
+    let min_x = a.0.min(b.0).min(c.0).clamp(clip.x0, clip.x1 - 1);
+    let max_x = a.0.max(b.0).max(c.0).clamp(clip.x0, clip.x1 - 1);
+    let min_y = a.1.min(b.1).min(c.1).clamp(clip.y0, clip.y1 - 1);
+    let max_y = a.1.max(b.1).max(c.1).clamp(clip.y0, clip.y1 - 1);
     let orientation = area.signum();
     for y in min_y..=max_y {
         for x in min_x..=max_x {
@@ -716,7 +822,7 @@ fn draw_triangle<P: Copy>(
                 && edge(b, c, point) * orientation >= 0
                 && edge(c, a, point) * orientation >= 0
             {
-                put_pixel(pixels, width, height, x, y, color);
+                put_pixel(pixels, clip, x, y, color);
             }
         }
     }
@@ -728,62 +834,47 @@ fn draw_triangle<P: Copy>(
 /// and clipping does not manufacture an outline along the display boundary.
 fn draw_ellipse<P: Copy>(
     pixels: &mut [P],
-    width: i32,
-    height: i32,
+    clip: Clip,
     coords: [i32; 6],
     color: P,
     filled: bool,
 ) {
     let (cx, cy, rx, ry) = (coords[0], coords[1], coords[2], coords[3]);
     if rx == 0 || ry == 0 {
-        draw_line(
-            pixels,
-            width,
-            height,
-            [cx - rx, cy - ry, cx + rx, cy + ry, 0, 0],
-            color,
-        );
+        draw_line(pixels, clip, [cx - rx, cy - ry, cx + rx, cy + ry, 0, 0], color);
         return;
     }
     let a = i64::from(ry) * i64::from(ry);
     let b = i64::from(rx) * i64::from(rx);
     let limit = a * b;
-    for y in (cy - ry).max(0)..=(cy + ry).min(height - 1) {
-        for x in (cx - rx).max(0)..=(cx + rx).min(width - 1) {
+    for y in (cy - ry).max(clip.y0)..=(cy + ry).min(clip.y1 - 1) {
+        for x in (cx - rx).max(clip.x0)..=(cx + rx).min(clip.x1 - 1) {
             let dx = i64::from(x - cx);
             let dy = i64::from(y - cy);
             let f = dx * dx * a + dy * dy * b - limit;
             if f <= 0
                 && (filled || f + (2 * dx.abs() + 1) * a > 0 || f + (2 * dy.abs() + 1) * b > 0)
             {
-                put_pixel(pixels, width, height, x, y, color);
+                put_pixel(pixels, clip, x, y, color);
             }
         }
     }
 }
 
-fn draw_glyph<P: Copy>(
-    pixels: &mut [P],
-    width: i32,
-    height: i32,
-    code_unit: u16,
-    x0: i32,
-    y0: i32,
-    color: P,
-) {
+fn draw_glyph<P: Copy>(pixels: &mut [P], clip: Clip, code_unit: u16, x0: i32, y0: i32, color: P) {
     for row in 0..16 {
         let bits = lookup_row(UNIFONT_BMP_ROM, code_unit, row).expect("row is in glyph bounds");
         for x in 0..16 {
             if bits[x / 8] & (0x80 >> (x & 7)) != 0 {
-                put_pixel(pixels, width, height, x0 + x as i32, y0 + row as i32, color);
+                put_pixel(pixels, clip, x0 + x as i32, y0 + row as i32, color);
             }
         }
     }
 }
 
-fn put_pixel<P: Copy>(pixels: &mut [P], width: i32, height: i32, x: i32, y: i32, color: P) {
-    if (0..width).contains(&x) && (0..height).contains(&y) {
-        pixels[y as usize * width as usize + x as usize] = color;
+fn put_pixel<P: Copy>(pixels: &mut [P], clip: Clip, x: i32, y: i32, color: P) {
+    if clip.contains(x, y) {
+        pixels[y as usize * clip.stride as usize + x as usize] = color;
     }
 }
 
@@ -799,8 +890,7 @@ mod tests {
         let mut p = vec![[0; 4]; FRAME_PIXELS];
         draw_ellipse(
             &mut p,
-            FRAME_WIDTH,
-            FRAME_HEIGHT,
+            Clip::full(FRAME_WIDTH, FRAME_HEIGHT),
             [4, 4, 2, 2, 0, 0],
             color,
             false,
@@ -809,8 +899,7 @@ mod tests {
         assert_eq!(p.iter().filter(|&&v| v == color).count(), 8);
         draw_ellipse(
             &mut p,
-            FRAME_WIDTH,
-            FRAME_HEIGHT,
+            Clip::full(FRAME_WIDTH, FRAME_HEIGHT),
             [4, 4, 2, 2, 0, 0],
             color,
             true,
@@ -819,8 +908,7 @@ mod tests {
         p.fill([0; 4]);
         draw_ellipse(
             &mut p,
-            FRAME_WIDTH,
-            FRAME_HEIGHT,
+            Clip::full(FRAME_WIDTH, FRAME_HEIGHT),
             [0, 0, 0, 2, 0, 0],
             color,
             false,
@@ -828,8 +916,7 @@ mod tests {
         assert_eq!(p.iter().filter(|&&v| v == color).count(), 3);
         draw_ellipse(
             &mut p,
-            FRAME_WIDTH,
-            FRAME_HEIGHT,
+            Clip::full(FRAME_WIDTH, FRAME_HEIGHT),
             [319, 239, 0, 0, 0, 0],
             color,
             false,
@@ -838,8 +925,7 @@ mod tests {
         p.fill([0; 4]);
         draw_ellipse(
             &mut p,
-            FRAME_WIDTH,
-            FRAME_HEIGHT,
+            Clip::full(FRAME_WIDTH, FRAME_HEIGHT),
             [0, 0, 20, 20, 0, 0],
             color,
             false,
@@ -995,6 +1081,61 @@ mod tests {
 
         sgc.write_register(0x07, 3);
         assert_eq!(read_word(&sgc, 0x34), 0);
+    }
+
+    #[test]
+    fn surface_size_stride_and_clip_registers_bound_drawing() {
+        let mut sgc = enabled_sgc();
+        sgc.write_register(0x37, 1);
+        set_word(&mut sgc, 0x2c, 0x70_0000);
+        set_word(&mut sgc, 0x38, 40);
+        set_word(&mut sgc, 0x3c, 20);
+        set_word(&mut sgc, 0x40, 64);
+        let at = |x: usize, y: usize| 0x70_0000 + y * 64 + x;
+        let rect = |sgc: &mut Sgc, color: u32, c: [u32; 4]| {
+            push_word(sgc, 0x0100_0000 | color);
+            push_word(sgc, 0x1100_0000);
+            for v in c {
+                push_word(sgc, v);
+            }
+            sgc.tick();
+        };
+        // Bounded by the 40x20 surface, not by RESOLUTION.
+        rect(&mut sgc, 7, [30, 15, 100, 100]);
+        {
+            let vram = sgc.vram.borrow();
+            assert_eq!(vram[at(39, 19)], 7);
+            assert_eq!(vram[at(30, 15)], 7);
+            assert_eq!(vram[at(40, 15)], 0); // stride padding is untouched
+            assert_eq!(vram[at(30, 20)], 0);
+        }
+        // CLIP_MIN/MAX (y << 16 | x, max exclusive) limit every primitive.
+        set_word(&mut sgc, 0x44, (5 << 16) | 5);
+        set_word(&mut sgc, 0x48, (10 << 16) | 10);
+        rect(&mut sgc, 9, [0, 0, 40, 20]);
+        push_word(&mut sgc, 0x1400_0000); // SCREEN_FILL fills the clip only
+        push_word(&mut sgc, 0x1300_0000);
+        push_word(&mut sgc, 0x41);
+        push_word(&mut sgc, 8);
+        push_word(&mut sgc, 8);
+        sgc.tick();
+        {
+            let vram = sgc.vram.borrow();
+            assert_eq!(vram[at(5, 5)], 9);
+            assert_eq!(vram[at(9, 9)], 9);
+            assert_eq!(vram[at(10, 5)], 0);
+            assert_eq!(vram[at(4, 9)], 0);
+            assert_eq!(vram[at(5, 10)], 0);
+            assert_eq!(vram[at(39, 19)], 7);
+        }
+        // A stride narrower than the width is INVALID_CONFIG and discards.
+        set_word(&mut sgc, 0x40, 8);
+        rect(&mut sgc, 3, [5, 5, 9, 9]);
+        assert_ne!(read_word(&sgc, 0x08) & STATUS_INVALID_CONFIG, 0);
+        assert_eq!(sgc.vram.borrow()[at(5, 5)], 9);
+        sgc.write_register(0x07, 3);
+        assert_eq!(read_word(&sgc, 0x38), 0);
+        assert_eq!(read_word(&sgc, 0x48), u32::MAX);
     }
 
     fn set_word(sgc: &mut Sgc, offset: u32, value: u32) {

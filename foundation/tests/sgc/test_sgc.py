@@ -86,3 +86,7 @@ class SgcTests(unittest.TestCase):
     def test_sprite_at_high_resolution(self):
         self.run_guest('sgccheck h\\n', frames=200, running=True,
                        pixels=[(100, 120, 0xFFFFFF), (115, 135, 0xFFFFFF), (116, 120, 0), (99, 120, 0), (100, 136, 0)])
+
+    def test_index8_surface_reaches_the_display_and_targets_are_checked(self):
+        self.run_guest('sgccheck i\\n', frames=200, running=True,
+                       pixels=[(25, 32, 0xFFFFFF), (19, 32, 0), (30, 32, 0), (25, 36, 0)])

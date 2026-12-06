@@ -467,6 +467,9 @@ close（強制終了を含む）は従来通り全chを消音・停止します�
 | `0x1207` | `SGC_SET_RESOLUTION` | `a0` = 0（320×240）か 1（640×480）。他は BAD_ARG | SGC の `RESOLUTION` を設定する。描画面は透明に戻る（SAT とパターンは残る）。ダブルバッファは解除する |
 | `0x1208` | `SGC_SET_DOUBLE_BUFFER` | `a0` = 0（解除）か 1（有効）。他は BAD_ARG | — |
 | `0x1209` | `SGC_FLIP` | `a1` = タイムアウト（tick、`FND_FOREVER` 可） | FIFO が空になってから表示面と描画面を入れ替える。0 で BUSY なら WOULD_BLOCK、時間切れは TIMEOUT |
+| `0x120A` | `SGC_SET_FORMAT` | `a0` = 0（RGBA8888）か 1（INDEX8、[SGC 仕様](spec_SGC.md)「INDEX8 面」）。他は BAD_ARG | 両方の面を消し、描画先をリセット時の面へ戻す。BUSY（FIFO に語が残っている）なら BUSY。ダブルバッファは解除する。INDEX8 では `SET_COLOR` が 0〜255 を取り、index 0 は透明 |
+| `0x120B` | `SGC_SET_TARGET` | `a0` = VRAM オフセット（窓プール `0x240000〜0x3FFFFF` の中、4 の倍数）か `0xFFFFFFFF`（既定の面とクリップへ戻る）、`a1` = 幅 \| 高さ << 16、`a2` = stride（0 は幅） | INDEX8 のときだけ。FIFO の描画先を窓プール内のオフスクリーン面にする（クリップは変えない）。幅・高さが 0、stride < 幅、範囲外は BAD_ARG、RGBA のときも BAD_ARG、BUSY なら BUSY |
+| `0x120C` | `SGC_SET_CLIP` | `a0` = x \| y << 16、`a1` = 右 \| 下 << 16（排他） | 描画先のクリップ矩形（面と交差させる。既定は全体）。BUSY なら BUSY |
 
 **ダブルバッファ**。有効の間、FIFO のコマンドは表示していない面に描き、`SGC_FLIP` でその面を表示します。面の番地はドライバが決めます（[CGE 仕様 §10.1](spec_CGE.md)）。`SGC_SET_DOUBLE_BUFFER` は BUSY（FIFO に語が残っている）の間は BUSY エラーで、有効化と解除はどちらの面も透明にします（解除済みの解除は何もしません）。2枚目の面が VRAM に収まらない場合は NO_MEDIA（320×240 は 8 MiB で足り、640×480 は `0x9DC000` 以上が必要）、`DISPLAY_BASE` のないデバイスは UNSUPPORTED です。有効でないときの `SGC_FLIP` は BAD_ARG です。flip 後の描画面には前の frame が残るので、`SCREEN_FILL` などで描き直してください（`SCREEN_FILL` は不透明色です）。スプライトはダブルバッファの対象外です。`SGC_RESET`、`SGC_SET_RESOLUTION`、open、close は解除します。VBlank のラッチはないので、`FB_WAIT_VSYNC` の直後に flip してください。2つの操作は WRITE が必要です。
 

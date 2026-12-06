@@ -22,6 +22,16 @@
 #define STATUS_MASK 0x1Eu /* sticky bits; BUSY is derived */
 #define SURFACE_BASE 0x2Cu
 #define DISPLAY_BASE 0x30u
+#define SURFACE_FORMAT 0x34u
+#define SURFACE_WIDTH 0x38u
+#define SURFACE_HEIGHT 0x3Cu
+#define SURFACE_STRIDE 0x40u
+#define CLIP_MIN 0x44u
+#define CLIP_MAX 0x48u
+/* Offscreen targets (SGC_SET_TARGET) live in the window pool: past the bitmaps,
+ * before the VPU targets (doc/spec_CGE.md 10.1). */
+#define TARGET_POOL 0x240000u
+#define TARGET_POOL_END 0x400000u
 /* Planes (doc/spec_CGE.md 10.1): the reset-time surface, and a second one for
  * double buffering. High's second plane needs more than 8 MiB of VRAM. */
 #define FRONT_PLANE 0x658000u
@@ -93,6 +103,43 @@ static int32_t flip(void) {
     front ^= 1u;
     REG(DISPLAY_BASE) = plane(front);
     REG(SURFACE_BASE) = plane(front ^ 1u);
+    return FND_OK;
+}
+
+/* The device clears both surfaces when the format changes; the offscreen
+ * target is dropped with it. */
+static int32_t set_format(uint32_t index8) {
+    if (REG(STATUS) & FND_SGC_STATUS_BUSY) return FND_E_BUSY;
+    single_buffer();
+    REG(SURFACE_BASE) = FRONT_PLANE;
+    REG(SURFACE_WIDTH) = REG(SURFACE_HEIGHT) = REG(SURFACE_STRIDE) = 0;
+    REG(CLIP_MIN) = 0;
+    REG(CLIP_MAX) = 0xFFFFFFFFu;
+    REG(SURFACE_FORMAT) = index8;
+    return FND_OK;
+}
+
+/* Draws into an INDEX8 offscreen surface at VRAM offset a0 (4-byte aligned, in
+ * the window pool) of a1 = width | height << 16 and stride a2 (0 = width).
+ * a0 = 0xFFFFFFFF goes back to the default plane. */
+static int32_t set_target(const fnd_msg *m) {
+    if (REG(STATUS) & FND_SGC_STATUS_BUSY) return FND_E_BUSY;
+    if (m->a0 == 0xFFFFFFFFu) {
+        REG(SURFACE_BASE) = doubled ? plane(front ^ 1u) : FRONT_PLANE;
+        REG(SURFACE_WIDTH) = REG(SURFACE_HEIGHT) = REG(SURFACE_STRIDE) = 0;
+        REG(CLIP_MIN) = 0;
+        REG(CLIP_MAX) = 0xFFFFFFFFu;
+        return FND_OK;
+    }
+    if (!(REG(SURFACE_FORMAT) & 1u)) return FND_E_BAD_ARG;
+    uint32_t w = m->a1 & 0xFFFFu, h = m->a1 >> 16, stride = m->a2 ? m->a2 : w;
+    if (!w || !h || stride < w || (m->a0 & 3u)) return FND_E_BAD_ARG;
+    if (m->a0 < TARGET_POOL || m->a0 > TARGET_POOL_END) return FND_E_BAD_ARG;
+    if (stride * h > TARGET_POOL_END - m->a0) return FND_E_BAD_ARG;
+    REG(SURFACE_BASE) = m->a0;
+    REG(SURFACE_WIDTH) = w;
+    REG(SURFACE_HEIGHT) = h;
+    REG(SURFACE_STRIDE) = stride;
     return FND_OK;
 }
 
@@ -214,6 +261,20 @@ int32_t sgc_call(struct fnd_proc *proc, const fnd_msg *m, fnd_msg *r, uint32_t c
         if (!(rights & FND_OPEN_WRITE)) return FND_E_ACCESS;
         if (m->a0 > 1u) return FND_E_BAD_ARG;
         return set_double_buffer(m->a0);
+    case FND_SGC_SET_FORMAT:
+        if (!(rights & FND_OPEN_WRITE)) return FND_E_ACCESS;
+        if (m->a0 > 1u) return FND_E_BAD_ARG;
+        return set_format(m->a0);
+    case FND_SGC_SET_TARGET:
+        if (!(rights & FND_OPEN_WRITE)) return FND_E_ACCESS;
+        return set_target(m);
+    case FND_SGC_SET_CLIP:
+        /* a0 = x | y << 16 (top left), a1 = right | bottom << 16 (exclusive). */
+        if (!(rights & FND_OPEN_WRITE)) return FND_E_ACCESS;
+        if (REG(STATUS) & FND_SGC_STATUS_BUSY) return FND_E_BUSY;
+        REG(CLIP_MIN) = m->a0;
+        REG(CLIP_MAX) = m->a1;
+        return FND_OK;
     case FND_SGC_FLIP:
         /* Parked and retried by the IPC layer while the FIFO is not drained. */
         if (!(rights & FND_OPEN_WRITE)) return FND_E_ACCESS;

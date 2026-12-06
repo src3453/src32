@@ -92,6 +92,26 @@ int main(void) {
         if (arg[0] == 'f') CHECK(fnd_sgc_flip(h, 60) == FND_OK);
         for (;;) fnd_sys_sleep(10);
     }
+    if (arg[0] == 'i') {
+        /* INDEX8: argument checks, then a rectangle drawn with CLUT index 1 reaches the screen. */
+        CHECK(fnd_sgc_set_format(h, 2) == FND_E_BAD_ARG);
+        CHECK(fnd_sgc_set_target(h, FND_SGC_TARGET_POOL, 40, 20, 64) == FND_E_BAD_ARG); /* RGBA8888 */
+        CHECK(fnd_sgc_set_format(h, 1) == FND_OK);
+        CHECK(fnd_sgc_set_target(h, FND_SGC_TARGET_POOL - 4u, 40, 20, 64) == FND_E_BAD_ARG);
+        CHECK(fnd_sgc_set_target(h, FND_SGC_TARGET_POOL + 1u, 40, 20, 64) == FND_E_BAD_ARG);
+        CHECK(fnd_sgc_set_target(h, FND_SGC_TARGET_POOL, 0, 20, 64) == FND_E_BAD_ARG);
+        CHECK(fnd_sgc_set_target(h, FND_SGC_TARGET_POOL, 64, 20, 40) == FND_E_BAD_ARG); /* stride < width */
+        CHECK(fnd_sgc_set_target(h, FND_SGC_TARGET_POOL_END - 64u, 64, 2, 0) == FND_E_BAD_ARG); /* past the pool */
+        CHECK(fnd_sgc_set_target(h, FND_SGC_TARGET_POOL, 40, 20, 64) == FND_OK);
+        CHECK(fnd_sgc_set_clip(h, 0, 0, 40, 20) == FND_OK);
+        CHECK(fnd_sgc_set_target(h, 0xFFFFFFFFu, 0, 0, 0) == FND_OK);
+        uint32_t cmd[] = {FND_SGC_OP_SET_COLOR | 1u, FND_SGC_OP_RECT, 20, 30, 30, 36};
+        CHECK(fnd_sgc_submit(h, cmd, 6, &done) == FND_OK && done == 6);
+        fnd_sys_sleep(5);
+        CHECK(fnd_sgc_get_status(h, 0, &st) == FND_OK && st.fifo_used == 0 && !(st.status & 0x16));
+        if (arg[1] == 'c') return 0; /* checks only */
+        for (;;) fnd_sys_sleep(10);
+    }
     if (arg[0] == 's' || arg[0] == 'h') {
         if (arg[0] == 'h') {
             CHECK(fnd_sgc_set_resolution(h, 1) == FND_OK);

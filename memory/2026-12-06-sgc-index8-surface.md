@@ -4,3 +4,11 @@
 - 実装: 描画関数を画素型でジェネリックにし（`[u8;4]` と `u8`）、`Paint` 列挙で `paint()` が形式ごとに振り分ける。表示は `render_frame` で index→CLUT（256 色）に変換。
 - 動機: libgui／guisrv の窓描画を SGC FIFO へ任せ、窓バッファを VRAM に置いて DMAC で fb0 へ複写するため。**まだ未着手の前提**: ①窓は任意サイズだが SGC の面は `RESOLUTION` 固定の幅・stride（面サイズ／stride／クリップのレジスタが要る）、②FB_BLIT COPY は fb0 内のみで、VRAM 上の窓バッファからの複写がない、③`/dev/sgc`・libsgc に形式の操作がない（SET_COLOR も 6 bit 検査）、④RTL 未対応。
 - 検証: `cargo test --lib devices::sgc`（`index8_surface_draws_indices_and_displays_through_the_clut`）。
+
+## 第2段: 面の大きさ・クリップ、/dev/sgc の操作
+
+- SGC レジスタ `SURFACE_WIDTH/HEIGHT/STRIDE`（0x38/0x3C/0x40、0=既定）と `CLIP_MIN/MAX`（0x44/0x48）。描画面（`SURFACE_BASE`）だけの形で、表示面は常に `RESOLUTION` 大。描画関数は `Clip{stride,x0,y0,x1,y1}` を受ける。`SCREEN_FILL` はクリップ内だけを塗る。stride<幅は INVALID_CONFIG で画素を捨てる。
+- カーネル: `SGC_SET_FORMAT`(0x120A)、`SGC_SET_TARGET`(0x120B、INDEX8 のみ、窓プール `0x240000〜0x3FFFFF`)、`SGC_SET_CLIP`(0x120C)。どれも BUSY（FIFO に語が残る）のときは BUSY。`SET_TARGET` に `0xFFFFFFFF` を渡すと既定の面**とクリップ**へ戻る（クリップを戻し忘れて、既定の面に描いた矩形が全部クリップされる事故があった）。
+- 検証: `cargo test --lib devices::sgc`、`python -m unittest discover -s foundation/tests/sgc`（`FND_MM=nommu` も）。ゲストの `sgccheck i`（表示）と `ic`（引数検査だけ、終了する）。
+- **未解決の懸念（guisrv を SGC へ移す前に決める）**: SGC の FIFO は VDP tick（フレームに 1 回）に最大 256 語を消費する。GLYPH は 4 語なので 1 フレームに約 60 文字、RECT は 5 語。窓ごとに描画先を切り替えるには BUSY が解けるのを待つので、窓 1 枚につき 1 フレームかかる。端末窓（64×20 字）の再描画は 20 フレーム以上になり、CPU のソフト描画より遅い可能性が高い。FIFO を 1 tick で消費する語数の増加（またはコマンドごとに即時実行）が前提になる。
+- まだ: `FB_BLIT` の COPY は fb0 内のみ（窓プールからの複写がない）、libsgc の 8 ビット色、guisrv の移行、RTL。
