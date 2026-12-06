@@ -156,11 +156,18 @@ static uint32_t sg_n, sg_color;
 
 /* fnd_sgc_submit stops short when the FIFO holds the start of a command, so go on until every word is in. */
 static void sg_flush(void) {
-    uint32_t total = 0;
+    uint32_t total = 0, stalls = 0;
     while (total < sg_n) {
         uint32_t done = 0;
-        fnd_sgc_submit(sgch, sg_words + total, sg_n - total, &done);
-        if (!done) break;
+        fnd_status st = fnd_sgc_submit(sgch, sg_words + total, sg_n - total, &done);
+        if (!done) {
+            /* The FIFO drains once per VDP frame; a full one must be waited out, not dropped (windows lost
+             * widgets). Any other error, or a FIFO that never drains, gives the words up. */
+            if (st != FND_E_WOULD_BLOCK || ++stalls > 200u) break;
+            fnd_sys_sleep(1);
+            continue;
+        }
+        stalls = 0;
         total += done;
     }
     sg_n = 0;
@@ -322,9 +329,14 @@ static void draw_title(const struct window *w) {
     while (w->title[n] && n < 31u) ++n;
     sg_target(w, bar);
     sg_rect(bar.x, bar.y, bar.w, bar.h, title_color(w));
-    sg_text(w->title, n, bar.x + 4, bar.y + 1, GUIS_PAL_WHITE, bar);
+    uint32_t font = font_ui();
+    int32_t ascent = 0, line = font ? font_metrics(font, &ascent) : 0;
+    int32_t ty = line && line < TITLE_H ? bar.y + (TITLE_H - line) / 2 : bar.y + 1;
+    if (line) sg_text_ttf(font, w->title, n, bar.x + 4, ty, GUIS_PAL_WHITE, title_color(w), bar);
+    else sg_text(w->title, n, bar.x + 4, bar.y + 1, GUIS_PAL_WHITE, bar);
     sg_rect(bar.x + w->w - 16, bar.y + 1, 16, 16, GUIS_PAL_FACE);
-    sg_text("x", 1, bar.x + w->w - 12, bar.y + 1, GUIS_PAL_BLACK, bar);
+    if (line) sg_text_ttf(font, "x", 1, bar.x + w->w - 12, ty, GUIS_PAL_BLACK, GUIS_PAL_FACE, bar);
+    else sg_text("x", 1, bar.x + w->w - 12, bar.y + 1, GUIS_PAL_BLACK, bar);
     sg_flush();
 }
 

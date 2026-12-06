@@ -77,10 +77,10 @@ class DesktopTests(unittest.TestCase):
     # The desktop window is 640x452, the taskbar 640x28 at y 452. The Calculator opens with its client
     # area at (200,120), 184x148 (title bar y 102..119).
     # With a TrueType font in /etc/gui.conf the panels use it (see tests/guisrv/testfont.py: 'A' is a 12.8 px square).
-    # The About icon is the fourth button (16, 112), 120x24 with its text at (24, 116): the square is solid at
+    # The About icon is the fourth button (16, 112), 96x24 with its text at (24, 116): the square is solid at
     # (35, 121), where the Unifont's 'A' (7 pixels wide) leaves the white button face.
     def test_truetype_font_in_the_desktop(self):
-        self.run_desktop([], [(35, 121, 0), (130, 120, WHITE), (140, 120, DESKTOP), (600, 100, DESKTOP),
+        self.run_desktop([], [(35, 121, 0), (100, 120, WHITE), (120, 120, DESKTOP), (600, 100, DESKTOP),
                               (300, 470, FACE)], fonts=True)
 
     def test_background_taskbar_and_icons(self):

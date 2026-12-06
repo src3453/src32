@@ -84,7 +84,7 @@ static void open_panel(panel *p, int32_t x, int32_t y, int32_t w, int32_t h, uin
     p->h = (int16_t)h;
     gui_init(&p->ctx, (int32_t)w, (int32_t)h, &t, 0);
     guis_use_font(g, &p->ctx, GUIS_FONT_UI); /* the Unifont when the server has no TrueType font */
-    if (p->ctx.ttf) gui_set_button_style(&p->ctx, 120, 1);
+    if (p->ctx.ttf) gui_set_button_style(&p->ctx, 96, 1);
     p->in = (gui_input){0};
     if (guis_create_ex(g, x, y, w, h, flags, title, &p->id) != FND_OK) p->id = 0;
 }
@@ -189,6 +189,7 @@ static int32_t desktop_main(uint32_t argc) {
     }
     open_panel(&desk, 0, 0, SCREEN_W, SCREEN_H - tb_h, GUIS_WF_BARE | GUIS_WF_BACK, "desktop", GUIS_PAL_DESKTOP);
     open_panel(&bar, 0, SCREEN_H - tb_h, SCREEN_W, tb_h, GUIS_WF_BARE | GUIS_WF_TOP, "taskbar", GUIS_PAL_FACE);
+    if (bar.ctx.ttf) gui_set_button_style(&bar.ctx, 0, 0); /* taskbar buttons fit their text */
     if (!desk.id || !bar.id) return cmd_report("desktop", "gui", FND_E_NO_MEDIA);
     guis_watch(g, 1);
     nwins = guis_list(g, wins, GUIS_MAX_WINFO);

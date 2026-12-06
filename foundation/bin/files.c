@@ -135,6 +135,7 @@ static uint32_t page_size(void) {
 
 static void ui(void) {
     gui_begin(&ctx, &in);
+    if (ctx.ttf) gui_set_button_style(&ctx, NAME_W * 8 + 16, 1); /* rows as wide as a name padded to NAME_W cells */
     gui_layout(&ctx, 8, 6, GUI_VERTICAL);
     gui_set_spacing(&ctx, 2);
     gui_label(&ctx, note[0] ? note : cwd);
@@ -148,6 +149,7 @@ static void ui(void) {
         if (gui_button(&ctx, label)) go_enter = (int)i;
     }
     gui_layout(&ctx, 8, WIN_H - 32, GUI_HORIZONTAL);
+    if (ctx.ttf) gui_set_button_style(&ctx, 0, 0); /* Up/Prev/Next fit their text, not a whole row */
     if (gui_button(&ctx, " Up ")) go_up = 1;
     if (gui_button(&ctx, " Prev ")) go_prev = 1;
     if (gui_button(&ctx, " Next ")) go_next = 1;

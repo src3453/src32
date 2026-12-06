@@ -14,6 +14,7 @@
 #define TROWS 20
 #define WIN_W 520
 #define WIN_H 324
+#define MARGIN_Y 2
 #define RING 2048u
 #define MAX_ARGS 16
 
@@ -21,6 +22,7 @@ static gui_ctx ctx;
 static gui_input in;
 static fnd_handle g;
 static uint32_t win;
+static int32_t win_h = WIN_H; /* TROWS lines of the UI font when there is one */
 
 static char scr[TROWS][TCOLS + 1];
 static uint32_t crow, ccol, esc_state, esc_arg;
@@ -118,7 +120,28 @@ static void ui(void) {
         if (!n) line[n++] = ' ';
         line[n] = 0;
         gui_push_id(&ctx, id);
-        gui_label(&ctx, line);
+        if (ctx.ttf) {
+            /* A proportional font: every word starts at its character column, so columns still line up. */
+            int32_t cell = ctx.adv['0'] ? ctx.adv['0'] : 8, col = 0, endx = 0;
+            for (uint32_t i = 0; line[i];) {
+                if (line[i] == ' ') { ++i; ++col; continue; }
+                char word[TCOLS + 2];
+                uint32_t k = 0;
+                int32_t start = col;
+                while (line[i] && line[i] != ' ') { word[k++] = line[i++]; ++col; }
+                word[k] = 0;
+                int32_t x = 4 + start * cell;
+                if (x < endx) x = endx;
+                char wid[4] = {(char)('a' + (start & 15)), (char)('a' + (start >> 4)), 0, 0};
+                gui_layout(&ctx, x, MARGIN_Y + (int32_t)r * ctx.line_h, GUI_HORIZONTAL);
+                gui_push_id(&ctx, wid);
+                gui_label(&ctx, word);
+                gui_pop_id(&ctx);
+                endx = x + gui_text_width_c(&ctx, word) + ctx.adv[' '];
+            }
+        } else {
+            gui_label(&ctx, line);
+        }
         gui_pop_id(&ctx);
     }
     gui_end(&ctx);
@@ -348,13 +371,19 @@ static int32_t terminal_main(uint32_t argc) {
     gui_theme theme = {GUIS_PAL_BLACK, GUIS_PAL_FACE, GUIS_PAL_WHITE, GUIS_PAL_SHADOW, GUIS_PAL_HOT, GUIS_PAL_PRESS,
                        GUIS_PAL_TITLE, 0};
     gui_init(&ctx, WIN_W, WIN_H, &theme, 0);
-    if (guis_create(g, 60, 40, WIN_W, WIN_H, "Terminal", &win) != FND_OK)
+    guis_use_font(g, &ctx, GUIS_FONT_UI);
+    if (ctx.ttf) {
+        win_h = 2 * MARGIN_Y + TROWS * ctx.line_h;
+        gui_init(&ctx, WIN_W, win_h, &theme, 0);
+        guis_use_font(g, &ctx, GUIS_FONT_UI);
+    }
+    if (guis_create(g, 60, 40, WIN_W, win_h, "Terminal", &win) != FND_OK)
         return cmd_report("terminal", "gui", FND_E_NO_MEDIA);
     clear_screen();
     put_str("Foundation terminal. Type help.\n");
     prompt();
     ui();
-    gui_rect all = {0, 0, WIN_W, WIN_H};
+    gui_rect all = {0, 0, WIN_W, win_h};
     guis_present(g, win, &ctx, &all);
     while (!finished) {
         guis_event ev;
