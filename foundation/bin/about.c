@@ -23,6 +23,7 @@ static int32_t about_main(uint32_t argc) {
     if (guis_connect(&g) != FND_OK) return cmd_report("about", "gui", FND_E_NOT_FOUND);
     const gui_theme theme = GUIS_THEME_DEFAULT;
     gui_init(&ctx, 200, 100, &theme, 0);
+    guis_use_font(g, &ctx, GUIS_FONT_UI);
     if (guis_create(g, 260, 180, 200, 100, "About", &id) != FND_OK) return cmd_report("about", "gui", FND_E_NO_MEDIA);
     ui();
     gui_rect all = {0, 0, 200, 100};

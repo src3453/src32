@@ -68,14 +68,16 @@ int main(void) {
         CHECK(guis_text_metrics(g, 1, "\xC3\xA9", &w2, 0, 0) == FND_OK && w2 > 0); /* U+00E9, not cached yet */
         CHECK(guis_text_metrics(g, 4, "A", &w1, 0, 0) == FND_E_BAD_ARG);
         gui_init(&cm, 200, 120, &theme_a, 0);
+        CHECK(guis_use_font(g, &cm, GUIS_FONT_UI) == FND_OK && cm.ttf == 1 && cm.line_h == (int16_t)line);
+        CHECK(gui_text_width_c(&cm, "AA") == (int32_t)(2 * w1)); /* libgui measures with the server's advances */
+        CHECK(gui_text_width_c(&cm, "A\xC3\xA9") == (int32_t)(w1 + w2));
         uint32_t m;
         CHECK(guis_create(g, 300, 300, 200, 120, "Font", &m) == FND_OK);
         gui_begin(&cm, &idle);
         gui_layout(&cm, 10, 10, GUI_VERTICAL);
         gui_label(&cm, "A\xC3\xA9" "A");
         gui_end(&cm);
-        for (uint16_t i = 0; i < cm.ncmd; ++i)
-            if (cm.cmds[i].op == GUI_OP_TEXT) cm.cmds[i].reserved0 = 1;
+        CHECK(cm.cmds[0].op == GUI_OP_TEXT && cm.cmds[0].reserved0 == 1); /* the label's command names the font */
         gui_rect box = {0, 0, 200, 120};
         CHECK(guis_present(g, m, &cm, &box) == FND_OK);
         for (;;) fnd_sys_sleep(10);

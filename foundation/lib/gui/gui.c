@@ -47,6 +47,9 @@ void gui_init(gui_ctx *c, int32_t width, int32_t height, const gui_theme *theme,
     c->theme = *theme;
     c->font = font;
     c->spacing = 4;
+    c->line_h = GUI_FONT_H;
+    c->ascent = 14;
+    c->wide = GUI_FONT_W * 2;
     c->open_group = -1;
     c->force = 1;
 }
@@ -210,6 +213,37 @@ int32_t gui_text_width(const char *s) {
     return w;
 }
 
+void gui_set_font(gui_ctx *c, int32_t ttf, int32_t line_h, int32_t ascent, int32_t wide, const uint8_t *adv) {
+    if (ttf <= 0 || !adv || line_h <= 0) {
+        c->ttf = 0;
+        c->line_h = GUI_FONT_H;
+        c->ascent = 14;
+        c->wide = GUI_FONT_W * 2;
+    } else {
+        c->ttf = (uint8_t)ttf;
+        c->line_h = (int16_t)line_h;
+        c->ascent = (int16_t)ascent;
+        c->wide = (int16_t)wide;
+        for (uint32_t i = 0; i < 256; i++) c->adv[i] = adv[i];
+    }
+    c->force = 1;
+}
+
+void gui_set_button_style(gui_ctx *c, int32_t min_w, int32_t left) {
+    c->button_min = (int16_t)min_w;
+    c->button_left = left ? 1 : 0;
+}
+
+int32_t gui_text_width_c(const gui_ctx *c, const char *s) {
+    if (!c->ttf) return gui_text_width(s);
+    int32_t w = 0;
+    while (*s) {
+        uint32_t cp = utf8_next(&s);
+        w += cp < 256 ? c->adv[cp] : c->wide;
+    }
+    return w;
+}
+
 /* ---- recording ---- */
 
 static int32_t group_begin(gui_ctx *c, uint32_t id) {
@@ -230,7 +264,7 @@ static void group_end(gui_ctx *c) {
     uint32_t h = fnv(FNV_BASIS, g->id);
     for (uint32_t i = g->first; i < c->ncmd; i++) {
         const gui_cmd *m = &c->cmds[i];
-        h = fnv(h, (uint32_t)m->op | ((uint32_t)m->color << 8));
+        h = fnv(h, (uint32_t)m->op | ((uint32_t)m->color << 8) | ((uint32_t)m->reserved0 << 16));
         h = fnv(h, ((uint32_t)(uint16_t)m->x << 16) | (uint16_t)m->y);
         h = fnv(h, ((uint32_t)(uint16_t)m->w << 16) | (uint16_t)m->h);
         for (uint32_t k = 0; k < m->text_len; k++) h = (h ^ (uint8_t)c->text[m->text_off + k]) * FNV_PRIME;
@@ -249,7 +283,8 @@ static void emit(gui_ctx *c, uint8_t op, uint8_t color, gui_rect r, const char *
     gui_cmd *m = &c->cmds[c->ncmd++];
     m->op = op;
     m->color = color;
-    m->reserved0 = m->reserved1 = 0;
+    m->reserved0 = op == OP_TEXT ? c->ttf : 0;
+    m->reserved1 = 0;
     m->x = r.x; m->y = r.y; m->w = r.w; m->h = r.h;
     m->text_off = c->ntext;
     m->text_len = (uint16_t)len;
@@ -262,7 +297,7 @@ static void emit(gui_ctx *c, uint8_t op, uint8_t color, gui_rect r, const char *
 
 void gui_label(gui_ctx *c, const char *s) {
     uint32_t id = make_id(c, s);
-    gui_rect r = next_rect(c, gui_text_width(s), GUI_FONT_H);
+    gui_rect r = next_rect(c, gui_text_width_c(c, s), c->line_h);
     if (!group_begin(c, id)) return;
     emit(c, OP_TEXT, c->theme.fg, r, s);
     group_end(c);
@@ -287,14 +322,15 @@ static int32_t interact(gui_ctx *c, uint32_t id, const gui_rect *r, int32_t *sta
 
 int32_t gui_button(gui_ctx *c, const char *s) {
     uint32_t id = make_id(c, s);
-    int32_t tw = gui_text_width(s);
-    gui_rect r = next_rect(c, tw + 16, GUI_FONT_H + 8);
+    int32_t tw = gui_text_width_c(c, s);
+    int32_t bw = tw + 16 > c->button_min ? tw + 16 : c->button_min;
+    gui_rect r = next_rect(c, bw, c->line_h + 8);
     int32_t state, clicked = interact(c, id, &r, &state);
     if (group_begin(c, id)) {
         uint8_t fill = state == 2 ? c->theme.active : state == 1 ? c->theme.hot : c->theme.panel;
         emit(c, OP_RECT, fill, r, 0);
         emit(c, OP_FRAME, c->theme.border, r, 0);
-        gui_rect t = {(int16_t)(r.x + 8), (int16_t)(r.y + 4), (int16_t)tw, GUI_FONT_H};
+        gui_rect t = {(int16_t)(r.x + (c->button_left || !c->button_min ? 8 : (bw - tw) / 2)), (int16_t)(r.y + 4), (int16_t)tw, c->line_h};
         emit(c, OP_TEXT, c->theme.fg, t, s);
         group_end(c);
     }
@@ -303,19 +339,19 @@ int32_t gui_button(gui_ctx *c, const char *s) {
 
 int32_t gui_checkbox(gui_ctx *c, const char *s, int32_t *value) {
     uint32_t id = make_id(c, s);
-    int32_t tw = gui_text_width(s);
-    gui_rect r = next_rect(c, 16 + 6 + tw, GUI_FONT_H);
+    int32_t tw = gui_text_width_c(c, s);
+    gui_rect r = next_rect(c, 16 + 6 + tw, c->line_h);
     int32_t state, clicked = interact(c, id, &r, &state);
     if (clicked) *value = !*value;
     if (group_begin(c, id)) {
-        gui_rect box = {r.x, (int16_t)(r.y + 2), 12, 12};
+        gui_rect box = {r.x, (int16_t)(r.y + (c->line_h - 12) / 2), 12, 12};
         emit(c, OP_RECT, state == 2 ? c->theme.active : state == 1 ? c->theme.hot : c->theme.panel, box, 0);
         emit(c, OP_FRAME, c->theme.border, box, 0);
         if (*value) {
             gui_rect mark = {(int16_t)(box.x + 3), (int16_t)(box.y + 3), 6, 6};
             emit(c, OP_RECT, c->theme.accent, mark, 0);
         }
-        gui_rect t = {(int16_t)(r.x + 18), r.y, (int16_t)tw, GUI_FONT_H};
+        gui_rect t = {(int16_t)(r.x + 18), r.y, (int16_t)tw, c->line_h};
         emit(c, OP_TEXT, c->theme.fg, t, s);
         group_end(c);
     }

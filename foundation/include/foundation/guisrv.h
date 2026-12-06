@@ -18,6 +18,8 @@
 #define GUIS_WATCH 0x8031u    /* a0 = 1: this client gets GUIS_EV_WINDOWS whenever the window list changes; 0: stop */
 #define GUIS_ACTIVATE 0x8032u /* a0 = id of any decorated window: raise it and give it the focus */
 #define GUIS_TEXT_METRICS 0x8040u /* a0 = font id (0: Unifont, 1..4: /etc/gui.conf), data = UTF-8; a0 = width, a1 = line height, a2 = ascent (BAD_ARG: no such font) */
+#define GUIS_FONT_INFO 0x8041u /* a0 = font id or GUIS_FONT_UI; a0 = id (0: Unifont), a1 line height, a2 ascent, a3 em; data = advance[256] of U+0000..U+00FF */
+#define GUIS_FONT_UI 0xFFFFu   /* the font the desktop applications use (`ui_font` in /etc/gui.conf) */
 #define GUIS_NEXT_EVENT 0x8020u /* a0 = 0 poll (WOULD_BLOCK when empty) or FND_FOREVER (wait); data = guis_event */
 
 /* Window flags (GUIS_CREATE a3 >> 16). A bare window has no decoration and never takes the focus; it is
@@ -137,6 +139,20 @@ static inline fnd_status guis_text_metrics(fnd_handle h, uint32_t font, const ch
         if (ascent) *ascent = rep.a2;
     }
     return st;
+}
+
+/* Makes the widgets of c lay out and draw in a font of the server: id is a font number of /etc/gui.conf or
+ * GUIS_FONT_UI. Without a TrueType font the server answers the Unifont and c stays as it is. Call it after
+ * gui_init (and before the first frame). */
+static inline fnd_status guis_use_font(fnd_handle h, gui_ctx *c, uint32_t id) {
+    uint32_t args[4] = {id, 0, 0, 0};
+    uint8_t adv[256];
+    fnd_msg rep;
+    fnd_status st = fnd_call(h, GUIS_FONT_INFO, args, 0, 0, adv, sizeof adv, &rep);
+    if (st != FND_OK) return st;
+    if (rep.len != sizeof adv) return FND_E_IO;
+    if (rep.a0) gui_set_font(c, (int32_t)rep.a0, (int32_t)rep.a1, (int32_t)rep.a2, (int32_t)rep.a3, adv);
+    return FND_OK;
 }
 
 /* timeout: 0 polls (FND_E_WOULD_BLOCK when empty), FND_FOREVER waits. */

@@ -7,7 +7,6 @@
 #define WIN_W 292
 #define WIN_H 330
 #define MAX_ENTRIES 128
-#define PAGE 10
 #define NAME_W 28
 #define MAX_PROCS 8
 
@@ -129,18 +128,22 @@ static void size_text(char *out, uint32_t v) {
     out[k] = 0;
 }
 
+/* Entries per page: the rows between the path label and the bottom row of buttons. */
+static uint32_t page_size(void) {
+    return (uint32_t)((WIN_H - 32 - 6 - (ctx.line_h + 2) - 4) / (ctx.line_h + 10));
+}
+
 static void ui(void) {
     gui_begin(&ctx, &in);
     gui_layout(&ctx, 8, 6, GUI_VERTICAL);
     gui_set_spacing(&ctx, 2);
     gui_label(&ctx, note[0] ? note : cwd);
-    uint32_t first = page * PAGE;
-    for (uint32_t i = first; i < count && i < first + PAGE; ++i) {
+    uint32_t first = page * page_size();
+    for (uint32_t i = first; i < count && i < first + page_size(); ++i) {
         char label[NAME_W + 2];
         uint32_t n = 0;
         while (entries[i].name[n]) { label[n] = entries[i].name[n]; ++n; }
         if (is_dir(&entries[i])) label[n++] = '/';
-        while (n < NAME_W) label[n++] = ' ';
         label[n] = 0;
         if (gui_button(&ctx, label)) go_enter = (int)i;
     }
@@ -149,7 +152,7 @@ static void ui(void) {
     if (gui_button(&ctx, " Prev ")) go_prev = 1;
     if (gui_button(&ctx, " Next ")) go_next = 1;
     char pg[24];
-    uint32_t n = 0, total = count ? (count + PAGE - 1) / PAGE : 1;
+    uint32_t n = 0, total = count ? (count + page_size() - 1) / page_size() : 1;
     char a[12], b[12];
     size_text(a, page + 1);
     size_text(b, total);
@@ -174,6 +177,8 @@ static int32_t files_main(uint32_t argc) {
     if (guis_connect(&g) != FND_OK) return cmd_report("files", "gui", FND_E_NOT_FOUND);
     const gui_theme theme = GUIS_THEME_DEFAULT;
     gui_init(&ctx, WIN_W, WIN_H, &theme, 0);
+    guis_use_font(g, &ctx, GUIS_FONT_UI);
+    gui_set_button_style(&ctx, NAME_W * 8 + 16, 1); /* every row as wide as a name padded to NAME_W cells */
     if (guis_create(g, 120, 90, WIN_W, WIN_H, "Files", &id) != FND_OK) return cmd_report("files", "gui", FND_E_NO_MEDIA);
     load();
     ui();
@@ -193,7 +198,7 @@ static int32_t files_main(uint32_t argc) {
         int changed = 0;
         if (go_up) { up(); changed = 1; }
         if (go_prev && page) { --page; changed = 1; }
-        if (go_next && (page + 1) * PAGE < count) { ++page; changed = 1; }
+        if (go_next && (page + 1) * page_size() < count) { ++page; changed = 1; }
         if (go_enter >= 0) {
             if (is_dir(&entries[go_enter])) { char name[NAME_W + 1]; for (uint32_t i = 0; (name[i] = entries[go_enter].name[i]) != 0; ++i) {} enter(name); changed = 1; }
             else if (has_wax(entries[go_enter].name)) launch(entries[go_enter].name);

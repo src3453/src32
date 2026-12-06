@@ -32,6 +32,11 @@ int32_t font_metrics(uint32_t id, int32_t *ascent);
 int32_t font_glyph_get(uint32_t id, uint32_t cp, font_glyph *out);
 /* Advance of cp: from the cache, or from the font's metrics without rendering (the result is not cached). */
 int32_t font_advance(uint32_t id, uint32_t cp);
+/* The font the desktop applications use (`ui_font <id>` in gui.conf; the lowest loaded id by default); 0 when
+ * none is loaded. */
+uint32_t font_ui(void);
+/* The pixel size the font was configured with (an em; the advance of a code point without a table entry). */
+int32_t font_px(uint32_t id);
 /* Counters (tests): glyphs rendered since the session began, cache hits. */
 void font_stats(uint32_t *rendered, uint32_t *hits);
 #endif

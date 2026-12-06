@@ -8,7 +8,6 @@
 
 #define SCREEN_W 640
 #define SCREEN_H 480
-#define TB_H 28
 #define MENU_W 132
 #define NAPPS 4
 #define MAX_PROCS 8
@@ -27,14 +26,15 @@ static int32_t nwins;
 static fnd_handle procs[MAX_PROCS];
 static uint32_t nprocs;
 static int want_menu, want_quit, want_launch = -1, want_activate;
+static int32_t tb_h = 28;      /* the taskbar: a button (line height + 8) and 2 pixels around it */
+static int32_t ui_line = 16;   /* the line height of the font the panels use */
 
-static const char *app_label(uint32_t i) {
-    switch (i) {
-    case 0: return "Terminal     ";
-    case 1: return "Files        ";
-    case 2: return "Calculator   ";
-    default: return "About        ";
-    }
+/* The Unifont buttons get their width from padding spaces; a TrueType font from a minimum width (gui_set_button_style),
+ * as spaces are narrow there. */
+static const char *app_label(const gui_ctx *c, uint32_t i) {
+    static const char *const padded[NAPPS] = {"Terminal     ", "Files        ", "Calculator   ", "About        "};
+    static const char *const plain[NAPPS] = {"Terminal", "Files", "Calculator", "About"};
+    return (c->ttf ? plain : padded)[i];
 }
 
 static const char *app_path(uint32_t i) {
@@ -83,6 +83,8 @@ static void open_panel(panel *p, int32_t x, int32_t y, int32_t w, int32_t h, uin
     p->w = (int16_t)w;
     p->h = (int16_t)h;
     gui_init(&p->ctx, (int32_t)w, (int32_t)h, &t, 0);
+    guis_use_font(g, &p->ctx, GUIS_FONT_UI); /* the Unifont when the server has no TrueType font */
+    if (p->ctx.ttf) gui_set_button_style(&p->ctx, 120, 1);
     p->in = (gui_input){0};
     if (guis_create_ex(g, x, y, w, h, flags, title, &p->id) != FND_OK) p->id = 0;
 }
@@ -98,7 +100,7 @@ static void desk_ui(panel *p) {
     gui_layout(c, 16, 16, GUI_VERTICAL);
     gui_set_spacing(c, 8);
     for (uint32_t i = 0; i < NAPPS; ++i)
-        if (gui_button(c, app_label(i))) want_launch = (int)i;
+        if (gui_button(c, app_label(c, i))) want_launch = (int)i;
     gui_end(c);
 }
 
@@ -129,7 +131,7 @@ static void menu_ui(panel *p) {
     gui_layout(c, 2, 2, GUI_VERTICAL);
     gui_set_spacing(c, 2);
     for (uint32_t i = 0; i < NAPPS; ++i)
-        if (gui_button(c, app_label(i))) want_launch = (int)i;
+        if (gui_button(c, app_label(c, i))) want_launch = (int)i;
     if (gui_button(c, "Quit desktop")) want_quit = 1;
     gui_end(c);
 }
@@ -164,8 +166,8 @@ static void toggle_menu(void) {
     if (menu.id) {
         close_panel(&menu);
     } else {
-        int32_t h = 2 + (NAPPS + 1) * 26;
-        open_panel(&menu, 0, SCREEN_H - TB_H - h, MENU_W, h, GUIS_WF_BARE | GUIS_WF_TOP, "menu", GUIS_PAL_FACE);
+        int32_t h = 2 + (NAPPS + 1) * (ui_line + 10);
+        open_panel(&menu, 0, SCREEN_H - tb_h - h, MENU_W, h, GUIS_WF_BARE | GUIS_WF_TOP, "menu", GUIS_PAL_FACE);
         if (menu.id) {
             menu_ui(&menu);
             present_all(&menu);
@@ -177,8 +179,16 @@ static void toggle_menu(void) {
 static int32_t desktop_main(uint32_t argc) {
     (void)argc;
     if (guis_connect(&g) != FND_OK) return cmd_report("desktop", "gui", FND_E_NOT_FOUND);
-    open_panel(&desk, 0, 0, SCREEN_W, SCREEN_H - TB_H, GUIS_WF_BARE | GUIS_WF_BACK, "desktop", GUIS_PAL_DESKTOP);
-    open_panel(&bar, 0, SCREEN_H - TB_H, SCREEN_W, TB_H, GUIS_WF_BARE | GUIS_WF_TOP, "taskbar", GUIS_PAL_FACE);
+    {   /* the taskbar's and the menu's sizes depend on the font */
+        static gui_ctx probe;
+        const gui_theme theme = GUIS_THEME_DEFAULT;
+        gui_init(&probe, 1, 1, &theme, 0);
+        guis_use_font(g, &probe, GUIS_FONT_UI);
+        ui_line = probe.line_h;
+        tb_h = ui_line + 12;
+    }
+    open_panel(&desk, 0, 0, SCREEN_W, SCREEN_H - tb_h, GUIS_WF_BARE | GUIS_WF_BACK, "desktop", GUIS_PAL_DESKTOP);
+    open_panel(&bar, 0, SCREEN_H - tb_h, SCREEN_W, tb_h, GUIS_WF_BARE | GUIS_WF_TOP, "taskbar", GUIS_PAL_FACE);
     if (!desk.id || !bar.id) return cmd_report("desktop", "gui", FND_E_NO_MEDIA);
     guis_watch(g, 1);
     nwins = guis_list(g, wins, GUIS_MAX_WINFO);

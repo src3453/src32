@@ -1,4 +1,4 @@
-"""Build libgui (fnd-gui core) as the Foundation WAL "gui" 1.0 (/lib/gui.1.wal)."""
+"""Build libgui (fnd-gui core) as the Foundation WAL "gui" 1.1 (/lib/gui.1.wal)."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -14,7 +14,7 @@ def build(out, clang=None, optimization="-O2", *, run=None):
     command = [sys.executable, str(ROOT / "tools/llvm-src32/driver.py"),
                str(HERE / "gui.c"),
                "-I", str(ROOT / "foundation/include"), optimization,
-               "--wal4", "--image-id", "gui", "--abi-version", "1.0",
+               "--wal4", "--image-id", "gui", "--abi-version", "1.1",
                "--exports", str(HERE / "gui.exports"), "-o", str(out / "libgui.wal")]
     if clang:
         command += ["--clang", clang]

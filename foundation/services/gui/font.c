@@ -35,12 +35,13 @@ struct fontent {
     int16_t ascii_adv[128];
     uint32_t clock;
     uint8_t ok;
+    int32_t px;
 };
 
 static struct fontent fonts[FONT_MAX];
 static uint32_t nfonts, atlas_bytes;
 static fnd_handle sgch;
-static uint32_t n_rendered, n_hits;
+static uint32_t n_rendered, n_hits, ui_id;
 static uint8_t cell[4096] __attribute__((aligned(4)));
 static uint8_t stage[4096] __attribute__((aligned(4)));
 static uint32_t stage_at, stage_len;
@@ -80,6 +81,7 @@ static int load_font(struct fontent *f, const char *path, int32_t size) {
     }
     int asc, desc, gap;
     stbtt_GetFontVMetrics(&f->info, &asc, &desc, &gap);
+    f->px = size;
     f->scale = stbtt_ScaleForPixelHeight(&f->info, (float)size);
     f->ascent = (int32_t)(asc * f->scale + 0.5f);
     f->line = (int32_t)((asc - desc + gap) * f->scale + 0.5f);
@@ -107,7 +109,8 @@ uint32_t font_init(void) {
     fnd_read(h, conf, CONF_MAX, &got);
     fnd_close(h);
     conf[got] = 0;
-    uint32_t atlas_kib = ATLAS_DEFAULT_KIB;
+    uint32_t atlas_kib = ATLAS_DEFAULT_KIB, ui_want = 0;
+    ui_id = 0;
     struct { uint32_t id; int32_t size; char path[96]; } want[FONT_MAX];
     uint32_t nwant = 0;
     for (const char *p = conf; *p;) {
@@ -115,6 +118,8 @@ uint32_t font_init(void) {
         if (*p == '#' || *p == '\n') { while (*p && *p != '\n') ++p; if (*p) ++p; continue; }
         if (match_word(&p, "atlas")) {
             atlas_kib = parse_uint(&p);
+        } else if (match_word(&p, "ui_font")) {
+            ui_want = parse_uint(&p);
         } else if (match_word(&p, "font")) {
             uint32_t id = parse_uint(&p);
             while (is_space(*p)) ++p;
@@ -149,6 +154,9 @@ uint32_t font_init(void) {
         ++nfonts;
     }
     atlas_bytes = nfonts ? total : 0;
+    if (ui_want >= 1u && ui_want <= FONT_MAX && fonts[ui_want - 1u].ok) ui_id = ui_want;
+    for (uint32_t id = 1; !ui_id && id <= FONT_MAX; ++id)
+        if (fonts[id - 1u].ok) ui_id = id;
     return nfonts;
 }
 
@@ -275,6 +283,13 @@ int32_t font_advance(uint32_t id, uint32_t cp) {
     int adv, lsb;
     stbtt_GetCodepointHMetrics(&f->info, (int)cp, &adv, &lsb);
     return (int32_t)(adv * f->scale + 0.5f);
+}
+
+uint32_t font_ui(void) { return ui_id; }
+
+int32_t font_px(uint32_t id) {
+    struct fontent *f = font_of(id);
+    return f ? f->px : 0;
 }
 
 void font_stats(uint32_t *rendered, uint32_t *hits) {
