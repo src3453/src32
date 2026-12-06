@@ -14,6 +14,9 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE.parent / 'shell'))
 import test_shell
 
+sys.path.insert(0, str(HERE.parent / 'desktop'))
+from test_desktop import glyph_points  # noqa: E402
+
 DESKTOP, FACE, WHITE, SHADOW, TITLE, TITLE_OFF = 0x006060, 0xC0C0C0, 0xFFFFFF, 0x808080, 0x0000A8, 0x707080
 
 
@@ -53,7 +56,8 @@ class GuiServerTests(unittest.TestCase):
         if running: command += ['--allow-running']
         for spec in mouse: command += ['--mouse', spec]
         for spec in keys: command += ['--key', spec]
-        for x, y, rgb in pixels: command += ['--expect-pixel', f'{x}:{y}={rgb:#x}']
+        if os.environ.get('GUISRV_DUMP'): command += ['--dump-framebuffer', os.environ['GUISRV_DUMP']]
+        for x, y, rgb in ([] if os.environ.get('GUISRV_DUMP') else pixels): command += ['--expect-pixel', f'{x}:{y}={rgb:#x}']
         result = subprocess.run(command, cwd=run, capture_output=True, text=True,
                                 encoding='utf-8', errors='replace', timeout=600)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -99,6 +103,17 @@ class GuiServerTests(unittest.TestCase):
                               keys=['165:4:1', '170:4:0'])
         self.assertIn('guisrv passed', text)
         self.assertIn('status=0', text)
+
+
+    def test_a_request_with_more_glyphs_than_the_sgc_fifo_holds_loses_nothing(self):
+        # Ten labels of twenty letters at (400, 20) + (0, 20 * n): a lit and an unlit pixel of the first and
+        # the last glyph of the last row (the glyphs late in the request are the ones a short write would drop).
+        # Glyph n is at label n // 20, column n % 20. The FIFO takes 256 words per call, so a request cut there
+        # mid-command (glyph 63 for the first cut, glyph 127 for the second) shows which glyphs were lost.
+        pixels = []
+        for n in (0, 62, 63, 64, 126, 127, 128, 199):
+            pixels += glyph_points('i', 400 + (n % 20) * 8, 20 + (n // 20) * 20, 0, FACE)
+        self.run_guest('guischeck m\\n', frames=400, running=True, pixels=pixels)
 
 
 if __name__ == '__main__':

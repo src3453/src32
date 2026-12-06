@@ -153,16 +153,24 @@ static uint32_t sg_words[FND_SGC_FIFO_WORDS];
 static uint32_t sg_n, sg_color;
 #define SG_NO_COLOR 0xFFFFFFFFu
 
+/* fnd_sgc_submit stops short when the FIFO holds the start of a command, so go on until every word is in. */
 static void sg_flush(void) {
-    uint32_t done = 0;
-    if (sg_n) fnd_sgc_submit(sgch, sg_words, sg_n, &done);
+    uint32_t total = 0;
+    while (total < sg_n) {
+        uint32_t done = 0;
+        fnd_sgc_submit(sgch, sg_words + total, sg_n - total, &done);
+        if (!done) break;
+        total += done;
+    }
     sg_n = 0;
 }
 
-static void sg_put(uint32_t word) {
-    if (sg_n == FND_SGC_FIFO_WORDS) sg_flush(); /* the SGC keeps a command that is cut here */
-    sg_words[sg_n++] = word;
+/* Makes room for a whole command (at most 6 words with its SET_COLOR) so none is cut between submissions. */
+static void sg_reserve(uint32_t words) {
+    if (sg_n + words > FND_SGC_FIFO_WORDS) sg_flush();
 }
+
+static void sg_put(uint32_t word) { sg_words[sg_n++] = word; }
 
 static void sg_set_color(uint32_t color) {
     if (color == sg_color) return;
@@ -173,6 +181,7 @@ static void sg_set_color(uint32_t color) {
 /* A filled rectangle in surface coordinates; the SGC clips it. */
 static void sg_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color) {
     if (w <= 0 || h <= 0) return;
+    sg_reserve(6);
     sg_set_color(color);
     sg_put(FND_SGC_OP_RECT);
     sg_put((uint32_t)x & 0xFFFFu);
@@ -207,6 +216,7 @@ static void sg_text(const char *s, uint32_t len, int32_t x, int32_t y, uint32_t 
         int32_t cells = cp < 0x800 ? 1 : 2;
         if (cp > 0xFFFFu) cp = 0xFFFD;
         if (cp > 0x20 && x < clip.x + clip.w && x + cells * 8 > clip.x) {
+            sg_reserve(5);
             sg_set_color(color);
             sg_put(FND_SGC_OP_GLYPH);
             sg_put(cp);

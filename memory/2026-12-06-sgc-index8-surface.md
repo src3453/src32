@@ -27,3 +27,9 @@
 - 合成: 変わった矩形を覆う最上位の窓から上だけを `FB_BLIT POOL` で fb0 へ複写（覆う窓がなければデスクトップ色を FILL してから全窓）。覆う窓から始めるのはデスクトップ色の一瞬の露出（ちらつき）を避けるため。カーソルと窓移動の枠は DATA＋KEY（`NO_KEY`=255 は透明）で上から重ねる。タイトルバーの色（フォーカス）は `draw_title` で面に描き直す。
 - 落とし穴: ①`SGC_SET_TARGET` で面を切り替えるたびにクリップが残るので、`sg_target` は毎回クリップも設定する。②SGC の GLYPH は Unifont なので、gui_font（256 字）より字形が広い（全角の BMP も描ける）。③窓プールは 1.75 MiB: 全画面の背景（300 KiB）とタスクバー等を足して溢れる構成は NO_MEMORY（`GUIS_CREATE`）。解放は窓の破棄時。
 - 検証: `foundation/tests/{sgc,fb,libgui,guisrv,desktop}`（VM）と `FND_MM=nommu` の guisrv／desktop。`nommu` の `guisrv` の `test_events_reach_the_client_and_the_session_ends` はこの変更の前から失敗（ゲストは passed を出し、次の `echo status=$?` の入力が届かない）。**速度は未計測**。
+
+## 不具合: Files の行が黒くなる／文字が欠ける（第4段の修正）
+
+- 原因: guisrv の `sg_flush` が 256 語ごとにコマンドの途中で切って `fnd_sgc_submit` を呼んだ。途中の語が FIFO に残ると空きが 256 未満になり、次の `fnd_sgc_submit` は空き分だけ入れて**黙って止まる**（`done` が要求より少ない）。戻り値を見ずに残りを捨てていたので、コマンドの語がずれて矩形や文字が欠けた。
+- 修正: `sg_flush` は全語が入るまで再投入する。`sg_reserve` でコマンド単位（RECT は 6 語、GLYPH は 5 語）に切る。SGC の FIFO へ流すコードは `fnd_sgc_submit` の `done` を必ず確かめる。
+- 回帰テスト: `foundation/tests/guisrv` の `test_a_request_with_more_glyphs_than_the_sgc_fifo_holds_loses_nothing`（200 文字＝800 語。切れ目になる 63／127 番目の字を見る。修正前のコードでは失敗することを確認済み）。`GUISRV_DUMP=<path>.ppm` を付けると画素の期待を外してフレームバッファを書き出す。
