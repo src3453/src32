@@ -1131,6 +1131,190 @@ static void remember(void) {
     history_len[history_count++] = line_len;
 }
 
+/* ---- completion (§9.2, Tab) ---- */
+
+#define COMP_MAX 64u
+#define COMP_POOL 2048u
+static char comp_pool[COMP_POOL];
+static uint32_t comp_pool_len, comp_count, comp_off[COMP_MAX], comp_len[COMP_MAX];
+static uint8_t comp_dir[COMP_MAX];
+static const char *comp_word; /* the part of the word after the last '/' */
+static uint32_t comp_word_len;
+static fnd_dirent_t comp_ent;
+
+/* Names that need quoting are not offered, so inserting one never changes how the line lexes. */
+static int comp_safe(const char *s, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t c = (uint8_t)s[i];
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
+                 c == '_' || c == '-' || c == '+' || c == ',' || c == '@' || c == '%' || c == '=' || c >= 0x80u;
+        if (!ok)
+            return 0;
+    }
+    return n != 0;
+}
+
+static void comp_add(const char *name, uint32_t n, int dir) {
+    if (n < comp_word_len || !comp_safe(name, n) || comp_count == COMP_MAX || comp_pool_len + n > COMP_POOL)
+        return;
+    for (uint32_t i = 0; i < comp_word_len; ++i) {
+        if (name[i] != comp_word[i])
+            return;
+    }
+    if (name[0] == '.' && comp_word_len == 0)
+        return; /* hidden names only when the word starts with '.' */
+    for (uint32_t k = 0; k < comp_count; ++k) {
+        int same = comp_len[k] == n;
+        for (uint32_t i = 0; same && i < n; ++i)
+            same = comp_pool[comp_off[k] + i] == name[i];
+        if (same) {
+            comp_dir[k] |= (uint8_t)dir;
+            return;
+        }
+    }
+    copy_bytes(comp_pool + comp_pool_len, name, n);
+    comp_off[comp_count] = comp_pool_len;
+    comp_len[comp_count] = n;
+    comp_dir[comp_count++] = (uint8_t)dir;
+    comp_pool_len += n;
+}
+
+/* Adds the entries of a directory; with commands, only *.wax and *.fsh, without the extension. */
+static void comp_scan(const char *dir, int commands) {
+    fnd_handle d;
+    if (fnd_dir_open(dir, &d) != FND_OK)
+        return;
+    while (fnd_dir_next(d, &comp_ent) == FND_OK) {
+        const char *name = comp_ent.name;
+        uint32_t n = comp_ent.name_bytes;
+        if ((n == 1 && name[0] == '.') || (n == 2 && name[0] == '.' && name[1] == '.'))
+            continue;
+        if (commands) {
+            if (comp_ent.stat.type != FND_TYPE_FILE || !(has_suffix(name, ".wax") || has_suffix(name, ".fsh")))
+                continue;
+            comp_add(name, n - 4u, 0);
+        } else {
+            comp_add(name, n, comp_ent.stat.type == FND_TYPE_DIR);
+        }
+    }
+    (void)fnd_close(d);
+}
+
+static int word_break(char c) { return c == ' ' || c == '\t' || c == ';' || c == '|' || c == '&' || c == '<' || c == '>'; }
+
+static void insert_text(const char *bytes, uint32_t n) {
+    if (line_len + n > LINE_MAX)
+        return; /* §9.2: the limit is not exceeded */
+    for (uint32_t i = line_len; i > cursor; --i)
+        line[i - 1u + n] = line[i - 1u];
+    copy_bytes(line + cursor, bytes, n);
+    line_len += n;
+    out_n(line + cursor, n);
+    cursor += n;
+    redraw_tail(0);
+}
+
+static void prompt(void);
+
+/* Completes the word before the cursor: a command name at the start of a command, otherwise a path. */
+static void complete(void) {
+    uint32_t ws = cursor;
+    while (ws && !word_break(line[ws - 1u]))
+        --ws;
+    for (uint32_t i = ws; i < cursor; ++i) {
+        char c = line[i];
+        if (c == '\'' || c == '"' || c == '\\' || c == '$' || c == '#')
+            return; /* quoting and variables are left alone */
+    }
+    uint32_t before = ws;
+    while (before && (line[before - 1u] == ' ' || line[before - 1u] == '\t'))
+        --before;
+    int command = before == 0 || line[before - 1u] == ';' || line[before - 1u] == '|' || line[before - 1u] == '&';
+    uint32_t slash = ws;
+    for (uint32_t i = ws; i < cursor; ++i) {
+        if (line[i] == '/')
+            slash = i + 1u;
+    }
+    comp_pool_len = comp_count = 0;
+    comp_word = line + slash;
+    comp_word_len = cursor - slash;
+    if (command && slash == ws) {
+        for (uint32_t i = 0; i < BUILTINS; ++i)
+            comp_add(builtins[i].name, str_len(builtins[i].name), 0);
+        const struct var *path = var_find("PATH", 4);
+        uint32_t len = path ? path->value_len : 0;
+        static char dir[VALUE_MAX + 1u];
+        for (uint32_t i = 0; i < len;) {
+            uint32_t start = i;
+            while (i < len && path->value[i] != ':')
+                ++i;
+            uint32_t n = i - start;
+            ++i;
+            if (n == 0 || path->value[start] != '/')
+                continue;
+            copy_bytes(dir, path->value + start, n);
+            dir[n] = 0;
+            comp_scan(dir, 1);
+        }
+    } else {
+        static char dir[LINE_MAX + 2u];
+        uint32_t n = slash - ws;
+        if (n) {
+            copy_bytes(dir, line + ws, n);
+            dir[n] = 0;
+        } else {
+            dir[0] = '.';
+            dir[1] = 0;
+        }
+        comp_scan(dir, 0);
+    }
+    if (comp_count == 0)
+        return;
+    uint32_t common = comp_len[0];
+    for (uint32_t k = 1; k < comp_count; ++k) {
+        uint32_t i = 0;
+        while (i < common && i < comp_len[k] && comp_pool[comp_off[k] + i] == comp_pool[comp_off[0] + i])
+            ++i;
+        common = i;
+    }
+    /* Never split a UTF-8 sequence. */
+    while (common > comp_word_len && continuation(comp_pool[comp_off[0] + common]))
+        --common;
+    uint32_t added = common - comp_word_len;
+    if (added)
+        insert_text(comp_pool + comp_off[0] + comp_word_len, added);
+    if (comp_count == 1) {
+        if (comp_dir[0])
+            insert_text("/", 1);
+        else if (cursor == line_len || line[cursor] != ' ')
+            insert_text(" ", 1);
+        return;
+    }
+    if (added)
+        return;
+    /* Ambiguous and nothing to add: list the candidates under the line. */
+    uint32_t col = 0;
+    out_n(line + cursor, line_len - cursor);
+    out("\n");
+    for (uint32_t k = 0; k < comp_count; ++k) {
+        uint32_t w = comp_len[k] + 3u;
+        if (col && col + w > 38u) {
+            out("\n");
+            col = 0;
+        }
+        out_n(comp_pool + comp_off[k], comp_len[k]);
+        out(comp_dir[k] ? "/  " : "   ");
+        col += w;
+    }
+    out("\n");
+    uint32_t keep = cursor;
+    prompt();
+    out_n(line, line_len);
+    cursor = line_len;
+    back(cells(keep, line_len));
+    cursor = keep;
+}
+
 /* Edits one line; 0 when Enter confirmed it, 1 when Ctrl+C dropped it. */
 static int read_line(void) {
     static char draft[LINE_MAX + 1u];
@@ -1209,6 +1393,9 @@ static int read_line(void) {
                     replace_line(history[browse], history_len[browse]);
             }
             break;
+        case FND_KEY_TAB:
+            complete();
+            break;
         case FND_KEY_CHAR:
             if (key.mods & FND_MOD_CTRL) {
                 if (key.ch == 'c' || key.ch == 'C') {
@@ -1221,15 +1408,7 @@ static int read_line(void) {
                 char bytes[4];
                 uint32_t n;
                 encode(key.ch, bytes, &n);
-                if (line_len + n > LINE_MAX)
-                    break; /* §9.2: the limit is not exceeded */
-                for (uint32_t i = line_len; i > cursor; --i)
-                    line[i - 1u + n] = line[i - 1u];
-                copy_bytes(line + cursor, bytes, n);
-                line_len += n;
-                out_n(line + cursor, n);
-                cursor += n;
-                redraw_tail(0);
+                insert_text(bytes, n);
             }
             break;
         default:

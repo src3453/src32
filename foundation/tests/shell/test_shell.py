@@ -719,6 +719,26 @@ class ShellTests(unittest.TestCase):
             '/> cat nope | cat; echo $?', 'cat: nope: not found (-10)', '0',
             '/>'])
 
+    def test_tab_completion(self):
+        # §9.2: Tab completes a command name at the start of a command and a path
+        # elsewhere; a unique match gets "/" (directory) or a space, an ambiguous
+        # one is extended to the common prefix and then listed.
+        original = self.disk
+        try:
+            vol = fs2.Volume(bytearray(self.disk))
+            vol.put('/alpha.txt', b'A\n', mode=0x24)
+            vol.put('/alpine.txt', b'B\n', mode=0x24)
+            vol.put('/zeta.txt', b'Z\n', mode=0x24)
+            self.disk = bytes(vol.img)
+            rows = self.screen('ech\\thi\\n', 'cat ze\\t\\n', 'cat al\\t', '\\C', 'cat alp\\t', '\\C', 'cat /bi\\t', '\\C',
+                               at_frames=[30, 60, 90, 150, 170, 230, 250, 310])
+        finally:
+            self.disk = original
+        self.assertEqual(rows[len(BANNER):len(BANNER) + 4], ['/> echo hi', 'hi', '/> cat zeta.txt', 'Z'])
+        self.assertIn('/> cat alp^C', rows)
+        self.assertIn('alpha.txt   alpine.txt', rows)
+        self.assertIn('/> cat /bin/^C', rows)
+
     def test_more_pages(self):
         # more shows a page, waits for a key and ends at the end of the text; it reads a
         # file or a pipe, and just copies when STDOUT is redirected.
