@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::bus::{Bus, Device};
-use crate::sys::MASTER_CLOCK;
+use crate::sys::master_clock;
 
 pub const PEC_TIMING_BASE: u32 = 0x8004_0180;
 pub const PEC_TIMING_SIZE: u32 = 0x380;
@@ -241,12 +241,12 @@ impl PeCTimingState {
             && self
                 .rtc_subsecond_cycles
                 .checked_add(cycles)
-                .is_some_and(|accumulated| accumulated < u64::from(MASTER_CLOCK));
+                .is_some_and(|accumulated| accumulated < u64::from(master_clock()));
         if rtc_fast {
             // Same result as the general path when no second boundary is crossed.
             self.rtc_subsecond_cycles += cycles;
         } else if cycles != 0 && self.rtc_enabled() && !self.rtc_realtime() {
-            let frequency = u128::from(MASTER_CLOCK);
+            let frequency = u128::from(master_clock());
             let accumulated = u128::from(self.rtc_subsecond_cycles) + cycle_count;
             let elapsed_seconds = accumulated / frequency;
             let remaining_seconds = u128::from(u64::MAX - self.rtc_seconds);
@@ -265,7 +265,7 @@ impl PeCTimingState {
             && !self.rtc_alarm_pending
             && cycles != 0
         {
-            let poll_cycles = u64::from(MASTER_CLOCK) / 1_000;
+            let poll_cycles = u64::from(master_clock()) / 1_000;
             let accumulated = u128::from(self.rtc_host_alarm_poll_cycles) + cycle_count;
             if accumulated >= u128::from(poll_cycles) {
                 self.rtc_host_alarm_poll_cycles = (accumulated % u128::from(poll_cycles)) as u64;
@@ -304,7 +304,7 @@ impl PeCTimingState {
             let until_alarm = if seconds_to_alarm == 0 {
                 1
             } else {
-                u128::from(seconds_to_alarm) * u128::from(MASTER_CLOCK)
+                u128::from(seconds_to_alarm) * u128::from(master_clock())
                     - u128::from(self.rtc_subsecond_cycles)
             };
             Some(until_alarm.min(u128::from(u64::MAX)) as u64)
@@ -336,7 +336,7 @@ impl PeCTimingState {
 
     fn internal_time_ns(&self) -> i128 {
         i128::from(self.rtc_seconds) * NANOS_PER_SECOND
-            + (u128::from(self.rtc_subsecond_cycles) * 1_000_000_000 / u128::from(MASTER_CLOCK))
+            + (u128::from(self.rtc_subsecond_cycles) * 1_000_000_000 / u128::from(master_clock()))
                 as i128
     }
 
@@ -358,7 +358,7 @@ impl PeCTimingState {
             self.rtc_seconds = seconds as u64;
             let nanoseconds = value % 1_000_000_000;
             self.rtc_subsecond_cycles =
-                (nanoseconds * u128::from(MASTER_CLOCK) / 1_000_000_000) as u64;
+                (nanoseconds * u128::from(master_clock()) / 1_000_000_000) as u64;
         }
         self.rtc_seconds_shadow = self.rtc_seconds;
     }
@@ -683,7 +683,7 @@ mod tests {
     fn single_cycle_advances_match_one_batched_advance() {
         let make = || {
             let mut state = PeCTimingState::default();
-            state.rtc_subsecond_cycles = u64::from(MASTER_CLOCK) - 5;
+            state.rtc_subsecond_cycles = u64::from(master_clock()) - 5;
             state.timer_enable = 0b11;
             state.timers[0] = HardwareTimer {
                 control: 1 | CTRL_ENABLE,
@@ -758,7 +758,7 @@ mod tests {
         {
             let mut state = borrow_timing_state(&device.state);
             state.rtc_seconds = u64::from(u32::MAX);
-            state.rtc_subsecond_cycles = u64::from(MASTER_CLOCK) - 1;
+            state.rtc_subsecond_cycles = u64::from(master_clock()) - 1;
         }
         let low = read_be(&mut device, RTC_SECONDS_LO);
         borrow_timing_state(&device.state).advance_system_cycles(1);
@@ -868,7 +868,7 @@ mod tests {
         bus.write_u32_be(bus_addr(RTC_IRQ_CTRL), RTC_ALARM_IRQ_ENABLE);
         bus.write_u32_be(bus_addr(RTC_CTRL), RTC_ENABLE);
 
-        bus.advance_system_cycles(u64::from(MASTER_CLOCK) - 1);
+        bus.advance_system_cycles(u64::from(master_clock()) - 1);
         assert_eq!(bus.read_u32_be(bus_addr(RTC_SECONDS_LO)), 40);
         assert_eq!(bus.read_u32_be(bus_addr(RTC_STATUS)) & 1, 0);
         assert_eq!(bus.read_u32_be(bus_addr(RTC_SUBSEC)), 999_999_979);

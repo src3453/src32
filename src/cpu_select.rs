@@ -129,6 +129,58 @@ pub fn resolve_jit_block_size(config_path: &Path) -> Result<usize, String> {
     Ok(size as usize)
 }
 
+/// Master clock range accepted for `cpu.clock_mhz`.
+pub const MIN_CLOCK_MHZ: f64 = 1.0;
+pub const MAX_CLOCK_MHZ: f64 = 400.0;
+
+/// Read `cpu.clock_mhz` (Hz returned). `None` when unset.
+pub fn master_clock_from_yaml(contents: &str) -> Result<Option<u32>, String> {
+    if contents.trim().is_empty() {
+        return Ok(None);
+    }
+    let root: yaml_serde::Value =
+        yaml_serde::from_str(contents).map_err(|error| format!("invalid YAML: {error}"))?;
+    let Some(cpu) = root.get("cpu") else {
+        return Ok(None);
+    };
+    let table = cpu
+        .as_mapping()
+        .ok_or("`cpu` must be a mapping".to_string())?;
+    let Some(value) = table.get("clock_mhz") else {
+        return Ok(None);
+    };
+    let mhz = value
+        .as_f64()
+        .ok_or("`cpu.clock_mhz` must be a number".to_string())?;
+    if !(MIN_CLOCK_MHZ..=MAX_CLOCK_MHZ).contains(&mhz) {
+        return Err(format!(
+            "`cpu.clock_mhz` must be between {MIN_CLOCK_MHZ} and {MAX_CLOCK_MHZ} (got {mhz})"
+        ));
+    }
+    Ok(Some((mhz * 1e6).round() as u32))
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::master_clock_from_yaml;
+
+    #[test]
+    fn clock_mhz_parses_and_validates() {
+        assert_eq!(master_clock_from_yaml("").unwrap(), None);
+        assert_eq!(master_clock_from_yaml("cpu:\n  kind: x\n").unwrap(), None);
+        assert_eq!(
+            master_clock_from_yaml("cpu:\n  clock_mhz: 100\n").unwrap(),
+            Some(100_000_000)
+        );
+        assert_eq!(
+            master_clock_from_yaml("cpu:\n  clock_mhz: 33.5\n").unwrap(),
+            Some(33_500_000)
+        );
+        assert!(master_clock_from_yaml("cpu:\n  clock_mhz: 0\n").is_err());
+        assert!(master_clock_from_yaml("cpu:\n  clock_mhz: fast\n").is_err());
+    }
+}
+
 /// Parse `--cpu KIND` / `--cpu=KIND` out of a free-form argument list.
 /// Returns the remaining (non-cpu) arguments plus the selected kind, if any.
 pub fn split_cpu_arg(args: &[String]) -> Result<(Vec<String>, Option<CpuKind>), String> {
@@ -170,6 +222,22 @@ impl AnyCpu {
     /// Construct a CPU using the optional `cpu.jit_block_size` setting in a YAML config.
     pub fn new_configured(kind: CpuKind, bus: Bus, config_path: &Path) -> Result<Self, String> {
         let sdram = crate::sdram::sdram_from_config(config_path)?;
+        let sdram_hz = sdram.as_ref().map(|s| s.params().clock_hz);
+        let config_hz = match std::fs::read_to_string(config_path) {
+            Ok(contents) => master_clock_from_yaml(&contents)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(format!("cannot read {}: {error}", config_path.display())),
+        };
+        if let (Some(config), Some(sdram)) = (config_hz, sdram_hz) {
+            if u64::from(config) != sdram {
+                return Err(format!(
+                    "`cpu.clock_mhz` ({config} Hz) and `sdram.clock_mhz` ({sdram} Hz) must match: the CPU and SDRAM share one clock"
+                ));
+            }
+        }
+        // Without `cpu.clock_mhz`, a modelled SDRAM clock still sets the master clock.
+        let hz = config_hz.or(sdram_hz.map(|hz| hz as u32));
+        crate::sys::set_master_clock(hz.unwrap_or(crate::sys::MASTER_CLOCK));
         if sdram.is_some() && kind != CpuKind::Pipelined {
             return Err(format!(
                 "`sdram.model` needs the pipeline CPU (selected: {})",
@@ -202,13 +270,10 @@ impl AnyCpu {
         }
     }
 
-    /// CPU cycles per video frame: the FPGA clocks the CPU and the SDRAM
-    /// together, so a modelled SDRAM clock also sets the CPU clock.
+    /// CPU cycles per video frame: master clock (`cpu.clock_mhz`, default
+    /// 48 MHz; a modelled SDRAM shares the same clock) divided by the frame rate.
     pub fn cycles_per_frame(&self) -> usize {
-        self.sdram_report()
-            .map_or(crate::cpu::CYCLES_PER_FRAME as usize, |(_, params, _)| {
-                (params.clock_hz / u64::from(crate::sys::FRAME_RATE)) as usize
-            })
+        (crate::sys::master_clock() / crate::sys::FRAME_RATE) as usize
     }
 
     /// Test hook for JIT tiering: visits before the batch tier compiles and

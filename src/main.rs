@@ -1172,7 +1172,7 @@ impl PerformanceStats {
             None
         } else {
             Some(
-                emulation_elapsed.as_secs_f64() * f64::from(cpt32::cpu::CPU_CLOCK) * 100.0
+                emulation_elapsed.as_secs_f64() * f64::from(cpt32::sys::master_clock()) * 100.0
                     / emulated_cycles as f64,
             )
         };

@@ -418,7 +418,9 @@ pub fn sdram_from_yaml(contents: &str) -> Result<Option<SdramTiming>, String> {
         Some(_) => return Err("`sdram.model` must be off, simple or exact".into()),
     };
     let mhz = match table.get("clock_mhz") {
-        None => 48.0,
+        // The CPU and SDRAM share one clock: default to `cpu.clock_mhz`.
+        None => crate::cpu_select::master_clock_from_yaml(contents)?
+            .map_or(48.0, |hz| f64::from(hz) / 1e6),
         Some(value) => value.as_f64().ok_or("`sdram.clock_mhz` must be a number")?,
     };
     Ok(Some(SdramTiming::new(
