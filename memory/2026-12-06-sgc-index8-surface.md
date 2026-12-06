@@ -19,3 +19,11 @@
 - テストの前提が変わった箇所: Rust の FIFO 満杯テストは enable=0 で行う。`foundation/tests/sgc/guest.c` の「FIFO を満杯にして WOULD_BLOCK」は、264 語が一度に通ることの確認へ変えた。`fnd_sgc_submit` は 256 語ずつ分けて何度も書くので、以前は 256 語で止まっていた。
 - `foundation/tests/chip8` の `test_devices_and_held_keys` はこの変更の前から失敗している（キー入力の混ざりで `echo` が `12echo` になる）。
 - RTL には SGC がないので影響しない（確認済みではなく、FPGA 版は SGC 未実装という前提）。
+
+## 第4段: guisrv を SGC 描画＋DMAC 合成へ移した
+
+- `FB_BLIT` に `POOL`（kind 3）を追加（`color`=窓プール内の複写元オフセット、`sx`=元の stride）。DMAC と CPU の両経路。`foundation/tests/sgc` の `sgccheck p`（DMAC）／`q`（CPU）。
+- guisrv（`foundation/services/gui/main.c`）: 窓ごとに窓プール（VRAM `0x240000〜0x3FFFFF`、最初の空きに置く単純な配置）へ**装飾込みの外側の矩形**の INDEX8 面を持ち、`GUIS_EXEC` のコマンドを `RECT`／`GLYPH` に変えて `/dev/sgc` へ流す（クライアント原点は面内で (1, 1+TITLE_H) ずらす）。RAM のシャドウ画面と `gui_exec`（CPU 描画）は使わない。guisrv は `gui.c` をリンクしなくなった。
+- 合成: 変わった矩形を覆う最上位の窓から上だけを `FB_BLIT POOL` で fb0 へ複写（覆う窓がなければデスクトップ色を FILL してから全窓）。覆う窓から始めるのはデスクトップ色の一瞬の露出（ちらつき）を避けるため。カーソルと窓移動の枠は DATA＋KEY（`NO_KEY`=255 は透明）で上から重ねる。タイトルバーの色（フォーカス）は `draw_title` で面に描き直す。
+- 落とし穴: ①`SGC_SET_TARGET` で面を切り替えるたびにクリップが残るので、`sg_target` は毎回クリップも設定する。②SGC の GLYPH は Unifont なので、gui_font（256 字）より字形が広い（全角の BMP も描ける）。③窓プールは 1.75 MiB: 全画面の背景（300 KiB）とタスクバー等を足して溢れる構成は NO_MEMORY（`GUIS_CREATE`）。解放は窓の破棄時。
+- 検証: `foundation/tests/{sgc,fb,libgui,guisrv,desktop}`（VM）と `FND_MM=nommu` の guisrv／desktop。`nommu` の `guisrv` の `test_events_reach_the_client_and_the_session_ends` はこの変更の前から失敗（ゲストは passed を出し、次の `echo status=$?` の入力が届かない）。**速度は未計測**。

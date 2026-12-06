@@ -135,6 +135,7 @@ static int32_t set_target(const fnd_msg *m) {
     uint32_t w = m->a1 & 0xFFFFu, h = m->a1 >> 16, stride = m->a2 ? m->a2 : w;
     if (!w || !h || stride < w || (m->a0 & 3u)) return FND_E_BAD_ARG;
     if (m->a0 < TARGET_POOL || m->a0 > TARGET_POOL_END) return FND_E_BAD_ARG;
+    if (bmc_vram_bytes() < TARGET_POOL_END) return FND_E_NO_MEDIA;
     if (stride * h > TARGET_POOL_END - m->a0) return FND_E_BAD_ARG;
     REG(SURFACE_BASE) = m->a0;
     REG(SURFACE_WIDTH) = w;

@@ -437,9 +437,9 @@ def main(argv=None):
              image=pool.submit(static, [services / "netfs/main.c", L3P_DIR / "l3p.c", CNET_DIR / "cnet.c"],
                                out / "netfs.wax", args)),
         # guisrv (doc/spec_Foundation_gui.md §5): the display server. It holds /dev/fb0 only while a window
-        # exists. The window buffers and the 300 KB shadow screen come from its heap.
+        # exists. The window surfaces live in the SGC window pool (VRAM).
         dict(name="guisrv", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
-             image=pool.submit(static, [services / "gui/main.c", GUI_DIR / "gui.c"], out / "guisrv.wax", args,
+             image=pool.submit(static, [services / "gui/main.c"], out / "guisrv.wax", args,
                                "-I", str(services / "gui"),
                                "-I", str(gui_font.write_header(out / "guisrv/gui_font.h").parent),
                                heap=0x200000)) if not fpga else None,

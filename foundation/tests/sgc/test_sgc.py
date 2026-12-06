@@ -90,3 +90,13 @@ class SgcTests(unittest.TestCase):
     def test_index8_surface_reaches_the_display_and_targets_are_checked(self):
         self.run_guest('sgccheck i\\n', frames=200, running=True,
                        pixels=[(25, 32, 0xFFFFFF), (19, 32, 0), (30, 32, 0), (25, 36, 0)])
+
+    POOL_PIXELS = [(100, 100, 0xFFFFFF), (139, 119, 0xFFFFFF), (105, 102, 0xFFFFFF), (112, 107, 0),
+                   (140, 100, 0), (99, 100, 0), (100, 120, 0)]
+
+    def test_pool_surface_is_copied_to_fb0_by_dma(self):
+        # white 40x20 with a black hole at (10..19, 5..14); copied to (100,100).
+        self.run_guest('sgccheck p\\n', frames=200, running=True, pixels=self.POOL_PIXELS)
+
+    def test_pool_surface_is_copied_to_fb0_by_cpu(self):
+        self.run_guest('sgccheck q\\n', frames=200, running=True, pixels=self.POOL_PIXELS)

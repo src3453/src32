@@ -14,7 +14,7 @@ Foundation 上の GUI ライブラリ `fnd-gui` と、最終目標の X Window S
 |---|---|
 | 画面は 640×480 を基本にする（決定） | §3 の VDP ビットマップ追加が前提 |
 | GP0 ビットマップは今 320×240 固定。640×480 にすると 2 倍に引き伸ばされる | 640×480 の INDEX8 ビットマップを追加する（§3） |
-| SGC は描画面を読み戻せず、クリップ矩形も BitBlt もない。画素は FIFO の図形コマンドだけで書く | 窓の中身の保持には使えない。SGC は「窓の外側の装飾・カーソル・HUD」用 |
+| SGC の描画面は VRAM 上にあり、INDEX8 の面・面の大きさ・クリップ矩形を持つ（[SGC 仕様](spec_SGC.md)）。画素は FIFO の図形コマンドで書き、DMAC の BitBlt で複写できる | 窓の面を窓プール（VRAM）に置き、描画は SGC、合成は DMAC に任せる（§5） |
 | BitBlt は DMAC の機能（メモリ専用、Main RAM／VRAM、ROP、カラーキー）。DMAC はバスマスタなので**ユーザープロセスに付与できない** | カーネルが BitBlt を公開する（§4） |
 | IPC は 1 回 4096 bytes まで、**共有メモリなし** | 窓の画素をクライアントとサーバーで共有できない。X と同様、描画要求をサーバーへ送る（§5） |
 | VRAM の MMIO 付与は同時に 1 プロセスだけ（console と競合） | サーバーは VRAM を直接触らず、カーネル経由（fb0／blt）で書く |
@@ -34,10 +34,10 @@ Foundation 上の GUI ライブラリ `fnd-gui` と、最終目標の X Window S
 実装は `foundation/services/gui`（boot モジュール `guisrv`、`FND_CAP_SVC`、heap hint 2 MiB。FPGA では含めない）。プロトコルの定義は `<foundation/guisrv.h>`（クライアント用の static inline helper つき）。
 
 - サービス名 `gui`。クライアントは `svc_lookup("gui")` の CHANNEL に `GUIS_CONNECT` を送り、自分専用の CHANNEL（a3、ハンドル転送）を得る。以降の要求はその CHANNEL に送る。CLIENT_GONE（最後のハンドルを閉じる、プロセス終了）でそのクライアントの窓をすべて破棄する。最大 8 クライアント、16 窓。
-- **セッション。** 最初の窓で `/dev/fb0`（形式 3、640×480）と `/dev/input`（GRAB）を開き、パレット（CLUT 0〜9、`GUIS_PAL_*`）を書く。最後の窓を破棄するとどちらも閉じ、コンソールが戻る。fb0 を開けない（使用中、FPGA）場合の `GUIS_CREATE` は NO_MEDIA。
-- **窓。** 位置はクライアント領域の左上（画面座標）。サーバーが INDEX8 のバッファ（初期色 `GUIS_PAL_FACE`）を持ち、枠（黒 1 px）、タイトルバー（高さ 18、アクティブは `GUIS_PAL_TITLE`、非アクティブは `GUIS_PAL_TITLE_OFF`）、閉じるボックスを描く。窓は 1〜640 × 1〜480。
-- **描画。** `GUIS_EXEC`: クライアントが libgui で記録したコマンド列（`guis_exec_header` ＋ `gui_cmd` 配列 ＋ 文字列領域、4096 byte まで）と窓座標のクリップ矩形を送り、サーバーが窓のバッファへ `gui_exec` で実行する（フォントはサーバーが持つ 8×16、`boot/gui_font.py` が Unifont ROM から生成）。flags の `CLEAR`（＋ bg 色）はクリップを先に塗る。`guis_present`（header）が 4096 byte ごとに分けて送る。`text_off + text_len` が文字列領域を出るコマンドは BAD_ARG で、何も実行しない。
-- **合成。** RAM のシャドウ画面（640×480）へ、デスクトップ色（`GUIS_PAL_DESKTOP`）、窓を下から上へ（装飾とクライアントバッファ）の順に描き、変わった矩形だけを `FB_BLIT`（DATA、4000 byte ごとの帯）で画面へ送る。カーソル（12×16 の矢印）は送るときに重ねるだけで、シャドウには描かない。移動は旧位置と新位置だけを再送する。
+- **セッション。** 最初の窓で `/dev/fb0`（形式 3、640×480）、`/dev/sgc`（INDEX8 の面、WRITE）、`/dev/input`（GRAB）を開き、パレット（CLUT 0〜9、`GUIS_PAL_*`）を書く。最後の窓を破棄するとすべて閉じ、コンソールが戻る。fb0 か SGC を開けない（使用中、FPGA）場合の `GUIS_CREATE` は NO_MEDIA。窓の面が窓プール（1.75 MiB）に収まらなければ NO_MEMORY。
+- **窓。** 位置はクライアント領域の左上（画面座標）。サーバーが SGC の窓プール（VRAM `0x240000〜0x3FFFFF`）に INDEX8 の面（装飾を含む外側の矩形。初期色 `GUIS_PAL_FACE`）を持ち、枠（黒 1 px）、タイトルバー（高さ 18、アクティブは `GUIS_PAL_TITLE`、非アクティブは `GUIS_PAL_TITLE_OFF`）、閉じるボックスを SGC で描く。窓は 1〜640 × 1〜480。
+- **描画。** `GUIS_EXEC`: クライアントが libgui で記録したコマンド列（`guis_exec_header` ＋ `gui_cmd` 配列 ＋ 文字列領域、4096 byte まで）と窓座標のクリップ矩形を送り、サーバーが各コマンドを SGC のコマンド（`RECT`、`GLYPH`）に変えて窓の面へ描く（`SET_TARGET`／`SET_CLIP` で面とクリップを選ぶ。CPU は画素に触れない）。文字は SGC の Unifont（8 画素/セル、U+0800 以降は 2 セル）で、BMP の全角も描ける。flags の `CLEAR`（＋ bg 色）はクリップを先に塗る。`guis_present`（header）が 4096 byte ごとに分けて送る。`text_off + text_len` が文字列領域を出るコマンドは BAD_ARG で、何も実行しない。
+- **合成。** RAM のシャドウ画面は持たない。変わった矩形を、デスクトップ色（`GUIS_PAL_DESKTOP`、その矩形を覆う窓があれば省く）、窓を下から上へ、の順に、窓の面から `FB_BLIT`（POOL、DMAC の複写）で画面へ直接組み立てる。矩形を丸ごと覆う窓があればそれより下は省くので、デスクトップ色は見えない。カーソル（12×16 の矢印）と窓移動の枠は、組み立てた矩形の上に `FB_BLIT`（DATA＋カラーキー）で重ねる。移動は旧位置を組み直し、新位置にカーソルを重ねる。
 - **入力。** セッション中は 1 tick ごとに `/dev/input` の状態を読む（受信のタイムアウトが 1 tick）。マウスの位置は画面座標（0〜639、0〜479）。左ボタンの押下: 一番上の窓の閉じるボックス → `CLOSE` イベント、タイトルバー → ドラッグ開始（窓を移動）、クライアント領域 → `MOUSE_DOWN`。どれも窓を前面に出してフォーカスを移す。ボタンを押している間はその窓がマウスを捕捉し、`MOUSE_MOVE`／`MOUSE_UP` を窓座標で送る。キーボードはフォーカス窓へ `KEY_DOWN`／`KEY_UP`（HID usage）。
 - **イベント。** `GUIS_NEXT_EVENT`: クライアントごとに 32 件のキュー（溢れたら新しいものを捨てる）。`a0` = 0 は待たずに WOULD_BLOCK、`FND_FOREVER` は届くまで待つ（1 クライアントにつき 1 件だけ待てる。2 件目は WOULD_BLOCK）。種類: `MOUSE_MOVE`／`MOUSE_DOWN`／`MOUSE_UP`／`KEY_DOWN`／`KEY_UP`／`CLOSE`（クライアントが破棄するかを決める）／`FOCUS`。
 - **窓の移動（枠のみ）。** タイトルバーのドラッグ中は窓を動かさず、移動先の外枠（2 px、黒白の市松）だけをカーソルと同様に出力へ重ねる（シャドウには描かない）。ボタンを離したときに窓が移動する。ドラッグ中の窓が破棄されたら枠も消える。

@@ -89,6 +89,27 @@ int main(void) {
         if (arg[0] == 'f') CHECK(fnd_sgc_flip(h, 60) == FND_OK);
         for (;;) fnd_sys_sleep(10);
     }
+    if (arg[0] == 'p' || arg[0] == 'q') {
+        /* A window-pool surface (40x20 at stride 48) is copied to fb0 at (100,100) with FB_BLIT POOL; 'q' forces the CPU path. */
+        uint32_t pool = FND_SGC_TARGET_POOL + 16u;
+        CHECK(fnd_fb_set_format(fb, FND_FB_INDEX8_640) == FND_OK);
+        CHECK(fnd_sgc_set_format(h, 1) == FND_OK);
+        CHECK(fnd_sgc_set_target(h, pool, 40, 20, 48) == FND_OK);
+        uint32_t cmd[] = {FND_SGC_OP_SET_COLOR | 1u, FND_SGC_OP_RECT, 0, 0, 40, 20,
+                          FND_SGC_OP_SET_COLOR | 0u, FND_SGC_OP_RECT, 10, 5, 20, 10};
+        CHECK(fnd_sgc_submit(h, cmd, 12, &done) == FND_OK && done == 12);
+        fnd_fb_blit bad = {FND_FB_BLIT_POOL, 0, FND_FB_ROP_COPY, FND_SGC_TARGET_POOL - 4u, 0, 100, 100, 40, 20, 48, 0};
+        CHECK(fnd_fb_blit_op(fb, &bad, 0, 0) == FND_E_BAD_ARG); /* below the pool */
+        bad.color = pool; bad.sx = 39;
+        CHECK(fnd_fb_blit_op(fb, &bad, 0, 0) == FND_E_BAD_ARG); /* stride below width */
+        bad.sx = 48; bad.color = FND_SGC_TARGET_POOL_END - 40u;
+        CHECK(fnd_fb_blit_op(fb, &bad, 0, 0) == FND_E_BAD_ARG); /* rows leave the pool */
+        fnd_fb_blit blit = {FND_FB_BLIT_POOL, arg[0] == 'q' ? FND_FB_BLIT_NO_DMA : 0u, FND_FB_ROP_COPY, pool, 0,
+                            100, 100, 40, 20, 48, 0};
+        uint32_t dma = 9;
+        CHECK(fnd_fb_blit_op(fb, &blit, 0, &dma) == FND_OK && dma == (arg[0] == 'q' ? 0u : 1u));
+        for (;;) fnd_sys_sleep(10);
+    }
     if (arg[0] == 'i') {
         /* INDEX8: argument checks, then a rectangle drawn with CLUT index 1 reaches the screen. */
         CHECK(fnd_sgc_set_format(h, 2) == FND_E_BAD_ARG);
