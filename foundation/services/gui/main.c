@@ -925,6 +925,26 @@ static int handle(fnd_handle port, const fnd_recv *r, int32_t *result) {
         fnd_sys_ipc_reply(r->token, &msg);
         return 1;
     }
+    case GUIS_FONT_INFO: {
+        /* a0 = font id, or GUIS_FONT_UI for the desktop's font. Reply a0 = the id (0: the Unifont), a1 = line
+         * height, a2 = ascent, a3 = the advance of the code points above U+00FF, data = the advance of U+0000..U+00FF. */
+        ensure_fonts();
+        uint32_t font = m->a0 == GUIS_FONT_UI ? font_ui() : m->a0;
+        int32_t ascent = 14, line = 16, wide = 16;
+        if (font) {
+            line = font_metrics(font, &ascent);
+            if (!line) { *result = FND_E_BAD_ARG; return 0; }
+            wide = font_px(font);
+        }
+        uint8_t adv[256];
+        for (uint32_t cp = 0; cp < 256u; ++cp) {
+            int32_t a = font ? (cp < 0x20u || (cp >= 0x7Fu && cp < 0xA0u) ? 0 : font_advance(font, cp)) : 8;
+            adv[cp] = (uint8_t)(a > 255 ? 255 : a < 0 ? 0 : a);
+        }
+        fnd_msg msg = {FND_OK, 0, font, (uint32_t)line, (uint32_t)ascent, (uint32_t)wide, (uint32_t)(uintptr_t)adv, sizeof adv};
+        fnd_sys_ipc_reply(r->token, &msg);
+        return 1;
+    }
     case GUIS_WATCH:
         clients[c].watch = m->a0 ? 1u : 0u;
         return 0;

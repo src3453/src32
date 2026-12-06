@@ -11,7 +11,9 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'shell'))
+sys.path.insert(0, str(HERE.parent / 'guisrv'))
 import test_shell
+from testfont import make_test_ttf  # noqa: E402
 
 DESKTOP, FACE, WHITE, SHADOW, TITLE = 0x006060, 0xC0C0C0, 0xFFFFFF, 0x808080, 0x0000A8
 
@@ -46,10 +48,18 @@ class DesktopTests(unittest.TestCase):
     def tearDownClass(cls):
         test_shell.ShellTests.tearDownClass.__func__(cls)
 
-    def run_desktop(self, mouse, pixels, frames=520, keys=()):
+    def run_desktop(self, mouse, pixels, frames=520, keys=(), fonts=False):
         run = self.work / self.id().split('.')[-1]
         run.mkdir()
-        (run / 'disk.img').write_bytes(self.disk)
+        disk = self.disk
+        if fonts:  # the display server finds a TrueType font in /etc/gui.conf
+            volume = test_shell.fs2.Volume(bytearray(disk))
+            volume.mkdir('/etc', parents=True)
+            volume.mkdir('/fonts', parents=True)
+            volume.put('/fonts/test.ttf', make_test_ttf())
+            volume.put('/etc/gui.conf', b'atlas 64\nfont 1 /fonts/test.ttf 16\n')
+            disk = bytes(volume.img)
+        (run / 'disk.img').write_bytes(disk)
         (run / 'config.yaml').write_text(
             'memory:\n  ram_mib: 16\n  vram_mib: 8\n'
             'disk:\n  - slot: 0\n    type: hdd\n    image: disk.img\n    read_only: false\n', encoding='utf-8')
@@ -66,6 +76,13 @@ class DesktopTests(unittest.TestCase):
 
     # The desktop window is 640x452, the taskbar 640x28 at y 452. The Calculator opens with its client
     # area at (200,120), 184x148 (title bar y 102..119).
+    # With a TrueType font in /etc/gui.conf the panels use it (see tests/guisrv/testfont.py: 'A' is a 12.8 px square).
+    # The About icon is the fourth button (16, 112), 120x24 with its text at (24, 116): the square is solid at
+    # (35, 121), where the Unifont's 'A' (7 pixels wide) leaves the white button face.
+    def test_truetype_font_in_the_desktop(self):
+        self.run_desktop([], [(35, 121, 0), (130, 120, WHITE), (140, 120, DESKTOP), (600, 100, DESKTOP),
+                              (300, 470, FACE)], fonts=True)
+
     def test_background_taskbar_and_icons(self):
         self.run_desktop([], [(600, 100, DESKTOP), (300, 470, FACE), (30, 460, WHITE),  # Start button
                               (20, 20, WHITE), (16, 30, SHADOW)])                       # the Terminal icon

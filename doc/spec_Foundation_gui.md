@@ -76,9 +76,9 @@ if (gui_wants_frame(ctx, &input)) {
 - 描画は INDEX8 の `gui_surface`（ポインタ、幅、高さ、stride）。クリップ矩形つき。フォントは呼び出し側が渡す（Unifont ROM は CPU から読めない）。v0 は幅 8 の 1 byte 文字のみで、全角は後続。
 - ウィジェット: label、button、checkbox、（後続）slider、textbox、list、scrollbar、menu。
 
-### 6.3 WAL「gui」1.0（`/lib/gui.1.wal`）
+### 6.3 WAL「gui」1.1（`/lib/gui.1.wal`）
 
-実装済み。`foundation/lib/gui`（`gui.c`、`gui.exports`、`build.py`）で、他の WAL を import しない純計算の WAL。利用側は `--import-wal` に `fnd` と `gui` を指定する（描画結果を `/dev/fb0` へ送るなら `fnd` が要る）。export は `libgui.h` の関数のすべて（`gui_init`〜`gui_render`）で、引数・戻り値は 32 ビットの整数とポインタだけ。構造体の値渡し・値返しはしないので、矩形を返す `gui_next_rect` は出力先のポインタを取る。`gui_ctx` は約 12 KiB なので利用側が static か heap に置く（WAX の stack は小さい）。ABI を変えるときは `gui.exports` の末尾にだけ足す。Foundation への組み込みは `boot/build.py --libs`（既定で全部）で、`launcher.py` の説明にも載る。
+実装済み。`foundation/lib/gui`（`gui.c`、`gui.exports`、`build.py`）で、他の WAL を import しない純計算の WAL。利用側は `--import-wal` に `fnd` と `gui` を指定する（描画結果を `/dev/fb0` へ送るなら `fnd` が要る）。export は `libgui.h` の関数のすべて（`gui_init`〜`gui_render`）で、引数・戻り値は 32 ビットの整数とポインタだけ。構造体の値渡し・値返しはしないので、矩形を返す `gui_next_rect` は出力先のポインタを取る。`gui_ctx` は約 12 KiB なので利用側が static か heap に置く（WAX の stack は小さい）。ABI を変えるときは `gui.exports` の末尾にだけ足す。1.1 で `gui_set_font`、`gui_text_width_c`、`gui_set_button_style` を足した（§6.5）。Foundation への組み込みは `boot/build.py --libs`（既定で全部）で、`launcher.py` の説明にも載る。
 
 ### 6.4 シーン構築型の位置づけ
 
@@ -87,13 +87,15 @@ if (gui_wants_frame(ctx, &input)) {
 
 ### 6.5 TrueType フォント（guisrv、stb_truetype ＋ SGC BLIT）
 
-実装済み（サーバー側。libgui の組版は未対応）。`/etc/gui.conf` で指定した TTF を stb_truetype で描き、SGC の `BLIT`（[SGC 仕様](spec_SGC.md)）で窓の面へ複写する。
+実装済み（サーバー、libgui、デスクトップ）。`/etc/gui.conf` で指定した TTF を stb_truetype で描き、SGC の `BLIT`（[SGC 仕様](spec_SGC.md)）で窓の面へ複写する。
 
 - **設定。** `/etc/gui.conf`（行ごと。`#` はコメント）。`font <id> <path> <px>`（id 1〜4、px 8〜40）と `atlas <KiB>`（既定 256、16〜1024）。最初に必要になった時（最初の窓か `GUIS_TEXT_METRICS`）に 1 度だけ読む。読めない・不正な項目は無視し、フォントが 1 つもなければ従来どおり Unifont だけ。TTC は先頭のフォント。TTF は guisrv のヒープ（6 MiB）に載る。
 - **キャッシュ。** 8 bit アルファのセルを、窓プール（VRAM `0x240000〜0x3FFFFF`）の**末尾**に置いた atlas へ並べる（窓の面は atlas の手前まで）。ASCII（0x21〜0x7E）はセッション開始時に描いて固定し、それ以外の BMP 文字は最初に描かれた時に JIT で描いて、最も長く使われていないスロットを再利用する（LRU）。スロットごとに送り幅 `adv`、`xoff`／`yoff`（ペン位置・行頭からのビットマップ左上）、`w`／`h` を保持し、空白と ASCII の送り幅は表で持つ。セルは `(px + px/4 + 1) × (ascent + descent + 2)` で、ビットマップがセルより大きければ切る。atlas はフォントの数で等分する。
 - **描画。** `gui_cmd.reserved0` にフォント id（0 は Unifont、既定）を入れた `GUI_OP_TEXT` を、サーバーが glyph ごとの `BLIT` にする。アルファは bg→fg の **8 段のランプ**（CLUT 16 以降、最大 30 組、超えたら古い組を書き換え）の添字になる。bg は同じ要求の中で原点を含む直前の `RECT` の色（なければ `GUIS_PAL_FACE`、`CLEAR` 付きならその色）。`GUIS_PAL_*`（0〜9）以外の色はランプを作れないので、アルファ 1 以上を fg 一色で塗る。カーニングと合字はしない。
+- **libgui。** `gui_ctx` が `ttf`（フォント id）、`line_h`、`ascent`、`wide`、`adv[256]`（U+0000〜U+00FF の送り幅。それ以上は `wide`＝1 em）を持つ。`guis_use_font(g, &ctx, id)`（`GUIS_FONT_INFO`）がサーバーから取って `gui_set_font` に渡す。id に `GUIS_FONT_UI`（0xFFFF）を渡すと `/etc/gui.conf` の `ui_font <id>`（既定は読めた最小の id）になり、フォントが 1 つもなければ Unifont のまま（ctx は変わらない）。以後 `gui_label`／`gui_button`／`gui_checkbox` は `gui_text_width_c` と `line_h` で並べ、`OP_TEXT` の `reserved0` にフォント id を入れる（damage のハッシュにも入る）。`gui_set_button_style(ctx, min_w, left)` はボタンの最小幅と文字の寄せ（0: 中央、1: 左 8 画素）で、Unifont では空白詰めでそろえていた幅を、空白が狭い TrueType でもそろえるのに使う。非 ASCII の幅は近似（U+0100 以上は 1 em）。
+- **デスクトップ。** `desktop`・`calc`・`about`・`files` は `GUIS_FONT_UI` を使う。窓やタスクバー・メニューの高さは `line_h` から決める（Unifont のときは従来と同じ値）。`terminal` は 64×20 の等幅の文字画面なので Unifont のまま。
 - **幅。** `GUIS_TEXT_METRICS`（`guis_text_metrics`）が UTF-8 の幅・行の高さ・ascent を返す（font 0 は 8 画素/セル、U+0800 以降 2 セル、高さ 16）。キャッシュにある文字はスロットの `adv`、なければ描かずにフォントの値から出す（キャッシュはしない）。
-- 未決: libgui の自動レイアウト（`gui_text_width` は 8 画素/セル固定）、フォントがない文字（.notdef が出る。Unifont への fallback なし）、日本語フォントの供給。
+- 未決: ターミナルのフォント、非 ASCII の正確な幅（libgui は 1 em と見なす）、フォントがない文字（.notdef が出る。Unifont への fallback なし）、日本語フォントの供給。
 
 ## 7. 実装順（各段階を testbench で検証）
 

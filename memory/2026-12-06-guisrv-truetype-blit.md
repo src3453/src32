@@ -7,7 +7,9 @@
 - **atlas は窓プールの末尾。** `pool_alloc` が atlas の手前までしか割り当てない。設定は `/etc/gui.conf`（`font <id> <path> <px>`、`atlas <KiB>`）で、最初の窓か `GUIS_TEXT_METRICS` の時に 1 度読む（FS が上がった後）。
 - **キャッシュ:** ASCII 0x21〜0x7E はセッション開始時に描いて固定、それ以外は JIT で LRU。スロットに adv／xoff／yoff／w／h を持つ。非 ASCII の検索は線形（最大 ~600 スロット）。
 - **ランプ:** BLIT は ramp の CLUT 範囲が要る。guisrv は bg→fg の 8 段を CLUT 16 以降に作る（最大 30 組）。bg は同じ要求内で原点を含む直前の `RECT` の色で推定する（フォントの文字が別の色の上にあると縁の色が合わない）。`GUIS_PAL_*` 以外の色は fg 一色のマスク。
-- **libgui は未対応。** `gui_text_width` と自動レイアウトは 8 画素/セル固定。クライアントは `gui_cmd.reserved0` にフォント id を入れ、幅は `guis_text_metrics` で取る。`gui_group` のハッシュが reserved0 を含まないので、フォントだけ変えても damage にならない（libgui を足すときに直す）。
+- **libgui と desktop も対応済み（WAL gui 1.1）。** `guis_use_font(g,&ctx,GUIS_FONT_UI)` が `GUIS_FONT_INFO` で 256 個の送り幅と行の高さを取り、`gui_set_font` が ctx に入れる。ウィジェットは `gui_text_width_c`／`line_h` で並べ、`OP_TEXT` の `reserved0` にフォント id を入れる（ハッシュにも入る）。非 ASCII の幅は 1 em の近似。`gui_ctx` が大きくなった（+約 270 byte）ので、古い WAL を import した古い app とは混ぜない（全部ビルドし直す）。
+- **Unifont のときのレイアウトは従来と同一でなければならない。** 空白詰めのボタンは `gui_set_button_style`（最小幅＋左寄せ）に置き換えたが、`line_h`=16 のときの座標・幅は同じ。desktop のテスト（Unifont の字形を画素で見る）が壊れたら、この同一性が崩れている。
+- `desktop`・`calc`・`about`・`files` は `GUIS_FONT_UI`。`terminal` は等幅の文字画面なので対象外。`ui_font <id>` を `/etc/gui.conf` に書くと選べる（既定は読めた最小の id）。desktop のテスト: `test_truetype_font_in_the_desktop`（About ボタンの 'A'、四角いグリフの内側が黒）。
 - **落とし穴:**
   - `target/release/src32_testbench` が古い（12/4）と、guisrv の既存テストが「窓が原点に 2 倍で出る」失敗になる。まず `cargo build --release --bin src32_testbench`。
   - `GUISRV_DUMP` の PPM は、画素の期待（`--expect-pixel`）と違う内容に見える。TrueType のテストは確かめたい画素だけ `--expect-pixel` で見る。

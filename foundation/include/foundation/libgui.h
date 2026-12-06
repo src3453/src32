@@ -93,6 +93,13 @@ typedef struct gui_ctx {
 
     int16_t cx, cy, spacing;
     uint8_t dir;
+
+    /* TrueType text (gui_set_font): the server's font id (0: its Unifont, 8 px per cell), the metrics the
+     * widgets lay out with, and the advance of U+0000..U+00FF. Anything above U+00FF takes `wide`. */
+    uint8_t ttf;
+    int16_t line_h, ascent, wide, button_min;
+    uint8_t button_left;
+    uint8_t adv[256];
 } gui_ctx;
 
 /* Sizes are the screen the commands are clipped to. font may be 0 only if no
@@ -123,8 +130,20 @@ void gui_layout(gui_ctx *c, int32_t x, int32_t y, int32_t dir);
 void gui_set_spacing(gui_ctx *c, int32_t spacing);
 void gui_next_rect(gui_ctx *c, int32_t w, int32_t h, gui_rect *out);
 
-/* Width of s in pixels (8 per cell). */
+/* Width of s in pixels in the Unifont (8 per cell). */
 int32_t gui_text_width(const char *s);
+
+/* Selects a TrueType font of the display server for the text the widgets of c record (the commands carry
+ * its id in gui_cmd.reserved0). line_h and ascent are the font's metrics, adv[256] the advance of
+ * U+0000..U+00FF in pixels, wide the advance of every other code point (an em). Widgets then lay out with
+ * these metrics. ttf 0 goes back to the Unifont. guis_use_ui_font (<foundation/guisrv.h>) fills this in
+ * from the server. */
+void gui_set_font(gui_ctx *c, int32_t ttf, int32_t line_h, int32_t ascent, int32_t wide, const uint8_t *adv);
+/* Width of s in the font of c. */
+int32_t gui_text_width_c(const gui_ctx *c, const char *s);
+/* Buttons are at least min_w pixels wide from now on (0: as wide as the text plus 16). Their text is centered,
+ * or starts 8 pixels from the left edge when left is 1 (the default without a minimum). */
+void gui_set_button_style(gui_ctx *c, int32_t min_w, int32_t left);
 
 void gui_label(gui_ctx *c, const char *s);
 /* Returns 1 on the frame the button is released over itself after being pressed on it. */

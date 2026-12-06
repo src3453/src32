@@ -4,9 +4,9 @@
 #include "cmd.h"
 
 #define WIN_W 184
-#define WIN_H 148
 
 static gui_ctx ctx;
+static int32_t win_h = 148;  /* the display row, four rows of keys and the margins; grows with the font */
 static gui_input in;
 static int32_t acc, cur, fresh = 1, error;
 static char op;
@@ -68,7 +68,7 @@ static void ui(void) {
     gui_layout(&ctx, 8, 8, GUI_VERTICAL);
     gui_label(&ctx, text);
     for (uint32_t r = 0; r < 4; ++r) {
-        gui_layout(&ctx, 8, 32 + (int32_t)r * 28, GUI_HORIZONTAL);
+        gui_layout(&ctx, 8, 16 + ctx.line_h + (int32_t)r * (ctx.line_h + 12), GUI_HORIZONTAL);
         gui_set_spacing(&ctx, 2);
         for (uint32_t k = 0; k < 4; ++k) {
             char label[4] = {' ', rows[r][k], ' ', 0};
@@ -84,10 +84,14 @@ static int32_t calc_main(uint32_t argc) {
     uint32_t id;
     if (guis_connect(&g) != FND_OK) return cmd_report("calc", "gui", FND_E_NOT_FOUND);
     const gui_theme theme = GUIS_THEME_DEFAULT;
-    gui_init(&ctx, WIN_W, WIN_H, &theme, 0);
-    if (guis_create(g, 200, 120, WIN_W, WIN_H, "Calculator", &id) != FND_OK) return cmd_report("calc", "gui", FND_E_NO_MEDIA);
+    gui_init(&ctx, WIN_W, 148, &theme, 0);
+    guis_use_font(g, &ctx, GUIS_FONT_UI);
+    gui_set_button_style(&ctx, 40, 0);
+    win_h = 16 + ctx.line_h + 4 * (ctx.line_h + 12) + 4;
+    ctx.height = (int16_t)win_h;
+    if (guis_create(g, 200, 120, WIN_W, win_h, "Calculator", &id) != FND_OK) return cmd_report("calc", "gui", FND_E_NO_MEDIA);
     ui();
-    gui_rect all = {0, 0, WIN_W, WIN_H};
+    gui_rect all = {0, 0, WIN_W, win_h};
     guis_present(g, id, &ctx, &all);
     for (;;) {
         guis_event ev;

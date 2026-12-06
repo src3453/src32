@@ -1,4 +1,4 @@
-# WAL ABI 1.0 of libgui (foundation/include/foundation/libgui.h). Pure computation: no imports.
+# WAL ABI 1.1 (1.1 added gui_set_font, gui_text_width_c, gui_set_button_style) of libgui (foundation/include/foundation/libgui.h). Pure computation: no imports.
 gui_init fn(ptr,i32,i32,ptr,ptr)->void
 gui_wants_frame fn(ptr,ptr)->i32
 gui_request_frame fn(ptr)->void
@@ -17,3 +17,6 @@ gui_button fn(ptr,ptr)->i32
 gui_checkbox fn(ptr,ptr,ptr)->i32
 gui_render fn(ptr,ptr,ptr)->void
 gui_exec fn(ptr,u32,ptr,ptr,ptr,ptr)->void
+gui_set_font fn(ptr,i32,i32,i32,i32,ptr)->void
+gui_text_width_c fn(ptr,ptr)->i32
+gui_set_button_style fn(ptr,i32,i32)->void
