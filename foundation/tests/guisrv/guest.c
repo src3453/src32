@@ -59,6 +59,27 @@ int main(void) {
         CHECK(guis_present(g, m, &cm, &big) == FND_OK);
         for (;;) fnd_sys_sleep(10);
     }
+    if (arg[0] == 'f') {
+        /* TrueType (/etc/gui.conf: font 1): metrics, then a label drawn in it with a glyph outside ASCII (JIT). */
+        uint32_t w0, w1, w2, line, ascent;
+        CHECK(guis_text_metrics(g, 0, "ab", &w0, &line, &ascent) == FND_OK && w0 == 16 && line == 16);
+        CHECK(guis_text_metrics(g, 1, "A", &w1, &line, &ascent) == FND_OK && w1 > 0 && line > 0 && ascent > 0);
+        CHECK(guis_text_metrics(g, 1, "AA", &w2, 0, 0) == FND_OK && w2 == 2 * w1);
+        CHECK(guis_text_metrics(g, 1, "\xC3\xA9", &w2, 0, 0) == FND_OK && w2 > 0); /* U+00E9, not cached yet */
+        CHECK(guis_text_metrics(g, 4, "A", &w1, 0, 0) == FND_E_BAD_ARG);
+        gui_init(&cm, 200, 120, &theme_a, 0);
+        uint32_t m;
+        CHECK(guis_create(g, 300, 300, 200, 120, "Font", &m) == FND_OK);
+        gui_begin(&cm, &idle);
+        gui_layout(&cm, 10, 10, GUI_VERTICAL);
+        gui_label(&cm, "A\xC3\xA9" "A");
+        gui_end(&cm);
+        for (uint16_t i = 0; i < cm.ncmd; ++i)
+            if (cm.cmds[i].op == GUI_OP_TEXT) cm.cmds[i].reserved0 = 1;
+        gui_rect box = {0, 0, 200, 120};
+        CHECK(guis_present(g, m, &cm, &box) == FND_OK);
+        for (;;) fnd_sys_sleep(10);
+    }
     if (arg[0] == 'v' || arg[0] == 'd') for (;;) fnd_sys_sleep(10);
 
     uint32_t got = 0;
