@@ -24,4 +24,5 @@ tmp.*
 !examples/
 build/**
 plugins/
-.tmptools/rtl-timing/build/
+.tmp
+tools/rtl-timing/build/
