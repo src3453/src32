@@ -47,10 +47,10 @@ class GuiServerTests(unittest.TestCase):
     def tearDownClass(cls):
         test_shell.ShellTests.tearDownClass.__func__(cls)
 
-    def run_guest(self, *batches, cpu='cached', pixels=(), mouse=(), keys=(), frames=420, running=False):
+    def run_guest(self, *batches, cpu='cached', pixels=(), mouse=(), keys=(), frames=420, running=False, disk=None):
         run = self.work / self.id().split('.')[-1]
         run.mkdir()
-        (run / 'disk.img').write_bytes(self.disk)
+        (run / 'disk.img').write_bytes(disk or self.disk)
         (run / 'config.yaml').write_text(
             'memory:\n  ram_mib: 16\n  vram_mib: 8\n'
             'disk:\n  - slot: 0\n    type: hdd\n    image: disk.img\n    read_only: false\n', encoding='utf-8')
@@ -131,6 +131,14 @@ class GuiServerTests(unittest.TestCase):
             (310 + 14 + 4, 310 + 9, 0x000000), (310 + 14 + 10, 310 + 2, FACE),       # é: solid; outside its box
             (310 + 25 + 5, 310 + 5, 0x000000),                                         # second A
             (310 + 40, 310 + 5, FACE)])                                                # past the text
+
+    def test_jit_only_draws_the_same_text_without_the_ascii_preload(self):
+        volume = test_shell.fs2.Volume(bytearray(self.disk))
+        volume.put('/etc/gui.conf', b'atlas 64\njit_only 1\nfont 1 /fonts/test.ttf 16\n')
+        self.run_guest('guischeck f\\n', frames=900, running=True, disk=bytes(volume.img), pixels=[
+            (315, 315, 0x000000), (315, 310, 0x181818), (310 + 14 + 4, 310 + 9, 0x000000),
+            (310 + 25 + 5, 310 + 5, 0x000000)])
+
 
 
 if __name__ == '__main__':

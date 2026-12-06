@@ -109,7 +109,7 @@ uint32_t font_init(void) {
     fnd_read(h, conf, CONF_MAX, &got);
     fnd_close(h);
     conf[got] = 0;
-    uint32_t atlas_kib = ATLAS_DEFAULT_KIB, ui_want = 0;
+    uint32_t atlas_kib = ATLAS_DEFAULT_KIB, ui_want = 0, jit_only = 0;
     ui_id = 0;
     struct { uint32_t id; int32_t size; char path[96]; } want[FONT_MAX];
     uint32_t nwant = 0;
@@ -118,6 +118,8 @@ uint32_t font_init(void) {
         if (*p == '#' || *p == '\n') { while (*p && *p != '\n') ++p; if (*p) ++p; continue; }
         if (match_word(&p, "atlas")) {
             atlas_kib = parse_uint(&p);
+        } else if (match_word(&p, "jit_only")) {
+            jit_only = parse_uint(&p); /* 1: no ASCII pre-render at session start; every glyph is drawn on first use */
         } else if (match_word(&p, "ui_font")) {
             ui_want = parse_uint(&p);
         } else if (match_word(&p, "font")) {
@@ -146,7 +148,7 @@ uint32_t font_init(void) {
         struct fontent *f = &fonts[want[i].id - 1u];
         if (f->ok || !load_font(f, want[i].path, want[i].size)) continue;
         f->nslots = share / f->cell_bytes;
-        f->pinned = f->nslots >= ASCII_COUNT + 16u ? ASCII_COUNT : 0;
+        f->pinned = !jit_only && f->nslots >= ASCII_COUNT + 16u ? ASCII_COUNT : 0;
         f->slots = fnd_mem_alloc(f->nslots * (uint32_t)sizeof *f->slots);
         if (!f->nslots || !f->slots) { if (f->slots) fnd_mem_free(f->slots); f->slots = 0; continue; }
         f->base = FND_SGC_TARGET_POOL_END - total + i * share;
