@@ -69,6 +69,18 @@ impl Device for Ram {
             .map(|generations| generations[addr as usize / INSTRUCTION_PAGE_SIZE])
     }
 
+    fn native_page(&mut self, offset: u32) -> Option<(*mut u8, *mut u64)> {
+        let start = offset as usize & !(INSTRUCTION_PAGE_SIZE - 1);
+        if start + INSTRUCTION_PAGE_SIZE > self.data.len() {
+            return None;
+        }
+        let generation = self
+            .instruction_generations
+            .as_mut()?
+            .get_mut(start / INSTRUCTION_PAGE_SIZE)?;
+        Some((self.data[start..].as_mut_ptr(), generation as *mut u64))
+    }
+
     fn instruction_cache_unit(&self) -> u32 {
         INSTRUCTION_PAGE_SIZE as u32
     }

@@ -79,6 +79,10 @@ pub struct Vm {
     /// slower, because `lookup` checks the entry it names (and a VPN has at
     /// most one valid entry: the TLB is filled only after a miss).
     hint: [u8; HINT_BUCKETS],
+    /// Not architectural: bumped whenever a user-mode translation may change
+    /// (TLB fill/flush/invalidate, any SR write). The relaxed JIT drops its
+    /// user-mode fast-page table when it moves.
+    epoch: u64,
 }
 
 impl PartialEq for Vm {
@@ -102,6 +106,7 @@ impl Default for Vm {
             tlb: [TlbEntry::default(); TLB_ENTRIES],
             next_victim: 0,
             hint: [NO_HINT; HINT_BUCKETS],
+            epoch: 0,
         }
     }
 }
@@ -111,9 +116,11 @@ impl Vm {
         self.tlb = [TlbEntry::default(); TLB_ENTRIES];
         self.next_victim = 0;
         self.hint = [NO_HINT; HINT_BUCKETS];
+        self.epoch = self.epoch.wrapping_add(1);
     }
 
     fn invalidate(&mut self, va: u32) {
+        self.epoch = self.epoch.wrapping_add(1);
         let vpn = va >> PAGE_SHIFT;
         for entry in self.tlb.iter_mut().filter(|entry| entry.vpn == vpn) {
             entry.valid = false;
@@ -135,6 +142,8 @@ impl Vm {
     }
 
     fn fill(&mut self, entry: TlbEntry) {
+        // The victim's translation leaves the TLB.
+        self.epoch = self.epoch.wrapping_add(1);
         self.hint[(entry.vpn & HINT_MASK) as usize] = self.next_victim as u8;
         self.tlb[self.next_victim] = entry;
         self.next_victim = (self.next_victim + 1) % TLB_ENTRIES;
@@ -489,6 +498,8 @@ impl SystemState {
 
     /// `MTSR`; false for an unknown SR number.
     pub fn write_sr(&mut self, sr: u16, value: u32, reg: &mut [u32; 32]) -> bool {
+        // VCTL, PTBR and the regions change user translations.
+        self.vm.epoch = self.vm.epoch.wrapping_add(1);
         match sr {
             SR_STATUS => self.set_status(value),
             SR_EPC => self.epc = value,
@@ -694,6 +705,12 @@ impl SystemState {
         Ok(self.physical(addr))
     }
 
+    /// Changes whenever a user-mode translation or permission may have
+    /// changed (see `Vm::epoch`). Not architectural.
+    pub fn translation_epoch(&self) -> u64 {
+        self.vm.epoch
+    }
+
     /// `translate` without side effects: the physical address when the access
     /// is allowed using only the regions or a TLB hit within one page.
     /// `None` (miss, fault or page crossing) leaves the access to the
@@ -796,6 +813,18 @@ impl SystemState {
             let byte = self.physical(va.wrapping_add(index));
             bus.write_u8(byte, (value >> shift) as u8);
         }
+    }
+
+    /// Whether one region grants `access` to the whole 4 KiB page at `page`
+    /// (Extension P only; conservative: a page covered by several regions
+    /// answers false).
+    pub fn grants_page(&self, page: u32, access: Access) -> bool {
+        let end = page.wrapping_add(PAGE_SIZE);
+        end > page
+            && end <= CPU_RESERVED_BASE
+            && self.regions.iter().any(|region| {
+                region.flags & access as u32 != 0 && region.start <= page && end <= region.end
+            })
     }
 
     /// Whether the current mode may perform this access. S mode is never

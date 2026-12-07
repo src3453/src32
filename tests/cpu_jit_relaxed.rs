@@ -100,6 +100,13 @@ fn alu_memory_and_self_modifying_stores_match_cached_relaxed() {
     assert_eq!(stats.compile_failures, 0, "{stats:?}");
     assert!(stats.native_instructions > 100_000, "{stats:?}");
     assert_eq!(stats.invalidations, 0, "{stats:?}");
+    // Seven loads/stores per 17 instructions, almost all through the
+    // software TLB without the Rust helper.
+    assert!(stats.fast_page_fills > 0, "{stats:?}");
+    assert!(
+        stats.memory_helper_calls * 100 < stats.native_instructions as u64,
+        "{stats:?}"
+    );
     // Phase 2: each iteration rewrites an instruction later in its own block.
     for cpu in [&mut cached, &mut jit] {
         cpu.write_mem_u32_be(start as u32 + 48, i(0x02, 11, 0, addi_address));

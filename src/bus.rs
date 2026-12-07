@@ -77,6 +77,13 @@ pub trait Device {
     fn instruction_cache_generation(&self, _addr: u32) -> Option<u64> {
         None
     }
+    /// Host pointers to the 4 KiB page containing `offset` and to its
+    /// instruction generation, for JIT code that accesses plain RAM directly.
+    /// The implementor must keep both stable for the device's lifetime; a
+    /// store through them must bump the generation when a byte changes.
+    fn native_page(&mut self, _offset: u32) -> Option<(*mut u8, *mut u64)> {
+        None
+    }
     /// Size of the aligned address unit (relative to the device start) that
     /// shares one generation token. The default 1 never shares a token.
     fn instruction_cache_unit(&self) -> u32 {
@@ -988,6 +995,35 @@ impl Bus {
     #[cfg(feature = "jit")]
     pub(crate) fn has_deferred_cycles(&self) -> bool {
         self.relaxed_cycles != 0
+    }
+
+    /// `Device::native_page` for the physical page at `page` (4 KiB aligned)
+    /// when the whole page is timing-insensitive plain memory.
+    #[cfg(feature = "jit")]
+    pub(crate) fn native_page(&mut self, page: u32) -> Option<(*mut u8, *mut u64)> {
+        if !self.is_timing_insensitive_range(page, 4096) {
+            return None;
+        }
+        let index = self.find_device_index(page)?;
+        let mapped = &mut self.devices[index];
+        if !mapped.plain {
+            return None;
+        }
+        let offset = page - mapped.region.start;
+        mapped.device.native_page(offset)
+    }
+
+    /// Counter that native stores bump like a value-changing plain store.
+    #[cfg(feature = "jit")]
+    pub(crate) fn effectful_accesses_ptr(&mut self) -> *mut u64 {
+        &mut self.effectful_accesses
+    }
+
+    /// Bus state after native plain-memory accesses: the same idempotent
+    /// arbitration a timing-insensitive CPU access leaves behind.
+    #[cfg(feature = "jit")]
+    pub(crate) fn note_native_memory_access(&mut self) {
+        self.uncontended_cpu_access();
     }
 
     pub(crate) fn flush_relaxed_devices(&mut self) {

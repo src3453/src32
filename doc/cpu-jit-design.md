@@ -1,5 +1,19 @@
 # Cranelift Dynarec 導入案
 
+## jit-relaxed のメモリ高速パス（2026-12-08）
+
+第 2 段階として、batch 関数内の LD/LDH/LDB/ST/STH/STB を生成コードの中で処理する。これまでは helper（`src32_batch_memory`）を毎回呼び、そこから Bus を通っていた。jit-relaxed だけが対象で、`jit` は従来どおり helper を使う。
+
+- **ソフトウェア TLB**: S モード用と U モード用の 2 つの表で、各 256 slot の直接マップ。slot はタグ（仮想ページ番号）、許可済みのアクセス種別（R／W）、ホストのページポインタ、RAM のページ世代へのポインタ、物理ページを持つ（`#[repr(C)]` の `FastPage`。生成コードは固定オフセットで読み、オフセットは const assert で検査する）。
+- **埋める側**: helper が relaxed のアクセスを Bus 経由で実行したあとに埋める。ページ全体がタイミング非依存の plain RAM（`Device::native_page` を実装する `Ram`）で、権限がページ全体で一様な場合だけ埋める。一様とは、V の TLB 写像がある、1 つの領域がページ全体を覆う、または S モードであること。
+- **無効化**: `Vm::epoch`（アーキテクチャ外。`PartialEq` に含めない）が TLB の fill／flush／inval と、すべての `MTSR` で進む。U 用の表は、ブロックに入る前に epoch が変わっていれば捨てる。ブロックの中では epoch は変わらない（helper は TLB ヒットのときだけ実行し、walk しない）。CPU のリセットではエンジンごと捨てる。
+- **生成コード**: アドレス → slot → タグ、許可、ページ内に収まることを検査する。ヒットしたらホストメモリを読み書きする（ビッグエンディアンなので `bswap`。LDB／LDH はゼロ拡張）。ミスしたら helper を呼ぶ。store は旧値と比べ、変わったときだけ書き、ページ世代と Bus の `effectful_accesses` を 1 増やす（スピン検出は等しいかどうかしか見ない）。そのページが自ブロックのコードページなら、store の直後で止める（`native_stop`）。
+- **Bus の状態**: メモリアクセスを含むブロックを実行したあと、`uncontended_cpu_access` を 1 回適用する。冪等で、タイミング非依存アクセスが残すのと同じ BMC 状態になる。DMA 中や待機区間外ではブロックをそもそも実行しないので、DMA hazard の記録は不要。
+
+計測（同じ条件。最後に交互に測った値）: cached-relaxed は起動 851 ms、300 フレーム 4942 ms で、ビジー区間 4091 ms。jit-relaxed は起動 727 ms、300 フレーム 1500 ms で、ビジー区間 773 ms（第 1 段階は 1253 ms）。helper の呼び出しは、1.47 億 native 命令に対して 4.4 万回まで減った。`BENCH_EMU 9974D800` は一致した。残る主な費用は dispatch（平均 8 命令ごとに Rust に戻る）なので、次はブロックの連結。
+
+検証: `tests/cpu_jit_relaxed.rs` で、helper の呼び出しが native 命令の 1% 未満であることと、自ページへの高速 store（自己書換え）のロックステップを確かめる。`tests/cpu_vm.rs` の `relaxed_jit_software_tlb_follows_remapping` では、SYSCALL ハンドラが PTE を書き換えて TLBINV した後、同じ native の load/store が新しいフレームに届くことを確かめる。
+
 ## jit-relaxed（2026-12-08）
 
 DuckStation／Dolphin 型の JIT に向けた第 1 段階として、`--cpu jit-relaxed` を追加した。既存の `jit` は命令単位の契約のまま比較用に残す。契約は `doc/spec_CPU.md` の「Experimental relaxed JIT」を参照。

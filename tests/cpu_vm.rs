@@ -482,3 +482,67 @@ fn relaxed_jit_runs_translated_user_loops_and_faults_precisely() {
     let stats = jit.jit_stats().unwrap();
     assert!(stats.native_instructions > 2000, "{stats:?}");
 }
+
+/// The relaxed JIT's user-mode software TLB follows remapping: the SYSCALL
+/// handler points VA 0x3000 at another frame and invalidates the TLB entry,
+/// and the same native load then reads the new frame.
+#[cfg(feature = "jit")]
+#[test]
+fn relaxed_jit_software_tlb_follows_remapping() {
+    let user = [
+        addi(2, 0, 0x3000),
+        addi(9, 0, 200),
+        addi(3, 0, 0),
+        // loop 1: VA 0x200C
+        ld(4, 2, 8),
+        r(0x03, 5, 5, 4),
+        addi(3, 3, 1),
+        i(0x08, 3, 9, -16),
+        syscall(1),
+        addi(3, 0, 0),
+        // loop 2: VA 0x2024
+        ld(4, 2, 8),
+        st(4, 2, 12),
+        r(0x03, 6, 6, 4),
+        addi(3, 3, 1),
+        i(0x08, 3, 9, -20),
+        syscall(2),
+    ];
+    let handler = [
+        addi(20, 20, 1),
+        addi(21, 0, 2),
+        i(0x07, 20, 21, 24), // BEQ R20, R21: HALT on the second call
+        addi(22, 0, (L2_LOW + 4 * 3) as i16),
+        addi(23, 0, pte(0x4000, V | R | W | U) as i16),
+        st(23, 22, 0),
+        addi(24, 0, 0x3000),
+        mtsr(SR_TLBINV, 24),
+        IRET,
+        HALT,
+    ];
+    let run = |kind| {
+        let mut cpu = boot(kind, &user, &handler, &standard_map());
+        cpu.write_mem_u32_be(0x2008, 7);
+        cpu.write_mem_u32_be(0x4008, 11);
+        cpu.run(40_000);
+        assert!(!cpu.is_running(), "{kind:?} pc={:08X}", cpu.pc());
+        cpu
+    };
+    let cached = run(CpuKind::CachedRelaxed);
+    let mut jit = run(CpuKind::JitRelaxed);
+    for reg in 0..32 {
+        assert_eq!(cached.read_reg(reg), jit.read_reg(reg), "R{reg}");
+    }
+    assert_eq!(jit.read_reg(5), 200 * 7);
+    assert_eq!(jit.read_reg(6), 200 * 11);
+    assert_eq!(
+        jit.read_mem_u32_be(0x400C),
+        11,
+        "store went to the new frame"
+    );
+    assert_eq!(jit.read_mem_u32_be(0x200C), 0);
+    assert_eq!(jit.pc(), SYSCALL_HANDLER + 10 * 4, "halted in the handler");
+    let stats = jit.jit_stats().unwrap();
+    assert!(stats.fast_page_fills >= 2, "{stats:?}");
+    assert!(stats.memory_helper_calls < 100, "{stats:?}");
+}

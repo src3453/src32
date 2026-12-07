@@ -169,6 +169,18 @@ user** mode:
   (SYSCALL, MFSR/MTSR, IRET, HALT, Short mode, …) and MMIO run in the
   interpreter between blocks.
 
+- Loads and stores to plain RAM run inline through a 256-entry software TLB
+  per mode (supervisor: physical; user: translated). A slot records a virtual
+  page, its host RAM page and the access kinds the memory helper already
+  performed there; it is only filled for whole plain-RAM pages whose
+  permission is uniform (a TLB mapping, one region covering the page, or
+  supervisor mode). The user table is dropped whenever a user translation may
+  change: TLB fill/flush/invalidate or any `MTSR`. An inline store that changes
+  memory bumps the page's RAM generation and the Bus effectful-access counter
+  as the Bus would, and ends the block when that page holds the block's code.
+  After a block with memory accesses the Bus arbitration state is that of a
+  plain CPU access. Misses use the helper described above.
+
 A block start is compiled after 128 visits counted in a direct-mapped table
 whose counts are halved every 2^18 counted visits, so only currently hot code
 is compiled. Up to 8192 blocks/definitions are kept before the module is

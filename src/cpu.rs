@@ -35,6 +35,11 @@ pub struct JitStats {
     pub cached_blocks: usize,
     /// Live native instruction bytes; excludes allocator alignment/metadata.
     pub native_code_bytes: usize,
+    /// Batch loads/stores that called the Rust memory helper (`jit-relaxed`
+    /// handles the rest inline through its software TLB).
+    pub memory_helper_calls: u64,
+    /// Software-TLB slots (re)filled by that helper.
+    pub fast_page_fills: u64,
 }
 
 pub const CPU_CLOCK: u32 = crate::sys::MASTER_CLOCK; // 48MHz
