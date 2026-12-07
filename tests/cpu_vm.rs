@@ -546,3 +546,51 @@ fn relaxed_jit_software_tlb_follows_remapping() {
     assert!(stats.fast_page_fills >= 2, "{stats:?}");
     assert!(stats.memory_helper_calls < 100, "{stats:?}");
 }
+
+#[cfg(feature = "jit")]
+#[test]
+fn relaxed_jit_dispatch_follows_code_remapping() {
+    // The same virtual code page runs from two frames that differ only in
+    // the loop's increment. Dispatch is cached by virtual PC, so a stale
+    // slot would keep adding the first frame's constant after the remap.
+    let program = |step| {
+        vec![
+            addi(9, 0, 200),
+            addi(3, 0, 0),
+            // loop: VA 0x2008
+            addi(5, 5, step),
+            addi(3, 3, 1),
+            i(0x08, 3, 9, -12),
+            syscall(1),
+            i(0x08, 9, 0, -28), // back to VA 0x2000
+        ]
+    };
+    let handler = [
+        addi(20, 20, 1),
+        addi(21, 0, 2),
+        i(0x07, 20, 21, 24), // BEQ R20, R21: HALT on the second call
+        addi(22, 0, (L2_LOW + 4 * 2) as i16),
+        addi(23, 0, pte(0x4000, V | R | X | U) as i16),
+        st(23, 22, 0),
+        addi(24, 0, USER_CODE_VA),
+        mtsr(SR_TLBINV, 24),
+        IRET,
+        HALT,
+    ];
+    let run = |kind| {
+        let mut cpu = boot(kind, &program(3), &handler, &standard_map());
+        cpu.load_program(0x4000, &words(&program(5)));
+        cpu.run(40_000);
+        assert!(!cpu.is_running(), "{kind:?} pc={:08X}", cpu.pc());
+        cpu
+    };
+    let cached = run(CpuKind::CachedRelaxed);
+    let mut jit = run(CpuKind::JitRelaxed);
+    for reg in 0..32 {
+        assert_eq!(cached.read_reg(reg), jit.read_reg(reg), "R{reg}");
+    }
+    assert_eq!(jit.read_reg(5), 200 * 3 + 200 * 5);
+    assert_eq!(jit.pc(), SYSCALL_HANDLER + 10 * 4, "halted in the handler");
+    let stats = jit.jit_stats().unwrap();
+    assert!(stats.batch_compilations >= 2, "{stats:?}");
+}

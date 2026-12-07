@@ -145,14 +145,47 @@ const FAST_EMPTY: FastPage = FastPage {
     _pad: 0,
 };
 
+/// Direct-mapped cache in front of relaxed dispatch, one table per mode,
+/// indexed by virtual PC. A hit needs no translation, map probe or Bus
+/// lookup: the slot holds the block and a pointer to its RAM page generation.
+/// A slot never outlives its entry: entries are removed only when that
+/// generation changed (so the slot misses too) or on reset (which clears the
+/// slots). The user table is cleared with the user software TLB.
+#[derive(Clone, Copy)]
+struct DispatchSlot {
+    pc: u32,
+    length: u32,
+    cycles: u32,
+    memory: bool,
+    function: Option<NativeBatch>,
+    instructions: *const BlockInstruction,
+    generation_pointer: *const u64,
+    generation: u64,
+    page: u32,
+}
+
+const DISPATCH_SLOTS: usize = 4096;
+const DISPATCH_EMPTY: DispatchSlot = DispatchSlot {
+    pc: u32::MAX,
+    length: 0,
+    cycles: 0,
+    memory: false,
+    function: None,
+    instructions: std::ptr::null(),
+    generation_pointer: std::ptr::null(),
+    generation: 0,
+    page: 0,
+};
+
 /// Direct-mapped front table for relaxed dispatch: per slot the last block
 /// start seen there and either its visit count or `HEAT_ENTRY` when it has an
 /// entry. Cold interpreter boundaries cost one slot access, not a map probe.
 const HEAT_SLOTS: usize = 16384;
 const HEAT_ENTRY: u32 = u32::MAX;
-/// Counted visits between halvings of every visit count, so only code that
-/// is hot now (not code run 128 times over a whole session) is compiled.
-const HEAT_DECAY_VISITS: u32 = 1 << 18;
+/// CPU cycles between halvings of every visit count, so only code that is
+/// hot now (not code run 128 times over a whole session) is compiled.
+/// Counted in cycles, not lookups: dispatch-cache hits skip the lookup.
+const HEAT_DECAY_CYCLES: u128 = 1 << 19;
 
 pub(super) struct JitEngine {
     module: Option<JITModule>,
@@ -160,11 +193,12 @@ pub(super) struct JitEngine {
     relaxed: bool,
     relaxed_entries: BlockMap<RelaxedEntry>,
     heat: Box<[(u64, u32)]>,
-    heat_visits: u32,
+    heat_decayed_at: u128,
     /// Software TLBs for supervisor (physical = virtual) and user mode. The
     /// user one is dropped when `SystemState::translation_epoch` moves.
     fast: [Box<[FastPage]>; 2],
     fast_epoch: u64,
+    dispatch: [Box<[DispatchSlot]>; 2],
     definitions: usize,
     max_instructions: usize,
     /// Visits before the batch tier compiles (default HOT_THRESHOLD).
@@ -193,12 +227,16 @@ impl JitEngine {
             entries: PcMap::default(),
             relaxed,
             relaxed_entries: BlockMap::default(),
-            heat_visits: 0,
+            heat_decayed_at: 0,
             fast: [
                 vec![FAST_EMPTY; FAST_SLOTS].into_boxed_slice(),
                 vec![FAST_EMPTY; FAST_SLOTS].into_boxed_slice(),
             ],
             fast_epoch: 0,
+            dispatch: [
+                vec![DISPATCH_EMPTY; DISPATCH_SLOTS].into_boxed_slice(),
+                vec![DISPATCH_EMPTY; DISPATCH_SLOTS].into_boxed_slice(),
+            ],
             heat: vec![(u64::MAX, 0); if relaxed { HEAT_SLOTS } else { 0 }].into_boxed_slice(),
             definitions: 0,
             hot_threshold: HOT_THRESHOLD,
@@ -249,6 +287,9 @@ impl JitEngine {
         self.heat.fill((u64::MAX, 0));
         for table in &mut self.fast {
             table.fill(FAST_EMPTY);
+        }
+        for table in &mut self.dispatch {
+            table.fill(DISPATCH_EMPTY);
         }
         if let Some(module) = self.module.take() {
             // SAFETY: all native calls have returned, and dispatch was cleared.
@@ -426,14 +467,14 @@ impl JitEngine {
         bus: &Bus,
         pc: u32,
         pa: u32,
+        now: u128,
     ) -> Option<(NativeBatch, *const BlockInstruction, usize, u64)> {
         self.module.as_ref()?;
         let key = (u64::from(pc) << 32) | u64::from(pa);
         let slot = (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 50) as usize % HEAT_SLOTS;
         let (owner, count) = self.heat[slot];
-        self.heat_visits += 1;
-        if self.heat_visits >= HEAT_DECAY_VISITS {
-            self.heat_visits = 0;
+        if now.wrapping_sub(self.heat_decayed_at) >= HEAT_DECAY_CYCLES {
+            self.heat_decayed_at = now;
             for (_, count) in self
                 .heat
                 .iter_mut()
@@ -768,6 +809,10 @@ impl Cpu {
         let start_cycles = self.cycles;
         let mut entered = false;
         let mut flushed = false;
+        // IRQC output and the idle window only change at a Bus flush or a
+        // helper access, so chained blocks reuse both until one happens.
+        let mut sample_irq = true;
+        let mut idle: Option<u64> = None;
         loop {
             if !self.running
                 || self.state != CpuState::Fetch
@@ -780,19 +825,62 @@ impl Cpu {
             if remaining < 2 {
                 break;
             }
-            // Most calls find no block and return to the interpreter, so look
-            // the block up before any register-block or IRQ work. Fetch
-            // translation never walks; a miss or a fault is the
-            // interpreter's next fetch.
-            let Some(pa) = self.sys.translate_without_walk(self.pc, 4, Access::Fetch) else {
-                break;
-            };
-            let Some((function, instructions, length, generation)) = self
-                .jit
-                .as_mut()
-                .unwrap()
-                .lookup_relaxed(&self.bus, self.pc, pa)
-            else {
+            let pc = self.pc;
+            let user = self.sys.user;
+            if user {
+                let epoch = self.sys.translation_epoch();
+                let jit = self.jit.as_mut().unwrap();
+                if jit.fast_epoch != epoch {
+                    jit.fast[1].fill(FAST_EMPTY);
+                    jit.dispatch[1].fill(DISPATCH_EMPTY);
+                    jit.fast_epoch = epoch;
+                }
+            }
+            let index = (pc >> 2) as usize % DISPATCH_SLOTS;
+            let mut slot = self.jit.as_ref().unwrap().dispatch[usize::from(user)][index];
+            // SAFETY: a slot's generation pointer targets RAM owned by the Bus,
+            // which outlives the JIT tables (see `Device::native_page`).
+            let hit = slot.pc == pc && unsafe { *slot.generation_pointer } == slot.generation;
+            if !hit {
+                // Most misses return to the interpreter, so look the block up
+                // before any register-block or IRQ work. Fetch translation
+                // never walks; a miss or a fault is the interpreter's fetch.
+                let Some(pa) = self.sys.translate_without_walk(pc, 4, Access::Fetch) else {
+                    break;
+                };
+                let Some((function, instructions, length, generation)) = self
+                    .jit
+                    .as_mut()
+                    .unwrap()
+                    .lookup_relaxed(&self.bus, pc, pa, self.cycles)
+                else {
+                    break;
+                };
+                // SAFETY: lookup metadata stays allocated while its entry lives.
+                let items = unsafe { std::slice::from_raw_parts(instructions, length) };
+                let page = pa & !(RELAXED_PAGE - 1);
+                slot = DispatchSlot {
+                    pc,
+                    length: length as u32,
+                    cycles: items
+                        .iter()
+                        .map(|item| latency(item.instruction) as u32)
+                        .sum(),
+                    memory: items
+                        .iter()
+                        .any(|item| memory_access(item.instruction).is_some()),
+                    function: Some(function),
+                    instructions,
+                    generation_pointer: std::ptr::null(),
+                    generation,
+                    page,
+                };
+                if let Some((_, pointer)) = self.bus.native_page(page) {
+                    slot.generation_pointer = pointer;
+                    self.jit.as_mut().unwrap().dispatch[usize::from(user)][index] = slot;
+                }
+            }
+            let Some(function) = slot.function else {
                 break;
             };
             if !entered {
@@ -801,51 +889,50 @@ impl Cpu {
                 entered = true;
                 continue;
             }
-            let output = self.irq_controller.borrow().irq_output();
-            self.irqc_line = output.valid;
-            self.irqc_number = output.number;
-            self.refresh_irq_input();
+            if sample_irq {
+                let output = self.irq_controller.borrow().irq_output();
+                self.irqc_line = output.valid;
+                self.irqc_number = output.number;
+                self.refresh_irq_input();
+                sample_irq = false;
+            }
             if self.accept_pending_irq() {
                 continue;
             }
-            // SAFETY: lookup metadata stays allocated until the next lookup or
-            // reset; the native call below cannot mutate the JIT cache.
-            let items = unsafe { std::slice::from_raw_parts(instructions, length) };
-            let prefix = |idle: u64| {
-                let cycle_limit = remaining.min(u128::from(idle)) as u64;
+            let length = slot.length as usize;
+            // SAFETY: as above; the native call cannot mutate the JIT cache.
+            let items = unsafe { std::slice::from_raw_parts(slot.instructions, length) };
+            let idle_now = *idle.get_or_insert_with(|| self.bus.native_idle_budget());
+            let cycle_limit = remaining.min(u128::from(idle_now)) as u64;
+            let limit = if u64::from(slot.cycles) <= cycle_limit {
+                length
+            } else {
                 let mut cycles = 0;
                 let mut limit = 0;
                 for item in items {
-                    let next = cycles + latency(item.instruction);
-                    if next > cycle_limit {
+                    cycles += latency(item.instruction);
+                    if cycles > cycle_limit {
                         break;
                     }
-                    cycles = next;
                     limit += 1;
                 }
                 limit
             };
-            let limit = prefix(self.bus.native_idle_budget());
             if limit < length && !flushed && self.bus.has_deferred_cycles() {
                 // Catch devices up at this boundary and open a fresh window,
                 // as the relaxed interpreter does when its window fills.
                 self.bus.flush_relaxed_devices();
                 flushed = true;
+                idle = None;
                 // The flush may have raised an IRQ: sample it first.
+                sample_irq = true;
                 continue;
             }
             if limit == 0 {
                 break;
             }
             flushed = false;
-            let page = pa & !(RELAXED_PAGE - 1);
-            let user = self.sys.user;
-            let epoch = self.sys.translation_epoch();
             let jit = self.jit.as_mut().unwrap();
-            if user && jit.fast_epoch != epoch {
-                jit.fast[1].fill(FAST_EMPTY);
-                jit.fast_epoch = epoch;
-            }
             let fast = jit.fast[usize::from(user)].as_mut_ptr();
             let mut context = BatchContext {
                 fast,
@@ -858,15 +945,16 @@ impl Cpu {
                 deferred: 0,
                 stamp: Some(BatchStamp {
                     fills: 0,
-                    units: [(generation, page), (0, 0)],
+                    units: [(slot.generation, slot.page), (0, 0)],
                     unit_count: 1,
                 }),
                 panic: None,
             };
             let registers = self.reg.as_mut_ptr();
-            // SAFETY: generated code touches only this live register array and
-            // calls the memory helper, which reaches the CPU through `context`.
-            // `limit` is a prefix within the device window and run budget.
+            // SAFETY: generated code touches only this live register array, the
+            // software TLB and RAM it names, and calls the memory helper, which
+            // reaches the CPU through `context`. `limit` is a prefix within the
+            // device window and run budget.
             let next_pc = unsafe { function(registers, limit as u32, &mut context) };
             if let Some(panic) = context.panic {
                 resume_unwind(panic);
@@ -879,15 +967,27 @@ impl Cpu {
             if executed == 0 {
                 break;
             }
-            let ran = &items[..executed];
-            let cycles: u64 = ran.iter().map(|item| latency(item.instruction)).sum();
-            if ran
-                .iter()
-                .any(|item| memory_access(item.instruction).is_some())
-            {
+            let (cycles, memory) = if executed == length {
+                (u64::from(slot.cycles), slot.memory)
+            } else {
+                let ran = &items[..executed];
+                (
+                    ran.iter().map(|item| latency(item.instruction)).sum(),
+                    ran.iter()
+                        .any(|item| memory_access(item.instruction).is_some()),
+                )
+            };
+            if memory {
                 // Native accesses skip the Bus; leave its arbitration state as
                 // a plain CPU access would.
                 self.bus.note_native_memory_access();
+            }
+            if context.deferred != 0 {
+                // A helper access ran: re-read the window and IRQ inputs.
+                idle = None;
+                sample_irq = true;
+            } else if let Some(idle) = idle.as_mut() {
+                *idle -= cycles;
             }
             self.bus.defer_native_idle_cycles(cycles - context.deferred);
             self.pc = next_pc;

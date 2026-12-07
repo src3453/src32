@@ -180,10 +180,18 @@ user** mode:
   as the Bus would, and ends the block when that page holds the block's code.
   After a block with memory accesses the Bus arbitration state is that of a
   plain CPU access. Misses use the helper described above.
+- Dispatch goes through a 4096-entry cache per mode indexed by virtual PC. A
+  slot holds the block, its cycle cost and a pointer to its page's RAM
+  generation, so a hit needs no translation or lookup and misses as soon as
+  that page changes. The user table is dropped together with the user software
+  TLB. Device state (IRQC output, the idle window) only changes at a Bus flush
+  or a helper access, so consecutive blocks reuse the last IRQ sample and idle
+  budget until one of those happens; this is the same observable behaviour as
+  re-reading them at every block boundary.
 
 A block start is compiled after 128 visits counted in a direct-mapped table
-whose counts are halved every 2^18 counted visits, so only currently hot code
-is compiled. Up to 8192 blocks/definitions are kept before the module is
+whose counts are halved every 2^19 CPU cycles, so only currently hot code is
+compiled. Up to 8192 blocks/definitions are kept before the module is
 reset. `jit` keeps its stricter per-instruction contract for comparison.
 
 ## 1.3 Host CPU execution policies
