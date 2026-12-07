@@ -66,6 +66,21 @@ class Config:
         return self.allow_any or allowed(self.allow, host, port)
 
 
+def make_ssl_context(cafile=None):
+    """The context for https:// targets: the system trust store, plus the certifi bundle when the package
+    is installed (a Windows trust store often lacks roots it has not fetched yet), plus --cafile. The
+    certificate is always verified."""
+    context = ssl.create_default_context()
+    try:
+        import certifi
+        context.load_verify_locations(certifi.where())
+    except ImportError:
+        pass
+    if cafile:
+        context.load_verify_locations(str(cafile))
+    return context
+
+
 # ---- request parsing (§4) ----
 
 def parse_request(head):
@@ -238,7 +253,8 @@ def fetch(method, url, headers, body, config):
     except (socket.timeout, TimeoutError):
         return error_response(504, 'the server did not answer in time')
     except ssl.SSLError as error:
-        return error_response(502, f'TLS error: {error.reason or error}')
+        detail = getattr(error, 'verify_message', None)  # e.g. "certificate has expired"
+        return error_response(502, f'TLS error: {error.reason or error}' + (f' ({detail})' if detail else ''))
     except (OSError, http.client.HTTPException, ValueError, zlib.error) as error:
         return error_response(502, f'{getattr(error, "strerror", None) or error}')
 
@@ -395,6 +411,7 @@ def main(argv=None):
     parser.add_argument('--allow-any', action='store_true', help='permit every target')
     parser.add_argument('--max-sessions', type=int, default=8)
     parser.add_argument('--max-body', type=int, default=1 << 20, help='largest response body in bytes (default 1 MiB)')
+    parser.add_argument('--cafile', type=Path, help='extra CA certificates (PEM) to trust for https://')
     parser.add_argument('--timeout', type=float, default=15.0, help='seconds to wait for the server (default 15)')
     args = parser.parse_args(argv)
     if not 0 <= args.net <= 0xFFFE or not 1 <= args.node <= 0xFFFE:
@@ -405,7 +422,7 @@ def main(argv=None):
                       parse_hostport(args.multicast) if args.multicast else None,
                       [parse_hostport(p) for p in args.peer])
     node = Node(segment, args.net, args.node)
-    bridge = Bridge(node, Config(args.allow, args.allow_any, args.max_body, args.timeout), args.max_sessions)
+    bridge = Bridge(node, Config(args.allow, args.allow_any, args.max_body, args.timeout, make_ssl_context(args.cafile)), args.max_sessions)
     segment.start()
     log(f'CNET HTTP bridge {l3p.format_addr(args.net, args.node)} socket {BRIDGE_SOCKET} on UDP port {segment.port}')
     try:
