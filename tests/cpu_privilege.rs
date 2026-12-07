@@ -12,6 +12,8 @@ const KINDS: &[CpuKind] = &[
     CpuKind::Pipelined,
     #[cfg(feature = "jit")]
     CpuKind::Jit,
+    #[cfg(feature = "jit")]
+    CpuKind::JitRelaxed,
 ];
 
 const SR_STATUS: i16 = 0x00;
@@ -85,6 +87,12 @@ fn boot(kind: CpuKind, pieces: &[(u32, Vec<u32>)]) -> AnyCpu {
     let mut bus = Bus::new();
     connect_ram(&mut bus);
     let mut cpu = AnyCpu::new(kind, bus);
+    // Compile relaxed JIT blocks at the second visit so these short
+    // programs run translated user code natively.
+    #[cfg(feature = "jit")]
+    if kind == CpuKind::JitRelaxed {
+        cpu.set_jit_tier_thresholds(2, 0);
+    }
     for (base, words) in pieces {
         let image: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
         cpu.load_program(*base, &image);

@@ -1,5 +1,34 @@
 # Cranelift Dynarec 導入案
 
+## jit-relaxed（2026-12-08）
+
+DuckStation／Dolphin 型の JIT に向けた第 1 段階として、`--cpu jit-relaxed` を追加した。既存の `jit` は命令単位の契約のまま比較用に残す。契約は `doc/spec_CPU.md` の「Experimental relaxed JIT」を参照。
+
+調査の結論（Foundation では `jit` が cached-relaxed より遅い）は次の 3 点だった。U モードがすべてインタプリタで動いていた。ブロックの有効性を Cached の decode cache の stamp で確かめていたため、インタプリタが cache を埋めるたびに命令ごとの再検証が起きていた。dispatch のたびに Rust 側の処理が入っていた。jit-relaxed はこれらを次のように変えた。
+
+- **ブロックのキー**: （仮想 PC, 物理 PC）。ブロックは物理 4 KiB ページの中で終わり、そのページの RAM 世代だけで有効性を判定する。自ブロックのページを書き換えた store の直後で止まり、他のブロックは次の dispatch で作り直す。
+- **U モード**: フェッチは `translate_without_walk`（領域か TLB ヒットだけで、walk しない）で変換する。load/store の helper も同じ方法で変換し、タイミング非依存の範囲だけを native で扱う。ミス、フォールト、ページ跨ぎ、MMIO はブロックの手前で止め、インタプリタがその命令を実行する（walk や正確な例外はインタプリタが行う）。
+- **IRQ**: ブロック境界で IRQC 出力をサンプリングし、そこで受理する。ブロックの途中で IRQC 出力が変わってもブロックは止めない。
+- **予算とデバイス区間**: 既存の batch 関数と同じく prefix を実行予算と待機区間に収める。区間が足りないときは境界で flush してから区間を開き直す。
+- **ブロックがない場合の経路**（インタプリタの 1 命令ごとに呼ばれる）: 16384 slot の直接マップ表で訪問回数を数え、2^18 回ごとに半分にする。128 回に達したら preview してコンパイルする。レジスタブロックの同期と IRQ のサンプリングは、ブロックが見つかってからだけ行う。上限は 8192 ブロック。
+- Cranelift が INFO で各関数の IR を整形して出力していたので、`init_logging` の既定フィルタで抑えた。
+
+計測（Windows x64 release、`foundation/tests/perf/bench_emu.c`、`src32_testbench` のプロセス起動込み、3 回の最良値、ビジー区間は 300 フレームと 120 フレームの差。最後に交互に測った値。ホスト負荷で ±15% 揺れる）:
+
+| CPU | 起動（120 フレーム） | 300 フレーム | ビジー区間 |
+|---|---:|---:|---:|
+| cached-relaxed | 940 ms | 5387 ms | 4447 ms |
+| jit | 2477 ms | 8561 ms | 6084 ms |
+| jit-relaxed | 823 ms | 2076 ms | 1253 ms |
+
+jit-relaxed の 300 フレームの値は、native 1.47 億命令、fallback 934 万サイクル、コンパイル 1021 ブロック（133 ms、コード 348 KB）で、無効化とリセットはなかった。`--frames 1200` の `BENCH_EMU 9974D800` は cached-relaxed と一致し、実行サイクル数（running／spin_skipped）も CPU 方式の間で一致した。
+
+調整の経緯（どれも起動を cached-relaxed より遅くしていた）: ブロックがない場合の経路で preview とレジスタ同期をしていた（コンパイルなしで起動 +0.7 s）。上限 1024 で 2 回リセットしていた（2163 回コンパイル）。訪問回数を減衰させていなかった（3047 回コンパイル）。閾値 64 と 256、減衰 2^20 はいずれも合計時間が悪かった。
+
+検証: `cargo test --release --features jit` の `cpu_jit_relaxed`（cached-relaxed とのロックステップ。自己書換え、MMIO／HALT、タイマー IRQ）、`cpu_vm`／`cpu_privilege`（KINDS に JitRelaxed を追加し hot=2。翻訳された U ループと正確なページフォールトの新しいテストを含む）、その他の CPU 系統合テスト。`FOUNDATION_TEST_CPU=jit-relaxed` でシェルテスト 32 件を VM と `FND_MM=nommu` の両方で実行した。`cpu_jit` の fallback テスト 1 件（831/319）は変更前から失敗している。
+
+次の段階: load/store の native 高速パス（ページ LUT。helper 呼び出しをなくす）、ブロックの連結、Short モード。Cranelift のコンパイル費用（1 ブロック約 130 µs）も課題。
+
 ## Windows での断続的な起動失敗の修正（2026-10-20）
 
 `cranelift-jit 0.117.2` の PIC 経路は、別々に確保した PLT（ジャンプ用コード）と GOT（参照テーブル）の相対距離を `i32::try_from(...).unwrap()` で埋め込む。Windows のメモリ配置で距離が ±2 GiB の範囲を超えると、最初の helper 宣言などで `TryFromIntError` により panic するため、同じゲストでも起動ごとに成否が変わり得る。

@@ -363,14 +363,24 @@ impl Cpu {
     }
 
     #[cfg(feature = "jit")]
-    pub(crate) fn new_jit(bus: Bus, max_block_instructions: usize) -> Self {
+    pub(crate) fn new_jit(bus: Bus, max_block_instructions: usize, relaxed: bool) -> Self {
         let mut cpu = Self::new_cached(bus);
         // Native blocks use the same bounded idle-device batching as the
         // experimental relaxed Cached engine. Pure native batches fit entirely
         // inside bus-free windows; other native execution validates each cycle.
+        // The relaxed JIT also samples IRQs only between blocks.
         cpu.relaxed_devices = true;
-        cpu.jit = Some(jit::JitEngine::new(max_block_instructions));
+        cpu.jit = Some(jit::JitEngine::new(max_block_instructions, relaxed));
         cpu
+    }
+
+    /// Whether this CPU runs the relaxed JIT (`jit-relaxed`).
+    pub fn jit_relaxed(&self) -> bool {
+        #[cfg(feature = "jit")]
+        if let Some(jit) = &self.jit {
+            return jit.relaxed();
+        }
+        false
     }
 
     /// Test hook: visits before the batch tier compiles, and declined batch
@@ -2164,7 +2174,7 @@ impl Cpu {
                 && self.running
                 && self.state == CpuState::Fetch
                 && self.instr_mode == InstructionMode::Normal
-                && self.run_jit_block(end_cycles - self.cycles)
+                && self.run_jit(end_cycles - self.cycles)
             {
                 continue;
             }

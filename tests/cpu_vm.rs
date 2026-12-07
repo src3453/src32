@@ -12,6 +12,8 @@ const KINDS: &[CpuKind] = &[
     CpuKind::Pipelined,
     #[cfg(feature = "jit")]
     CpuKind::Jit,
+    #[cfg(feature = "jit")]
+    CpuKind::JitRelaxed,
 ];
 
 const SR_STATUS: i16 = 0x00;
@@ -136,6 +138,12 @@ fn boot(kind: CpuKind, user: &[u32], handler: &[u32], map: &[(u32, u32, u32)]) -
     let mut bus = Bus::new();
     connect_ram(&mut bus);
     let mut cpu = AnyCpu::new(kind, bus);
+    // Compile relaxed JIT blocks at the second visit so these short
+    // programs run translated user code natively.
+    #[cfg(feature = "jit")]
+    if kind == CpuKind::JitRelaxed {
+        cpu.set_jit_tier_thresholds(2, 0);
+    }
     cpu.load_program(0, &words(&kernel()));
     cpu.load_program(SYSCALL_HANDLER, &words(handler));
     cpu.load_program(FAULT_HANDLER, &words(&report_and_halt()));
@@ -433,4 +441,44 @@ fn debugger_system_snapshot_reports_trap_state() {
     assert_eq!(describe_cause(3), "IRQ3");
     assert_eq!(describe_cause(0x8005_0002), "Protection fault (-W-)");
     assert_eq!(describe_cause(0x8006_000D), "Page fault (R-X, protection)");
+}
+
+/// `jit-relaxed` runs translated U-mode loops natively (loads and stores go
+/// through the TLB without a walk) and leaves misses and faults to the
+/// interpreter, which reports them precisely.
+#[cfg(feature = "jit")]
+#[test]
+fn relaxed_jit_runs_translated_user_loops_and_faults_precisely() {
+    let user = [
+        addi(2, 0, 0x3000),
+        addi(3, 0, 0),
+        addi(9, 0, 500),
+        // loop: VA 0x200C
+        st(3, 2, 8), // VA 0x3008 -> PA 0x2008
+        ld(4, 2, 8),
+        r(0x03, 5, 5, 4), // R5 += R4
+        ldb(6, 2, 11),
+        addi(3, 3, 1),
+        i(0x08, 3, 9, -24), // BNE R3, R9, loop
+        addi(7, 0, 0x6000),
+        ld(8, 7, 4), // unmapped: page fault
+    ];
+    let run = |kind| {
+        let mut cpu = boot(kind, &user, &[IRET], &standard_map());
+        cpu.run(20_000);
+        assert!(!cpu.is_running(), "{kind:?} pc={:08X}", cpu.pc());
+        cpu
+    };
+    let cached = run(CpuKind::CachedRelaxed);
+    let mut jit = run(CpuKind::JitRelaxed);
+    for reg in 0..32 {
+        assert_eq!(cached.read_reg(reg), jit.read_reg(reg), "R{reg}");
+    }
+    assert_eq!(cached.instructions_executed(), jit.instructions_executed());
+    assert_eq!(jit.read_mem_u32_be(0x2008), 499);
+    assert_eq!(jit.read_reg(5), (0..500).sum::<u32>());
+    assert_eq!(jit.read_reg(12), 0x2028, "EPC of the faulting load");
+    assert_eq!(jit.read_reg(13), 0x6004, "VFAULT");
+    let stats = jit.jit_stats().unwrap();
+    assert!(stats.native_instructions > 2000, "{stats:?}");
 }

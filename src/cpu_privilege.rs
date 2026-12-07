@@ -694,6 +694,31 @@ impl SystemState {
         Ok(self.physical(addr))
     }
 
+    /// `translate` without side effects: the physical address when the access
+    /// is allowed using only the regions or a TLB hit within one page.
+    /// `None` (miss, fault or page crossing) leaves the access to the
+    /// interpreter, which walks or faults. Used by the relaxed JIT.
+    #[inline]
+    pub fn translate_without_walk(&self, addr: u32, len: u32, access: Access) -> Option<u32> {
+        if !self.user {
+            return Some(addr);
+        }
+        if !self.vm.enabled {
+            return self.allows(addr, len, access).then_some(addr);
+        }
+        let page = addr >> PAGE_SHIFT;
+        if addr.wrapping_add(len - 1) >> PAGE_SHIFT != page
+            || page << PAGE_SHIFT >= CPU_RESERVED_BASE
+        {
+            return None;
+        }
+        let entry = self.vm.lookup(page)?;
+        (entry.flags & PTE_U != 0
+            && entry.flags & Self::pte_bit(access) != 0
+            && entry.ppn << PAGE_SHIFT < CPU_RESERVED_BASE)
+            .then_some((entry.ppn << PAGE_SHIFT) | (addr & (PAGE_SIZE - 1)))
+    }
+
     /// Big-endian load of 1, 2 or 4 bytes at `va`, which `translate` mapped
     /// to `pa`. Same bus accesses as `read_data`.
     #[inline]

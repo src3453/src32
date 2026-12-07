@@ -3343,7 +3343,7 @@ fn parse_gui_args(args: &[String]) -> Result<GuiLaunchOptions, String> {
                 }
                 cpu = Some(
                     args.next()
-                        .ok_or("--cpu requires 'scalar', 'cached', 'cached-relaxed', 'jit' (feature required), or 'pipeline'")?
+                        .ok_or("--cpu requires 'scalar', 'cached', 'cached-relaxed', 'jit', 'jit-relaxed' (feature required), or 'pipeline'")?
                         .parse::<CpuKind>()?,
                 );
             }
@@ -3407,13 +3407,13 @@ fn main() {
             Err(message) => {
                 tracing::error!(%message, "Invalid command line");
                 eprintln!(
-                    "Usage: cargo run -- <program.bin> [--debug-gui] [--profile-cpu] [--start-paused] [--crt|--no-crt] [--cpu-execution strict|best-effort|cycle-independent] [--cpu-time-slice-ms 1..16] [--music-stream song.sgub] [--cpu scalar|cached|cached-relaxed|jit|pipeline] [--uart-tcp 127.0.0.1:PORT] | cargo run -- [-m|--monitor] [program.bin] [--cpu scalar|cached|cached-relaxed|jit|pipeline]; editor: cargo run --bin music_editor -- [project.yaml]"
+                    "Usage: cargo run -- <program.bin> [--debug-gui] [--profile-cpu] [--start-paused] [--crt|--no-crt] [--cpu-execution strict|best-effort|cycle-independent] [--cpu-time-slice-ms 1..16] [--music-stream song.sgub] [--cpu scalar|cached|cached-relaxed|jit|jit-relaxed|pipeline] [--uart-tcp 127.0.0.1:PORT] | cargo run -- [-m|--monitor] [program.bin] [--cpu scalar|cached|cached-relaxed|jit|jit-relaxed|pipeline]; editor: cargo run --bin music_editor -- [project.yaml]"
                 );
             }
         },
         None => {
             eprintln!(
-                "Usage: cargo run -- <program.bin> [--debug-gui] [--profile-cpu] [--start-paused] [--crt|--no-crt] [--cpu-execution strict|best-effort|cycle-independent] [--cpu-time-slice-ms 1..16] [--music-stream song.sgub] [--cpu scalar|cached|cached-relaxed|jit|pipeline] [--uart-tcp 127.0.0.1:PORT] | cargo run -- [-m|--monitor] [program.bin] [--cpu scalar|cached|cached-relaxed|jit|pipeline]; editor: cargo run --bin music_editor -- [project.yaml]"
+                "Usage: cargo run -- <program.bin> [--debug-gui] [--profile-cpu] [--start-paused] [--crt|--no-crt] [--cpu-execution strict|best-effort|cycle-independent] [--cpu-time-slice-ms 1..16] [--music-stream song.sgub] [--cpu scalar|cached|cached-relaxed|jit|jit-relaxed|pipeline] [--uart-tcp 127.0.0.1:PORT] | cargo run -- [-m|--monitor] [program.bin] [--cpu scalar|cached|cached-relaxed|jit|jit-relaxed|pipeline]; editor: cargo run --bin music_editor -- [project.yaml]"
             );
         }
     }

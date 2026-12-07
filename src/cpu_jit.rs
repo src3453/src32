@@ -55,6 +55,10 @@ impl Hasher for PcHasher {
         self.0 = u64::from(value).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     }
 
+    fn write_u64(&mut self, value: u64) {
+        self.0 = (value ^ (value >> 29)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+
     fn finish(&self) -> u64 {
         // Fold the well-mixed high half into the bucket-selecting low bits.
         self.0 ^ (self.0 >> 32)
@@ -92,9 +96,42 @@ struct Entry {
     invalid: bool,
 }
 
+/// A `jit-relaxed` block: one batch function for straight-line code inside a
+/// single 4 KiB physical page, valid while that page's generation is unchanged.
+/// Created only once its start is hot; until then visits are counted in
+/// `JitEngine::heat` so cold interpreter boundaries do not build previews.
+struct RelaxedEntry {
+    instructions: Box<[BlockInstruction]>,
+    generation: u64,
+    /// `None` for a block too short to compile or one that failed.
+    batch: Option<NativeBatch>,
+}
+
+/// Relaxed blocks are keyed by (virtual PC, physical PC): the code bytes come
+/// from the physical page and the emitted PCs are virtual.
+type BlockMap<V> = HashMap<u64, V, BuildHasherDefault<PcHasher>>;
+
+const RELAXED_PAGE: u32 = 4096;
+/// Relaxed blocks and module definitions kept before the module is rebuilt.
+/// Foundation has many distinct hot starts (one per process mapping and per
+/// interpreter-handled instruction); 1024 forced repeated recompilation.
+const MAX_RELAXED_BLOCKS: usize = 8192;
+/// Direct-mapped front table for relaxed dispatch: per slot the last block
+/// start seen there and either its visit count or `HEAT_ENTRY` when it has an
+/// entry. Cold interpreter boundaries cost one slot access, not a map probe.
+const HEAT_SLOTS: usize = 16384;
+const HEAT_ENTRY: u32 = u32::MAX;
+/// Counted visits between halvings of every visit count, so only code that
+/// is hot now (not code run 128 times over a whole session) is compiled.
+const HEAT_DECAY_VISITS: u32 = 1 << 18;
+
 pub(super) struct JitEngine {
     module: Option<JITModule>,
     entries: PcMap<Entry>,
+    relaxed: bool,
+    relaxed_entries: BlockMap<RelaxedEntry>,
+    heat: Box<[(u64, u32)]>,
+    heat_visits: u32,
     definitions: usize,
     max_instructions: usize,
     /// Visits before the batch tier compiles (default HOT_THRESHOLD).
@@ -106,7 +143,7 @@ pub(super) struct JitEngine {
 }
 
 impl JitEngine {
-    pub(super) fn new(max_instructions: usize) -> Self {
+    pub(super) fn new(max_instructions: usize, relaxed: bool) -> Self {
         let module = match Self::create_module() {
             Ok(module) => Some(module),
             Err(error) => {
@@ -121,6 +158,10 @@ impl JitEngine {
             },
             module,
             entries: PcMap::default(),
+            relaxed,
+            relaxed_entries: BlockMap::default(),
+            heat_visits: 0,
+            heat: vec![(u64::MAX, 0); if relaxed { HEAT_SLOTS } else { 0 }].into_boxed_slice(),
             definitions: 0,
             hot_threshold: HOT_THRESHOLD,
             strict_threshold: STRICT_THRESHOLD,
@@ -160,8 +201,14 @@ impl JitEngine {
     }
 
     // Called only outside generated code. No function pointer escapes the CPU.
+    pub(super) fn relaxed(&self) -> bool {
+        self.relaxed
+    }
+
     pub(super) fn reset(&mut self) {
         self.entries.clear();
+        self.relaxed_entries.clear();
+        self.heat.fill((u64::MAX, 0));
         if let Some(module) = self.module.take() {
             // SAFETY: all native calls have returned, and dispatch was cleared.
             unsafe { module.free_memory() };
@@ -187,7 +234,12 @@ impl JitEngine {
                 .entries
                 .values()
                 .filter(|e| e.function.is_some() && !e.invalid)
-                .count(),
+                .count()
+                + self
+                    .relaxed_entries
+                    .values()
+                    .filter(|e| e.batch.is_some())
+                    .count(),
             ..self.stats
         }
     }
@@ -319,6 +371,102 @@ impl JitEngine {
 }
 
 impl JitEngine {
+    /// `jit-relaxed` dispatch: the batch function for the block at virtual
+    /// `pc` whose code is at physical `pa`, if it is compiled and its page is
+    /// unchanged since. Stale entries are dropped and rebuilt from memory.
+    fn lookup_relaxed(
+        &mut self,
+        bus: &Bus,
+        pc: u32,
+        pa: u32,
+    ) -> Option<(NativeBatch, *const BlockInstruction, usize, u64)> {
+        self.module.as_ref()?;
+        let key = (u64::from(pc) << 32) | u64::from(pa);
+        let slot = (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 50) as usize % HEAT_SLOTS;
+        let (owner, count) = self.heat[slot];
+        self.heat_visits += 1;
+        if self.heat_visits >= HEAT_DECAY_VISITS {
+            self.heat_visits = 0;
+            for (_, count) in self
+                .heat
+                .iter_mut()
+                .filter(|(_, count)| *count != HEAT_ENTRY)
+            {
+                *count /= 2;
+            }
+        }
+        if owner == key && count != HEAT_ENTRY {
+            let count = count + 1;
+            if count < self.hot_threshold {
+                self.heat[slot].1 = count;
+                return None;
+            }
+        } else if let Some(entry) = self.relaxed_entries.get(&key) {
+            self.heat[slot] = (key, HEAT_ENTRY);
+            let generation = bus.instruction_cache_generation(pa)?;
+            if entry.generation == generation {
+                return Some((
+                    entry.batch?,
+                    entry.instructions.as_ptr(),
+                    entry.instructions.len(),
+                    generation,
+                ));
+            }
+            if entry.batch.is_some() {
+                self.stats.invalidations += 1;
+            }
+            self.relaxed_entries.remove(&key);
+            self.heat[slot] = (key, 1);
+            return None;
+        } else {
+            self.heat[slot] = (key, 1);
+            if self.hot_threshold > 1 {
+                return None;
+            }
+        }
+        self.heat[slot] = (key, HEAT_ENTRY);
+        let generation = bus.instruction_cache_generation(pa)?;
+        if self.relaxed_entries.len() >= MAX_RELAXED_BLOCKS
+            || self.definitions >= MAX_RELAXED_BLOCKS
+        {
+            self.reset();
+            self.module.as_ref()?;
+        }
+        let instructions = preview_page(bus, pc, pa, self.max_instructions).into_boxed_slice();
+        let mut batch = None;
+        if instructions.len() >= 2 {
+            let start = Instant::now();
+            let module = self.module.as_mut().unwrap();
+            let result = compile_native(module, Tier::Batch, self.definitions, &instructions);
+            self.stats.compile_time += start.elapsed();
+            self.definitions += 1;
+            match result {
+                Ok((Native::Batch(function), bytes)) => {
+                    batch = Some(function);
+                    self.stats.compilations += 1;
+                    self.stats.batch_compilations += 1;
+                    self.stats.native_code_bytes += bytes;
+                }
+                Ok(_) => unreachable!("batch tier compiles a batch function"),
+                Err(error) => {
+                    self.stats.compile_failures += 1;
+                    tracing::warn!("CPU JIT block at {pc:#010x} failed; using Cached: {error}");
+                }
+            }
+        }
+        let entry = self.relaxed_entries.entry(key).or_insert(RelaxedEntry {
+            instructions,
+            generation,
+            batch,
+        });
+        Some((
+            entry.batch?,
+            entry.instructions.as_ptr(),
+            entry.instructions.len(),
+            generation,
+        ))
+    }
+
     /// Count a hot block dispatch that could not batch, and compile the
     /// conservative tier once that keeps happening. Never resets the module,
     /// so pointers from the preceding lookup stay valid.
@@ -483,8 +631,38 @@ fn preview(bus: &Bus, mut pc: u32, max_instructions: usize) -> Vec<BlockInstruct
     instructions
 }
 
+/// `preview` of the block at virtual `pc`, reading the code at physical `pa`
+/// and stopping at the end of its 4 KiB page, so that one translation and one
+/// page generation cover the whole block.
+fn preview_page(bus: &Bus, pc: u32, pa: u32, max_instructions: usize) -> Vec<BlockInstruction> {
+    let in_page = ((RELAXED_PAGE - (pa & (RELAXED_PAGE - 1))) / 4) as usize;
+    let mut instructions = Vec::new();
+    for index in 0..max_instructions.min(in_page) {
+        let address = pa.wrapping_add(index as u32 * 4);
+        let raw = (0..4).try_fold(0u32, |word, offset| {
+            Some((word << 8) | u32::from(bus.peek_instruction_u8(address.wrapping_add(offset))?))
+        });
+        let Some(raw) = raw else { break };
+        let instruction = Cpu::decode(raw);
+        if !supported(instruction) {
+            break;
+        }
+        instructions.push(BlockInstruction {
+            pc: pc.wrapping_add(index as u32 * 4),
+            instruction,
+        });
+        if ends_block(instruction) {
+            break;
+        }
+    }
+    instructions
+}
+
 /// State shared by a native batch and its memory helper.
 struct BatchContext {
+    /// `jit-relaxed`: translate U-mode addresses and keep going when the IRQ
+    /// controller output changes (it is sampled between blocks).
+    relaxed: bool,
     cpu: *mut Cpu,
     instructions: *const BlockInstruction,
     /// Instructions executed when the helper stopped the batch early.
@@ -504,6 +682,139 @@ struct Runtime {
 }
 
 impl Cpu {
+    /// Run native code from PC; false when the interpreter must take a cycle.
+    pub(super) fn run_jit(&mut self, budget: u128) -> bool {
+        if self.jit.as_ref().unwrap().relaxed {
+            self.run_jit_relaxed(budget)
+        } else {
+            self.run_jit_block(budget)
+        }
+    }
+
+    /// `jit-relaxed`: chain whole blocks in S and U mode. IRQ inputs are
+    /// sampled, and a pending IRQ accepted, only at block boundaries; blocks
+    /// are revalidated by the generation of their physical page only. Each
+    /// block still fits the bus-free device window and the run budget.
+    fn run_jit_relaxed(&mut self, budget: u128) -> bool {
+        let start_cycles = self.cycles;
+        let mut entered = false;
+        let mut flushed = false;
+        loop {
+            if !self.running
+                || self.state != CpuState::Fetch
+                || self.instr_mode != InstructionMode::Normal
+                || self.pc & 3 != 0
+            {
+                break;
+            }
+            let remaining = budget - (self.cycles - start_cycles);
+            if remaining < 2 {
+                break;
+            }
+            // Most calls find no block and return to the interpreter, so look
+            // the block up before any register-block or IRQ work. Fetch
+            // translation never walks; a miss or a fault is the
+            // interpreter's next fetch.
+            let Some(pa) = self.sys.translate_without_walk(self.pc, 4, Access::Fetch) else {
+                break;
+            };
+            let Some((function, instructions, length, generation)) = self
+                .jit
+                .as_mut()
+                .unwrap()
+                .lookup_relaxed(&self.bus, self.pc, pa)
+            else {
+                break;
+            };
+            if !entered {
+                // A debugger write to the register block may move PC.
+                self.sync_from_register_block();
+                entered = true;
+                continue;
+            }
+            let output = self.irq_controller.borrow().irq_output();
+            self.irqc_line = output.valid;
+            self.irqc_number = output.number;
+            self.refresh_irq_input();
+            if self.accept_pending_irq() {
+                continue;
+            }
+            // SAFETY: lookup metadata stays allocated until the next lookup or
+            // reset; the native call below cannot mutate the JIT cache.
+            let items = unsafe { std::slice::from_raw_parts(instructions, length) };
+            let prefix = |idle: u64| {
+                let cycle_limit = remaining.min(u128::from(idle)) as u64;
+                let mut cycles = 0;
+                let mut limit = 0;
+                for item in items {
+                    let next = cycles + latency(item.instruction);
+                    if next > cycle_limit {
+                        break;
+                    }
+                    cycles = next;
+                    limit += 1;
+                }
+                limit
+            };
+            let limit = prefix(self.bus.native_idle_budget());
+            if limit < length && !flushed && self.bus.has_deferred_cycles() {
+                // Catch devices up at this boundary and open a fresh window,
+                // as the relaxed interpreter does when its window fills.
+                self.bus.flush_relaxed_devices();
+                flushed = true;
+                // The flush may have raised an IRQ: sample it first.
+                continue;
+            }
+            if limit == 0 {
+                break;
+            }
+            flushed = false;
+            let page = pa & !(RELAXED_PAGE - 1);
+            let mut context = BatchContext {
+                relaxed: true,
+                cpu: self,
+                instructions: items.as_ptr(),
+                executed: None,
+                deferred: 0,
+                stamp: Some(BatchStamp {
+                    fills: 0,
+                    units: [(generation, page), (0, 0)],
+                    unit_count: 1,
+                }),
+                panic: None,
+            };
+            let registers = self.reg.as_mut_ptr();
+            // SAFETY: generated code touches only this live register array and
+            // calls the memory helper, which reaches the CPU through `context`.
+            // `limit` is a prefix within the device window and run budget.
+            let next_pc = unsafe { function(registers, limit as u32, &mut context) };
+            if let Some(panic) = context.panic {
+                resume_unwind(panic);
+            }
+            let executed = context.executed.map_or(limit, |executed| executed as usize);
+            if executed == 0 {
+                break;
+            }
+            let cycles: u64 = items[..executed]
+                .iter()
+                .map(|item| latency(item.instruction))
+                .sum();
+            self.bus.defer_native_idle_cycles(cycles - context.deferred);
+            self.pc = next_pc;
+            self.cycles += u128::from(cycles);
+            self.running_cycles += u128::from(cycles);
+            self.instructions_executed += executed as u128;
+            let stats = &mut self.jit.as_mut().unwrap().stats;
+            stats.native_instructions += executed as u128;
+            stats.batched_instructions += executed as u64;
+            stats.native_batches += 1;
+        }
+        if entered {
+            self.sync_register_block();
+        }
+        self.cycles != start_cycles
+    }
+
     pub(super) fn run_jit_block(&mut self, budget: u128) -> bool {
         let start_cycles = self.cycles;
         // Consecutive batches stay in native registers: between them only
@@ -655,6 +966,7 @@ impl Cpu {
         }
         let registers = self.reg.as_mut_ptr();
         let mut context = BatchContext {
+            relaxed: false,
             cpu: self,
             instructions: items.as_ptr(),
             executed: None,
@@ -824,7 +1136,21 @@ unsafe extern "C" fn batch_memory(context: *mut BatchContext, index: u32, cycles
         let (base, offset, width, store) =
             memory_access(item.instruction).expect("batched memory instruction");
         let address = Cpu::add_signed(cpu.read_reg(usize::from(base)), offset);
-        if !cpu.bus.is_timing_insensitive_range(address, width) {
+        let physical = if context.relaxed {
+            let access = if store { Access::Write } else { Access::Read };
+            // TLB misses, faults and page-crossing accesses go to the
+            // interpreter, which walks the table or raises the exception.
+            match cpu.sys.translate_without_walk(address, width, access) {
+                Some(physical) => physical,
+                None => {
+                    context.executed = Some(index);
+                    return BATCH_STOP_BEFORE;
+                }
+            }
+        } else {
+            address
+        };
+        if !cpu.bus.is_timing_insensitive_range(physical, width) {
             context.executed = Some(index);
             return BATCH_STOP_BEFORE;
         }
@@ -840,7 +1166,8 @@ unsafe extern "C" fn batch_memory(context: *mut BatchContext, index: u32, cycles
         // The flush may have changed IRQC output (e.g. host input); the
         // interpreter would sample it at the next cycle, so return to Rust.
         let output = cpu.irq_controller.borrow().irq_output();
-        let irq_changed = output.valid != cpu.irqc_line || output.number != cpu.irqc_number;
+        let irq_changed =
+            !context.relaxed && (output.valid != cpu.irqc_line || output.number != cpu.irqc_number);
         let code_changed = store
             && !context.stamp.is_some_and(|stamp| {
                 stamp.units[..stamp.unit_count]

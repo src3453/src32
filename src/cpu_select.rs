@@ -19,6 +19,9 @@ pub enum CpuKind {
     Cached,
     CachedRelaxed,
     Jit,
+    /// Native blocks with block-boundary IRQ sampling and page-generation
+    /// invalidation; runs U mode too (doc/cpu-jit-design.md).
+    JitRelaxed,
     #[default]
     Pipelined,
 }
@@ -30,6 +33,7 @@ impl CpuKind {
             CpuKind::Cached => "cached",
             CpuKind::CachedRelaxed => "cached-relaxed",
             CpuKind::Jit => "jit",
+            CpuKind::JitRelaxed => "jit-relaxed",
             CpuKind::Pipelined => "pipeline",
         }
     }
@@ -49,9 +53,11 @@ impl FromStr for CpuKind {
             "cached-relaxed" => Ok(CpuKind::CachedRelaxed),
             "jit" if cfg!(feature = "jit") => Ok(CpuKind::Jit),
             "jit" => Err("CPU JIT requires a build with --features jit".into()),
+            "jit-relaxed" if cfg!(feature = "jit") => Ok(CpuKind::JitRelaxed),
+            "jit-relaxed" => Err("CPU JIT requires a build with --features jit".into()),
             "pipeline" | "pipelined" => Ok(CpuKind::Pipelined),
             _ => Err(format!(
-                "unknown CPU micro-architecture '{text}' (expected 'scalar', 'cached', 'cached-relaxed', 'jit' (feature required), or 'pipeline')"
+                "unknown CPU micro-architecture '{text}' (expected 'scalar', 'cached', 'cached-relaxed', 'jit', 'jit-relaxed' (feature required), or 'pipeline')"
             )),
         }
     }
@@ -193,7 +199,7 @@ pub fn split_cpu_arg(args: &[String]) -> Result<(Vec<String>, Option<CpuKind>), 
                 return Err("Duplicate --cpu".into());
             }
             let value = iter.next().ok_or(
-                "--cpu requires 'scalar', 'cached', 'cached-relaxed', 'jit' (feature required), or 'pipeline'",
+                "--cpu requires 'scalar', 'cached', 'cached-relaxed', 'jit', 'jit-relaxed' (feature required), or 'pipeline'",
             )?;
             selected = Some(value.parse::<CpuKind>()?);
         } else if let Some(value) = arg.strip_prefix("--cpu=") {
@@ -338,10 +344,14 @@ impl AnyCpu {
                 cpu.relaxed_devices = true;
                 AnyCpu::Cached(cpu)
             }
-            CpuKind::Jit => {
+            CpuKind::Jit | CpuKind::JitRelaxed => {
                 #[cfg(feature = "jit")]
                 {
-                    AnyCpu::Jit(Cpu::new_jit(bus, _jit_block_size))
+                    AnyCpu::Jit(Cpu::new_jit(
+                        bus,
+                        _jit_block_size,
+                        kind == CpuKind::JitRelaxed,
+                    ))
                 }
                 #[cfg(not(feature = "jit"))]
                 {
@@ -362,7 +372,13 @@ impl AnyCpu {
                     CpuKind::Cached
                 }
             }
-            AnyCpu::Jit(_) => CpuKind::Jit,
+            AnyCpu::Jit(cpu) => {
+                if cpu.jit_relaxed() {
+                    CpuKind::JitRelaxed
+                } else {
+                    CpuKind::Jit
+                }
+            }
             AnyCpu::Pipelined(_) => CpuKind::Pipelined,
         }
     }

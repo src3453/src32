@@ -188,7 +188,7 @@ fn main() {
     cpt32::init_logging();
 
     let args: Vec<String> = env::args().skip(1).collect();
-    let path = args.first().expect("usage: src32_testbench PROGRAM.bin [expected] [--allow-running] [--music-stream PATH] [--frames N] [--irq-drain-cycles N] [--profile-cpu] [--skip-render-checks] [--expect-mem-u8 ADDRESS=VALUE] [--expect-final-mem-u8 ADDRESS=VALUE] [--type FRAME=TEXT] [--uart-rx FRAME=PATH] [--dump-uart PATH] [--uart-tcp 127.0.0.1:PORT] [--key FRAME:USAGE:0|1] [--pad FRAME:SLOT:connect|disconnect|button:N:0|1|axis:N:V|trigger:N:V] [--mouse FRAME:button:N:0|1|pos:X:Y|rel:DX:DY|wheel:V:H] [--dump-pcg] [--dump-audio PATH] [--expect-pixel X:Y=0xRRGGBB] [--dump-framebuffer PATH.ppm] [--cpu scalar|cached|cached-relaxed|jit|pipeline]");
+    let path = args.first().expect("usage: src32_testbench PROGRAM.bin [expected] [--allow-running] [--music-stream PATH] [--frames N] [--irq-drain-cycles N] [--profile-cpu] [--skip-render-checks] [--expect-mem-u8 ADDRESS=VALUE] [--expect-final-mem-u8 ADDRESS=VALUE] [--type FRAME=TEXT] [--uart-rx FRAME=PATH] [--dump-uart PATH] [--uart-tcp 127.0.0.1:PORT] [--key FRAME:USAGE:0|1] [--pad FRAME:SLOT:connect|disconnect|button:N:0|1|axis:N:V|trigger:N:V] [--mouse FRAME:button:N:0|1|pos:X:Y|rel:DX:DY|wheel:V:H] [--dump-pcg] [--dump-audio PATH] [--expect-pixel X:Y=0xRRGGBB] [--dump-framebuffer PATH.ppm] [--cpu scalar|cached|cached-relaxed|jit|jit-relaxed|pipeline]");
     let (args, cli_cpu) = split_cpu_arg(&args).expect("invalid --cpu option");
     let cpu_kind =
         resolve_cpu_kind(cli_cpu, Path::new("config.yaml")).expect("Invalid CPU configuration");
@@ -597,6 +597,12 @@ fn main() {
     if let Some(stats) = cpu.jit_stats() {
         println!("CPU JIT: {stats:?}");
     }
+    println!(
+        "CPU cycles: running={} spin_skipped={} instructions={}",
+        cpu.running_cycles(),
+        cpu.spin_skipped_cycles(),
+        cpu.instructions_executed()
+    );
     if dump_pcg {
         println!("PCG SCREEN BEGIN");
         for line in pcg_screen(&mut cpu) {

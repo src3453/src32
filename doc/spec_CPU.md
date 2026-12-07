@@ -141,6 +141,39 @@ while active block/code-byte counts describe the current cache.
 This is an experimental implementation, with no guaranteed speedup over Cached.
 See `doc/cpu-jit-design.md` for validation and measurement details.
 
+### Experimental relaxed JIT (`jit-relaxed`)
+
+`--cpu jit-relaxed` (YAML `cpu.microarchitecture: jit-relaxed`, same feature)
+uses the batch functions above with a looser contract, in supervisor **and
+user** mode:
+
+- IRQ inputs are sampled, and a pending enabled IRQ is accepted, only between
+  native blocks (and at every interpreted instruction as in `cached-relaxed`).
+  An IRQ that becomes pending inside a block is taken after the block, at most
+  one block (≤ `cpu.jit_block_size` instructions) later than Cached would take
+  it. Memory accesses inside a block do not stop it when IRQC output changes.
+- A block is keyed by its virtual start PC and the physical address of that
+  PC, never crosses a 4 KiB physical page, and stays valid while the RAM
+  generation of that page is unchanged. It does not depend on the Cached decode
+  cache, so cold fetches inside native blocks have no bus side effects. A store
+  that changes the block's own page ends the block after the store; other
+  blocks on a changed page are rebuilt at their next dispatch.
+- Fetch and data addresses in user mode are translated with the regions
+  (Extension P) or a TLB hit (Extension V) without a table walk. A TLB miss, a
+  page-crossing access, a denied access, or an access outside one
+  timing-insensitive device stops the block before that instruction, which the
+  interpreter then executes (walking the table or raising the precise fault).
+- Blocks still fit the run budget and the idle device window, so known timer
+  deadlines and run-budget exits are unchanged; instruction semantics, cycle
+  costs (1/3/16) and CPUID are those of Cached. Unsupported instructions
+  (SYSCALL, MFSR/MTSR, IRET, HALT, Short mode, …) and MMIO run in the
+  interpreter between blocks.
+
+A block start is compiled after 128 visits counted in a direct-mapped table
+whose counts are halved every 2^18 counted visits, so only currently hot code
+is compiled. Up to 8192 blocks/definitions are kept before the module is
+reset. `jit` keeps its stricter per-instruction contract for comparison.
+
 ## 1.3 Host CPU execution policies
 
 These policies govern CPU scheduling in the GUI host loop; they do not change

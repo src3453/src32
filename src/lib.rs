@@ -62,6 +62,13 @@ pub mod devices {
     }
 }
 
+/// The configured level, except that Cranelift (CPU JIT) logs only warnings:
+/// at INFO it formats every compiled function's IR, which dominated JIT
+/// compile time. `RUST_LOG` can still enable it.
+fn default_directives(level: tracing_subscriber::filter::LevelFilter) -> String {
+    format!("{level},cranelift_jit=warn,cranelift_codegen=warn,cranelift_frontend=warn")
+}
+
 /// Initialize the process-wide tracing subscriber for command-line binaries.
 /// `RUST_LOG` takes precedence over the `logging.level` value in config.yaml.
 pub fn init_logging() {
@@ -79,15 +86,15 @@ pub fn init_logging() {
             Ok(filter) => filter,
             Err(error) => {
                 env_warning = Some(error.to_string());
-                tracing_subscriber::EnvFilter::new(default_level.to_string())
+                tracing_subscriber::EnvFilter::new(default_directives(default_level))
             }
         },
         Err(std::env::VarError::NotPresent) => {
-            tracing_subscriber::EnvFilter::new(default_level.to_string())
+            tracing_subscriber::EnvFilter::new(default_directives(default_level))
         }
         Err(error) => {
             env_warning = Some(error.to_string());
-            tracing_subscriber::EnvFilter::new(default_level.to_string())
+            tracing_subscriber::EnvFilter::new(default_directives(default_level))
         }
     };
 
