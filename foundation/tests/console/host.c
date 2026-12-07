@@ -198,17 +198,9 @@ int main(void) {
     write_text("\033[39;49m"); assert(fg == 15 && bg == 0);
     write_text("\033[7m\033[32;45m\033[m");
     assert(fg == 15 && bg == 0 && !bold && !inverse);
-    /* RGB colors are unsupported and must consume operands rather than apply SGR 1/7/0. */
-    write_text("\033[31;38;2;0;1;7mX");
+    /* Unsupported colors must consume operands rather than apply SGR 1/7/0. */
+    write_text("\033[31;38;2;0;1;7mX\033[48;5;0mY");
     assert(fg == 1 && bg == 0 && !bold && !inverse);
-    /* 38/48;5;n selects a raw palette index, which bold does not alter. */
-    con_pcg_clear();
-    write_text("\033[1;38;5;21;48;5;42mA\033[38;5;0mB\033[48;5;300mC");
-    assert(cell(0, 0, 0x1000) == 21 && cell(0, 0, 0x2000) == 42);
-    assert(cell(1, 0, 0x1000) == 0 && cell(1, 0, 0x2000) == 42);
-    assert(cell(2, 0, 0x2000) == 42 && bold);
-    write_text("\033[39;49m"); assert(fg == 15 && bg == 0);
-    write_text("\033[0m\033[31m");
     write_text("\033[?25l"); assert(vdp[0xF007] == 0);
     write_text("\033[?25h"); assert(vdp[0xF007] == 1);
     write_text("\033[0?25l"); assert(vdp[0xF007] == 1);

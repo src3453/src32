@@ -1,6 +1,7 @@
-/* color [-b BG] [FG]: sets the console text colors by palette index (0-255)
- * with SGR 38;5;n / 48;5;n. Sent through the CONSOLE role, so it applies even
- * when STDOUT is redirected. No arguments restores the defaults (SGR 0). */
+/* color [-b BG] [FG]: sets the console text colors by ANSI color number
+ * (0-7 normal, 8-15 bright) with SGR 30-37/90-97 and 40-47/100-107. Sent
+ * through the CONSOLE role, so it applies even when STDOUT is redirected.
+ * No arguments restores the defaults (SGR 0). */
 #include "cmd.h"
 
 static int equal(const char *a, const char *b) {
@@ -8,12 +9,12 @@ static int equal(const char *a, const char *b) {
     return *a == *b;
 }
 
-/* Decimal 0-255 only. */
+/* Decimal 0-15 only. */
 static int parse_index(const char *s, uint32_t *out) {
     uint32_t v = 0, n = 0;
     for (; *s >= '0' && *s <= '9'; ++s, ++n) {
         v = v * 10u + (uint32_t)(*s - '0');
-        if (v > 255u)
+        if (v > 15u)
             return 0;
     }
     if (*s || !n)
@@ -22,21 +23,14 @@ static int parse_index(const char *s, uint32_t *out) {
     return 1;
 }
 
-static char *put_dec(char *p, uint32_t v) {
-    if (v >= 100u) *p++ = (char)('0' + v / 100u);
-    if (v >= 10u) *p++ = (char)('0' + v / 10u % 10u);
-    *p++ = (char)('0' + v % 10u);
-    return p;
-}
-
-static char *put_sgr(char *p, uint32_t base, uint32_t index) {
+static char *put_sgr(char *p, uint32_t base, uint32_t color) {
+    uint32_t code = color < 8u ? base + color : base + 60u + color - 8u;
     if (p[-1] != '[')
         *p++ = ';';
-    p = put_dec(p, base);
-    *p++ = ';';
-    *p++ = '5';
-    *p++ = ';';
-    return put_dec(p, index);
+    if (code >= 100u) *p++ = (char)('0' + code / 100u);
+    *p++ = (char)('0' + code / 10u % 10u);
+    *p++ = (char)('0' + code % 10u);
+    return p;
 }
 
 #define USAGE "color [-b BG] [FG]"
@@ -63,8 +57,8 @@ static int32_t color(uint32_t argc) {
     *p++ = '[';
     if (!has_fg && !has_bg)
         *p++ = '0';
-    if (has_fg) p = put_sgr(p, 38, fg);
-    if (has_bg) p = put_sgr(p, 48, bg);
+    if (has_fg) p = put_sgr(p, 30, fg);
+    if (has_bg) p = put_sgr(p, 40, bg);
     *p++ = 'm';
     *p = 0;
     fnd_status status = fnd_con_write(text);
