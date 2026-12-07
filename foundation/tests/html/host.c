@@ -95,6 +95,15 @@ static void test_entities(void) {
     CHECK(html_attr_get(&doc, 1, "href") && !strcmp(html_attr_get(&doc, 1, "href"), "x"));
 }
 
+static void test_plain_text(void) {
+    const char *src = "a <b> &amp;\n  c\n";
+    CHECK(html_parse_text(&doc, arena, sizeof arena, src, (uint32_t)strlen(src)) == 3);
+    CHECK(!strcmp(dump(), "pre(\"a <b> &amp;\\n  c\\n\")"));
+    lay.items = items, lay.cap = 4096, lay.text = ltext, lay.textcap = sizeof ltext;
+    html_layout_page(&doc, &metrics, 320, &lay);
+    CHECK(find_text("a <b> &amp;") != 0 && find_text("  c") != 0);
+}
+
 static void test_title_and_overflow(void) {
     char t[64];
     parse("<title>  A\n  title \t</title><p>x");
@@ -273,6 +282,7 @@ int main(void) {
     init_metrics();
     test_parser();
     test_entities();
+    test_plain_text();
     test_title_and_overflow();
     test_layout_basic();
     test_layout_japanese();

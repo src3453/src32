@@ -25,3 +25,13 @@ metadata:
 - 日本語: 全角はどの文字の間でも改行できる。行頭禁則は「前の行に残す」（1 文字はみ出す）方式。
 - 落とし穴: `put_piece` で語を既存の項目に足すとき、増やすのは **バイト数**（空白 1 byte）で、ピクセル幅ではない（最初に取り違えて `len` が壊れた）。
 - 未実装: CSS、画像、フォーム送信、`rowspan`、スクリプト。
+
+## ブラウザ `browse`（`foundation/bin/browse.c`、同日追加）
+
+- ウィンドウは `gui_cmd` を `GUIS_EXEC` で直接送って描く（libgui の WAL を import しない）。l3p を import し、libhtml・libhttp・cnet.c はリンク。`heap=0x80000`（`fnd_mem_alloc` で本文・文書木・表示項目を確保）、スタック 0x8000。
+- テストは `foundation/tests/browse`。`BROWSE_DUMP=x.ppm` でスクリーンショットを残せる。ウィンドウのクライアント領域は (20, 30)。
+- ツール: Bash ツールの heredoc では `\n` が `
+` に減る。テストに `'...\n'` を書くときは Python から `chr(92)` で書く（`--type` に本物の改行が渡ると "no key for '
+'" で落ちる）。
+- LLVM 22.1.8 の Windows 版には lld がない。ホストのテストは `-fuse-ld=link`（test_html.py が自動で付ける）。
+- 未実装: スタートメニューへの登録（desktop のテストがピクセル位置に依存するので触っていない）、CSS、画像、フォーム、`#fragment`。

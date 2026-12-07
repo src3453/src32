@@ -82,7 +82,7 @@ DISK_INODES = 512  # /usr/sdk alone has about 200 files
 MODE_EXEC = 0x003D  # owner RWX, other RX (doc/spec_FS2.md §8): /bin and /lib
 
 COMMANDS = ["cat", "clear", "color", "cp", "echo", "free", "hex", "keymap", "ls", "mkdir", "mode", "mv", "ps", "pwd", "rm", "rmdir", "top",
-            "tree", "uname", "tinybasic", "pika", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "http", "netfs", "desktop", "calc", "about", "terminal", "files", "waxinfo", "objview", "edit", "disasm", "hexdump", "more", "less"]
+            "tree", "uname", "tinybasic", "pika", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "http", "browse", "netfs", "desktop", "calc", "about", "terminal", "files", "waxinfo", "objview", "edit", "disasm", "hexdump", "more", "less"]
 # The C development tools (doc/spec_Foundation_cc.md), built by their own
 # scripts: cc (lib/cc/build.py, with /usr/sdk) and asm (tools/solc-rs, which
 # needs the Rust toolchain; skipped with a message without it).
@@ -110,7 +110,7 @@ CNET_COMMANDS = {"cnet"}
 L3P_DIR = FOUNDATION / "lib/l3p"
 # Commands that import /lib/l3p.1.wal (libl3p) as well as fnd. They link lib/cnet/cnet.c in for the
 # address helpers instead of importing cnet: fnd + cnet + l3p would exceed the 8 regions of a process.
-L3P_COMMANDS = {"telnet", "ssh", "http", "netfs"}
+L3P_COMMANDS = {"telnet", "ssh", "http", "browse", "netfs"}
 # Commands that import /lib/pika.1.wal (libpika) as well as fnd.
 PIKA_COMMANDS = {"pika"}
 # Commands that import /lib/stb.1.wal (libstb) as well as fnd.
@@ -526,14 +526,17 @@ def main(argv=None):
             sources.append(ROOT / "sdk/cpt32/src/sgub.c")
         if name in L3P_COMMANDS:
             sources.append(CNET_DIR / "cnet.c")
-        if name == "http":
+        if name in ("http", "browse"):
             sources.append(FOUNDATION / "lib/http/http.c")
+        if name == "browse": # libhtml is linked in (pure computation), not imported
+            sources.append(FOUNDATION / "lib/html/html.c")
         if name == "edit":
             sources += [EDITOR_DIR / "buffer.c", EDITOR_DIR / "syntax.c"]
         program_jobs.append(pool.submit(program, sources,
                                         root / "bin" / f"{name}.wax", args, f"foundation.{name}", fnd, *libs,
                                         stack=0x20000 if name in PIKA_COMMANDS else 0x10000 if name in STB_COMMANDS else
-                                        0x8000 if name in TCON_COMMANDS else STACK,
+                                        0x8000 if name in TCON_COMMANDS or name == "browse" else STACK,
+                                        heap=0x80000 if name == "browse" else 0,
                                         # libstb.h needs <stdlib.h> for size_t in a program without a libc.
                                         extra=("-I", str(FOUNDATION / "include/stb-nolibc")) if name in STB_COMMANDS else
                                         ("-I", str(EDITOR_DIR)) if name in TCON_COMMANDS else ()))

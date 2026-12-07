@@ -524,8 +524,8 @@ static uint32_t start_tag(parser *p, const char *s, uint32_t n, uint32_t i) {
     return i;
 }
 
-int32_t html_parse(html_doc *d, void *mem, uint32_t size, const char *src, uint32_t len) {
-    if (!d || !mem || size < 1024 || (!src && len)) return -1;
+static int32_t init_doc(html_doc *d, void *mem, uint32_t size) {
+    if (!d || !mem || size < 1024) return -1;
     uint32_t nodes = (size / 10 * 3) / (uint32_t)sizeof(html_node), attrs = (size / 10 * 2) / (uint32_t)sizeof(html_attr);
     char *base = (char *)mem;
     d->nodes = (html_node *)base;
@@ -536,6 +536,20 @@ int32_t html_parse(html_doc *d, void *mem, uint32_t size, const char *src, uint3
     d->nnodes = d->nattrs = d->ntext = 0;
     d->overflow = 0;
     node_new(d, HTML_N_DOC, 0);
+    return 0;
+}
+
+int32_t html_parse_text(html_doc *d, void *mem, uint32_t size, const char *src, uint32_t len) {
+    if (init_doc(d, mem, size) < 0 || (!src && len)) return -1;
+    uint32_t pre = node_new(d, HTML_N_ELEMENT, HTML_T_PRE);
+    if (pre == HTML_NONE) return (int32_t)d->nnodes;
+    append_child(d, 0, pre);
+    tree_text(d, pre, src, len, 0);
+    return (int32_t)d->nnodes;
+}
+
+int32_t html_parse(html_doc *d, void *mem, uint32_t size, const char *src, uint32_t len) {
+    if (init_doc(d, mem, size) < 0 || (!src && len)) return -1;
     parser p;
     p.d = d;
     p.sp = 1;

@@ -66,6 +66,9 @@ typedef struct html_doc {
  * (>= 1) or a negative value for bad arguments. A full arena sets doc->overflow and keeps what fits. */
 int32_t html_parse(html_doc *doc, void *mem, uint32_t size, const char *src, uint32_t len);
 
+/* Makes a document of one <pre> holding the bytes as they are (text/plain). Same arena rules as html_parse. */
+int32_t html_parse_text(html_doc *doc, void *mem, uint32_t size, const char *src, uint32_t len);
+
 /* The value of attribute name (lower case) of element node, a NUL-terminated string in the arena, or 0. */
 const char *html_attr_get(const html_doc *doc, uint32_t node, const char *name);
 /* The text of the first <title>, whitespace collapsed, NUL terminated, into out (cap >= 1). Returns its length. */
