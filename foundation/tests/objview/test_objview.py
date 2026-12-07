@@ -108,6 +108,11 @@ class ObjviewTests(unittest.TestCase):
         self.assertEqual(size, (320, 240))
         self.assert_crate(pixels)
 
+    def test_flat_shading_option(self):
+        _, size, pixels = self.run_shell((30, 'objview -f -n /crate.obj\n'), frames=400)
+        self.assertEqual(size, (320, 240))
+        self.assert_crate(pixels)
+
     def test_high_resolution(self):
         _, size, pixels = self.run_shell((30, 'objview -h -n /crate.obj\\n'), frames=500)
         self.assertEqual(size, (640, 480))

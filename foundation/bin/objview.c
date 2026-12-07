@@ -1,4 +1,4 @@
-/* objview [-h] [-s] [-n] file.obj: shows a Wavefront OBJ model on /dev/vpu
+/* objview [-h] [-s] [-f] [-n] file.obj: shows a Wavefront OBJ model on /dev/vpu
  * (doc/spec_Foundation_shell.md §10.3). The file is read by the WAL "obj"
  * (libobj: Kd and map_Kd materials); texture images are decoded by stb_image
  * from the WAL "stb".
@@ -7,6 +7,7 @@
  * three matrices and one DRAW_MODEL in a single write.
  * The console is switched to a matching screen size while the model is shown.
  *   -h  640x480      -s  smooth normals when the file has none      -n  no spin
+ *   -f  start with flat shading (g switches while viewing)
  */
 #include "cmd.h"
 #include <foundation/keyboard.h>
@@ -14,7 +15,7 @@
 #include <foundation/libstb.h>
 #include <foundation/vpu.h>
 
-#define USAGE "objview [-h] [-s] [-n] file.obj"
+#define USAGE "objview [-h] [-s] [-f] [-n] file.obj"
 #define MAX_TRIANGLES 18000u /* MODEL_UPLOAD is at most 3 + 512 Ki words */
 #define MAX_MATERIALS 64u
 #define TEXTURE_LIMIT 256 /* larger images are scaled down */
@@ -387,9 +388,9 @@ static int held(const fnd_keyboard *keys, uint32_t usage) {
 
 /* Arrows turn, + and - zoom, space starts and stops the spin, g changes between
  * Gouraud and flat shading, r resets, q or Esc quits. */
-static fnd_status view_loop(int spin) {
+static fnd_status view_loop(int spin, int flat) {
     float yaw = 0.6f, pitch = 0.4f, distance = 3.0f;
-    uint32_t mode = 2u; /* GOURAUD */
+    uint32_t mode = flat ? 1u : 2u; /* FLAT or GOURAUD */
     int dirty = 1;
     for (;;) {
         fnd_key_t key;
@@ -440,11 +441,12 @@ static fnd_status console_display(uint32_t op, uint32_t mode, uint32_t *old) {
 static int32_t objview(uint32_t argc) {
     const char *path = 0;
     uint32_t high = 0;
-    int smooth = 0, spin = 1;
+    int smooth = 0, spin = 1, flat = 0;
     for (uint32_t i = 1; i < argc; ++i) {
         const char *a = fnd_argv(i);
         if (equal(a, "-h")) high = 1u;
         else if (equal(a, "-s")) smooth = 1;
+        else if (equal(a, "-f")) flat = 1;
         else if (equal(a, "-n")) spin = 0;
         else if (a[0] == '-' || path) return cmd_usage(USAGE);
         else path = a;
@@ -500,7 +502,7 @@ static int32_t objview(uint32_t argc) {
             int restore = console_display(FND_CON_GET_DISPLAY, 0, &old) == FND_OK &&
                           console_display(FND_CON_SET_DISPLAY, high ? FND_CON_DISPLAY_8X16 : FND_CON_DISPLAY_40, 0) ==
                               FND_OK;
-            status = view_loop(spin);
+            status = view_loop(spin, flat);
             if (restore) (void)console_display(FND_CON_SET_DISPLAY, old, 0);
         }
     }

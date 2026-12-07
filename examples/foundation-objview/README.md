@@ -13,7 +13,7 @@ python foundation/run.py --root target/objview-sample
 
 ```
 objview /crate.obj
-objview -h -s /torus.obj
+objview -h -s -f /torus.obj
 ```
 
 検証は `python -m unittest discover -s foundation/tests/objview -v`（`FND_MM=nommu` でも）。
