@@ -29,7 +29,7 @@ is what a CPU without Extension V runs; otherwise it uses virtual memory when
 CPUID reports V (doc/foundation_vm_plan.md).
 
 Outputs:
-  root/           /bin/*.wax (the shell and the commands), /lib/fnd.1.wal, /lib/lzma.1.wal, /lib/rle.1.wal, /lib/code.1.wal, /lib/crypt.1.wal, /lib/sgc.1.wal, /lib/gui.1.wal, /lib/cnet.1.wal, /lib/l3p.1.wal, /lib/pika.1.wal, /lib/stb.1.wal, /lib/obj.1.wal and /lib/tcon.1.wal
+  root/           /bin/*.wax (the shell and the commands), /lib/fnd.1.wal, /lib/lzma.1.wal, /lib/rle.1.wal, /lib/code.1.wal, /lib/crypt.1.wal, /lib/sgc.1.wal, /lib/gui.1.wal, /lib/cnet.1.wal, /lib/l3p.1.wal, /lib/pika.1.wal, /lib/stb.1.wal, /lib/obj.1.wal, /lib/tcon.1.wal and /lib/html.1.wal
   foundation.wax  kernel + module-only FNDBOOT as a block at 0x200000; the host
                   loads it directly (§11 without stage1) and fs mounts IDC slot 0 as "/"
   kernel.bin      kernel raw image for 0x00010000, entered by stage1
@@ -82,7 +82,7 @@ DISK_INODES = 512  # /usr/sdk alone has about 200 files
 MODE_EXEC = 0x003D  # owner RWX, other RX (doc/spec_FS2.md §8): /bin and /lib
 
 COMMANDS = ["cat", "clear", "color", "cp", "echo", "free", "hex", "keymap", "ls", "mkdir", "mode", "mv", "ps", "pwd", "rm", "rmdir", "top",
-            "tree", "uname", "tinybasic", "pika", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "netfs", "desktop", "calc", "about", "terminal", "files", "waxinfo", "objview", "edit", "disasm", "hexdump", "more", "less"]
+            "tree", "uname", "tinybasic", "pika", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "http", "netfs", "desktop", "calc", "about", "terminal", "files", "waxinfo", "objview", "edit", "disasm", "hexdump", "more", "less"]
 # The C development tools (doc/spec_Foundation_cc.md), built by their own
 # scripts: cc (lib/cc/build.py, with /usr/sdk) and asm (tools/solc-rs, which
 # needs the Rust toolchain; skipped with a message without it).
@@ -110,7 +110,7 @@ CNET_COMMANDS = {"cnet"}
 L3P_DIR = FOUNDATION / "lib/l3p"
 # Commands that import /lib/l3p.1.wal (libl3p) as well as fnd. They link lib/cnet/cnet.c in for the
 # address helpers instead of importing cnet: fnd + cnet + l3p would exceed the 8 regions of a process.
-L3P_COMMANDS = {"telnet", "ssh", "netfs"}
+L3P_COMMANDS = {"telnet", "ssh", "http", "netfs"}
 # Commands that import /lib/pika.1.wal (libpika) as well as fnd.
 PIKA_COMMANDS = {"pika"}
 # Commands that import /lib/stb.1.wal (libstb) as well as fnd.
@@ -122,7 +122,7 @@ TCON_COMMANDS = {"edit", "hex"}
 TCON_DIR = FOUNDATION / "lib/tcon"
 EDITOR_DIR = FOUNDATION / "editor"
 # Optional WALs under /lib (fnd is always built). Selected with --libs.
-LIBS = ["lzma", "rle", "code", "crypt", "sgc", "gui", "cnet", "l3p", "pika", "stb", "obj", "tcon"]
+LIBS = ["lzma", "rle", "code", "crypt", "sgc", "gui", "cnet", "l3p", "pika", "stb", "obj", "tcon", "html"]
 RLE_DIR = FOUNDATION / "lib/rle"
 CODE_DIR = FOUNDATION / "lib/code"
 CRYPT_DIR = FOUNDATION / "lib/crypt"
@@ -508,6 +508,11 @@ def main(argv=None):
     tcon_spec.loader.exec_module(tcon_build)
     tcon_job = pool.submit(tcon_build.build, out / "tcon", fnd, args.clang, args.optimization,
                            run=cached_run) if "tcon" in libs else None
+    # /lib/html.1.wal: libhtml (lib/html, WAL "html" 1.0), the HTML parser and layout engine; it imports nothing.
+    html_spec = importlib.util.spec_from_file_location("html_build", FOUNDATION / "lib/html/build.py")
+    html_build = importlib.util.module_from_spec(html_spec)
+    html_spec.loader.exec_module(html_build)
+    html_job = pool.submit(html_build.build, out / "html", args.clang, args.optimization, run=cached_run) if "html" in libs else None
     program_jobs = [pool.submit(program, [FOUNDATION / "shell/shell.c"], root / "bin/shell.wax", args,
                                 "foundation.shell", fnd)]
     # The commands that import libsgc go last, so the others start while it builds.
@@ -521,6 +526,8 @@ def main(argv=None):
             sources.append(ROOT / "sdk/cpt32/src/sgub.c")
         if name in L3P_COMMANDS:
             sources.append(CNET_DIR / "cnet.c")
+        if name == "http":
+            sources.append(FOUNDATION / "lib/http/http.c")
         if name == "edit":
             sources += [EDITOR_DIR / "buffer.c", EDITOR_DIR / "syntax.c"]
         program_jobs.append(pool.submit(program, sources,
@@ -532,7 +539,8 @@ def main(argv=None):
                                         ("-I", str(EDITOR_DIR)) if name in TCON_COMMANDS else ()))
     for name, job in (("lzma", lzma_job), ("sgc", sgc_job), ("rle", rle_job), ("code", code_job),
                       ("crypt", crypt_job), ("gui", gui_job), ("cnet", cnet_job), ("l3p", l3p_job),
-                      ("pika", pika_job), ("stb", stb_job), ("obj", obj_job), ("tcon", tcon_job)):
+                      ("pika", pika_job), ("stb", stb_job), ("obj", obj_job), ("tcon", tcon_job),
+                      ("html", html_job)):
         if job is not None:
             shutil.copyfile(job.result(), root / f"lib/{name}.1.wal")
     if tools:

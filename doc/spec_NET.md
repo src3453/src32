@@ -64,7 +64,7 @@ Foundation のシェルは `!` を特別扱いしないので、引用符なし�
 | NET `0xFFFF` | 予約 |
 | NODE `0x0000` | 未割当／不定。送信元にも宛先にも使わない（プローブ中の送信元を除く） |
 | NODE `0x0001–0xFEFF` | 通常のノード番号（動的取得の対象） |
-| NODE `0xFF00–0xFFFE` | 予約。将来のルータ、ブリッジ、サーバなど既知の役割用（§9）。割り当て済み: `0xFF01` TCP ブリッジ（[spec_NET_bridge.md](spec_NET_bridge.md)）、`0xFF02` CFP サーバー（[spec_NET_FP.md](spec_NET_FP.md)）、`0xFF03` L3P のストアアンドフォワード中継ノード（[spec_NET_L3P.md](spec_NET_L3P.md) §8） |
+| NODE `0xFF00–0xFFFE` | 予約。将来のルータ、ブリッジ、サーバなど既知の役割用（§9）。割り当て済み: `0xFF01` TCP ブリッジ（[spec_NET_bridge.md](spec_NET_bridge.md)）、`0xFF02` CFP サーバー（[spec_NET_FP.md](spec_NET_FP.md)）、`0xFF04` HTTP ブリッジ（[spec_NET_http.md](spec_NET_http.md)）、`0xFF03` L3P のストアアンドフォワード中継ノード（[spec_NET_L3P.md](spec_NET_L3P.md) §8） |
 | NODE `0xFFFF` | ブロードキャスト（同一セグメント内） |
 
 ソケット番号は 8 bit です。文字列表記（`NET.NODE:SOCK`）では常に 10 進（0–255）で書きます。

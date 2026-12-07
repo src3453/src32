@@ -1,0 +1,8 @@
+# WAL ABI 1.0 of libhtml (foundation/include/foundation/libhtml.h). Pure computation: no imports.
+html_parse fn(ptr,ptr,u32,ptr,u32)->i32
+html_attr_get fn(ptr,u32,ptr)->ptr
+html_title fn(ptr,ptr,u32)->u32
+html_dump fn(ptr,ptr,u32)->u32
+html_layout_page fn(ptr,ptr,i32,ptr)->i32
+html_hit fn(ptr,i32,i32)->u32
+html_emit fn(ptr,ptr,ptr,i32,i32,ptr,u32,ptr,u32,ptr)->u32
