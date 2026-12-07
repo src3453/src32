@@ -53,6 +53,8 @@ class ConsoleGuestTests(unittest.TestCase):
         # Keep the shell prompt away from the rows inspected below.
         edge += '\x1b[0m\x1b[15;1H'
         volume.put('/edge.txt', edge.encode(), mode=0x3D)
+        # Not JIS X 0208: only the whole BMP loaded from /lib/unifont.lzma has these.
+        volume.put('/bmp.txt', '[2J[H[31;44m한é[0m'.encode(), mode=0x3D)
         volume.put('/scroll.txt', b'row\n' * 46, mode=0x3D)
         cls.disk = bytes(volume.img)
 
@@ -197,6 +199,21 @@ class ConsoleGuestTests(unittest.TestCase):
         self.run_console('mode 80\\n', 'cat /wide.txt\\n',
                          final=[(0x10000000, ord('?')), (0x10000001, ord('?')), (0x10000002, ord('a')),
                                 (0x10001000, 32), (0x10001001, 32)])
+
+    def test_whole_bmp_from_disk_in_8x16(self):
+        rom = (ROOT / 'assets/unifont-bmp.chr').read_bytes()
+        pixels = []
+        for index, unit in enumerate('한é'):
+            glyph = rom[ord(unit) * 32:ord(unit) * 32 + 32]
+            x, y = next((x, y) for y in range(16) for x in range(16)
+                        if glyph[y * 2 + x // 8] & (0x80 >> x % 8))
+            pixels.append((index * 16 + x, y, 0xAA0000))
+        # U+D55C and U+00E9 as pairs of cells (MSB then LSB), also in the font area itself.
+        cells = [(0x10000000, 0xD5), (0x10000001, 0x5C), (0x10000002, 0x00), (0x10000003, 0xE9),
+                 (0x10001000, 32 | 0x40), (0x10001001, 32 | 0x80), (0x10001002, 32 | 0x40),
+                 (0x10001003, 32 | 0x80)]
+        cells += [(0x10200000 + 0xD55C * 32 + i, rom[0xD55C * 32 + i]) for i in range(32)]
+        self.run_console('mode 8x16\\n', 'cat /bmp.txt\\n', final=cells, pixels=pixels)
 
     def test_mixed_width_line_ends_in_8x16(self):
         cells = [(0x8000F003, 3)]

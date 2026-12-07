@@ -414,8 +414,12 @@ def main(argv=None):
         console_options = ["-D", "FND_CON_TANG", "-I",
                            str(tang_font.write_header(out / "console/con_tang_font.h").parent)]
     else:
-        console_sources.append(services / "console/con_wide.c")
-        console_options = ["-I", str(wide_font.write_header(out / "console/con_wide_font.h").parent)]
+        console_sources += [services / "console/con_wide.c", services / "console/con_wide_disk.c",
+                            LZMA_DIR / "vendor/LzmaDec.c"]
+        console_options = ["-I", str(wide_font.write_header(out / "console/con_wide_font.h").parent),
+                           "-D", "CON_WIDE_DISK", "-D", "Z7_ST", "-I", str(LZMA_DIR / "vendor"),
+                           "-I", str(LZMA_DIR / "compat")]
+        wide_font.write_lzma_blocks(root / "lib/unifont.lzb")
     specs = [
         dict(name="console", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
              grants=console_grants(tang=fpga, uart_only=uart_only),

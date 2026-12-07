@@ -7,6 +7,7 @@ Output: a C header with `con_wide_runs` (start << 16 | count, ascending, merged)
 `con_wide_glyphs` (32 bytes per code unit in run order, big-endian words).
 """
 import argparse
+import lzma
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -56,6 +57,48 @@ def write_header(path):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(header_text(), encoding="utf-8")
+    return path
+
+
+BLOCK_UNITS = 1024  # code units per block (32 KiB of glyphs)
+
+
+def lzma_blocks(rom=UNIFONT):
+    """The whole BMP ROM as the console's lazily loaded block file (/lib/unifont.lzb).
+
+    Big-endian: "UFB1", the block count, then per block the file offset and size of its
+    LZMA-Alone stream (size 0: the block is all blank), then the streams. Each block holds
+    BLOCK_UNITS glyphs, so the console decodes only the ones whose characters are shown.
+    The stream headers state the size (Python leaves it unknown); lc=0, lp=1, pb=1 suit
+    the 2 byte rows.
+    """
+    data = Path(rom).read_bytes()
+    if len(data) != 0x10000 * GLYPH:
+        raise ValueError(f"{rom}: expected {0x10000 * GLYPH} bytes")
+    size = BLOCK_UNITS * GLYPH
+    filters = [{"id": lzma.FILTER_LZMA1, "preset": 9 | lzma.PRESET_EXTREME, "dict_size": size,
+                "lc": 0, "lp": 1, "pb": 1}]
+    streams = []
+    for start in range(0, len(data), size):
+        block = data[start:start + size]
+        if any(block):
+            packed = lzma.compress(block, format=lzma.FORMAT_ALONE, filters=filters)
+            packed = packed[:5] + len(block).to_bytes(8, "little") + packed[13:]
+        else:
+            packed = b""
+        streams.append(packed)
+    offset = 8 + 8 * len(streams)
+    table = b""
+    for packed in streams:
+        table += offset.to_bytes(4, "big") + len(packed).to_bytes(4, "big")
+        offset += len(packed)
+    return b"UFB1" + len(streams).to_bytes(4, "big") + table + b"".join(streams)
+
+
+def write_lzma_blocks(path, rom=UNIFONT):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(lzma_blocks(rom))
     return path
 
 

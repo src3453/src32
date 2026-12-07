@@ -11,6 +11,10 @@
 
 #define PCG_WIDE_FONT_BASE 0x8000F010u /* 32-bit, low byte first */
 
+#ifndef CON_WIDE_LOAD
+#define CON_WIDE_LOAD(address) (*(volatile uint32_t *)(uintptr_t)(address))
+#endif
+
 static int installed;
 
 int con_wide_has(uint32_t unit) {
@@ -22,6 +26,16 @@ int con_wide_has(uint32_t unit) {
         else if (unit >= end) low = mid + 1u;
         else return 1;
     }
+#ifdef CON_WIDE_DISK
+    /* The rest of the BMP, from the disk. U+E000-U+F8FF holds the PCG glyphs, not the font. */
+    if (unit >= 0xA0u && !(unit >= 0xD800u && unit <= 0xF8FFu) && unit < 0x10000u &&
+        con_wide_load_block(unit / CON_WIDE_BLOCK_UNITS)) {
+        uint32_t address = CON_WIDE_VRAM + CON_WIDE_FONT_BASE + unit * 32u;
+        for (uint32_t k = 0; k < 8u; ++k)
+            if (CON_WIDE_LOAD(address + k * 4u))
+                return 1;
+    }
+#endif
     return 0;
 }
 
