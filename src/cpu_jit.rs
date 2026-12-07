@@ -1,16 +1,19 @@
 //! Native blocks with a conservative per-cycle path and a bus-free idle path.
 //! Generated code only accesses the explicit [u32; 32] register array.
 use super::*;
-use cranelift_codegen::ir::{AbiParam, InstBuilder, MemFlags, Value, condcodes::IntCC, types};
+use cranelift_codegen::ir::{
+    AbiParam, Block, InstBuilder, JumpTableData, MemFlags, Value, condcodes::IntCC, types,
+};
 use cranelift_codegen::settings::{self, Configurable};
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{Linkage, Module};
 use std::any::Any;
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::rc::Rc;
 
 const MAX_BLOCKS: usize = 1024;
 /// Dispatch visits before a block's batch tier is compiled. Compiling briefly
@@ -96,16 +99,29 @@ struct Entry {
     invalid: bool,
 }
 
-/// A `jit-relaxed` block: one batch function for straight-line code inside a
-/// single 4 KiB physical page, valid while that page's generation is unchanged.
-/// Created only once its start is hot; until then visits are counted in
-/// `JitEngine::heat` so cold interpreter boundaries do not build previews.
-struct RelaxedEntry {
+/// A `jit-relaxed` region: the code reachable from a hot start inside one
+/// 4 KiB physical page (see `discover_region`), compiled as one function
+/// whose basic-block leaders are all entry points. Valid while that page's
+/// generation is unchanged.
+struct Region {
+    /// Region instructions in address order; the memory helper indexes them.
     instructions: Box<[BlockInstruction]>,
-    generation: u64,
-    /// `None` for a block too short to compile or one that failed.
+    /// `None` for a region too short to compile or one that failed.
     batch: Option<NativeBatch>,
 }
+
+/// One entry point of a relaxed region: leader `entry` of `region`. Created
+/// for every leader when the region is compiled, so re-entering a loop at
+/// any block (after a device flush, say) needs no compilation. Until a start
+/// is hot its visits are counted in `JitEngine::heat` instead.
+struct RelaxedEntry {
+    region: Rc<Region>,
+    entry: u32,
+    generation: u64,
+}
+
+/// Upper bound on instructions in one relaxed region.
+const REGION_MAX_INSTRUCTIONS: usize = 32;
 
 /// Relaxed blocks are keyed by (virtual PC, physical PC): the code bytes come
 /// from the physical page and the emitted PCs are virtual.
@@ -154,9 +170,8 @@ const FAST_EMPTY: FastPage = FastPage {
 #[derive(Clone, Copy)]
 struct DispatchSlot {
     pc: u32,
-    length: u32,
-    cycles: u32,
-    memory: bool,
+    /// Entry-point index passed to the region function.
+    entry: u32,
     function: Option<NativeBatch>,
     instructions: *const BlockInstruction,
     generation_pointer: *const u64,
@@ -167,9 +182,7 @@ struct DispatchSlot {
 const DISPATCH_SLOTS: usize = 4096;
 const DISPATCH_EMPTY: DispatchSlot = DispatchSlot {
     pc: u32::MAX,
-    length: 0,
-    cycles: 0,
-    memory: false,
+    entry: 0,
     function: None,
     instructions: std::ptr::null(),
     generation_pointer: std::ptr::null(),
@@ -320,7 +333,7 @@ impl JitEngine {
                 + self
                     .relaxed_entries
                     .values()
-                    .filter(|e| e.batch.is_some())
+                    .filter(|e| e.region.batch.is_some())
                     .count(),
             ..self.stats
         }
@@ -392,13 +405,7 @@ impl JitEngine {
             let start = Instant::now();
             let serial = self.definitions;
             let module = self.module.as_mut().unwrap();
-            let result = match compile_native(
-                module,
-                Tier::Batch,
-                serial,
-                &entry.instructions,
-                None,
-            ) {
+            let result = match compile_native(module, Tier::Batch, serial, &entry.instructions) {
                 Ok((Native::Batch(batch), bytes)) => Ok((
                     NativeFunctions {
                         strict: None,
@@ -412,7 +419,7 @@ impl JitEngine {
                         "CPU JIT batch at {pc:#010x} failed; using conservative native code: {error}"
                     );
                     self.stats.compile_failures += 1;
-                    compile_native(module, Tier::Strict, serial, &entry.instructions, None).map(
+                    compile_native(module, Tier::Strict, serial, &entry.instructions).map(
                         |(native, bytes)| {
                             let Native::Strict(strict) = native else {
                                 unreachable!("strict tier compiles a strict function")
@@ -468,7 +475,7 @@ impl JitEngine {
         pc: u32,
         pa: u32,
         now: u128,
-    ) -> Option<(NativeBatch, *const BlockInstruction, usize, u64)> {
+    ) -> Option<(NativeBatch, *const BlockInstruction, u32, u64)> {
         self.module.as_ref()?;
         let key = (u64::from(pc) << 32) | u64::from(pa);
         let slot = (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 50) as usize % HEAT_SLOTS;
@@ -494,13 +501,13 @@ impl JitEngine {
             let generation = bus.instruction_cache_generation(pa)?;
             if entry.generation == generation {
                 return Some((
-                    entry.batch?,
-                    entry.instructions.as_ptr(),
-                    entry.instructions.len(),
+                    entry.region.batch?,
+                    entry.region.instructions.as_ptr(),
+                    entry.entry,
                     generation,
                 ));
             }
-            if entry.batch.is_some() {
+            if entry.region.batch.is_some() {
                 self.stats.invalidations += 1;
             }
             self.relaxed_entries.remove(&key);
@@ -520,46 +527,72 @@ impl JitEngine {
             self.reset();
             self.module.as_ref()?;
         }
-        let instructions = preview_page(bus, pc, pa, self.max_instructions).into_boxed_slice();
+        let (instructions, leaders) = discover_region(bus, pc, pa);
         let mut batch = None;
         if instructions.len() >= 2 {
             let start = Instant::now();
             let module = self.module.as_mut().unwrap();
             let code_page = pa & !(RELAXED_PAGE - 1);
-            let result = compile_native(
-                module,
-                Tier::Batch,
-                self.definitions,
-                &instructions,
-                Some(code_page),
-            );
+            let result =
+                compile_region(module, self.definitions, &instructions, &leaders, code_page)
+                    .and_then(|(id, bytes)| {
+                        module.finalize_definitions().map_err(|e| e.to_string())?;
+                        let code = module.get_finalized_function(id);
+                        // SAFETY: `compile_region` declares the NativeBatch signature;
+                        // the code lives until module reset, which clears every entry.
+                        Ok((
+                            unsafe { std::mem::transmute::<*const u8, NativeBatch>(code) },
+                            bytes,
+                        ))
+                    });
             self.stats.compile_time += start.elapsed();
             self.definitions += 1;
             match result {
-                Ok((Native::Batch(function), bytes)) => {
+                Ok((function, bytes)) => {
                     batch = Some(function);
                     self.stats.compilations += 1;
                     self.stats.batch_compilations += 1;
                     self.stats.native_code_bytes += bytes;
                 }
-                Ok(_) => unreachable!("batch tier compiles a batch function"),
                 Err(error) => {
                     self.stats.compile_failures += 1;
-                    tracing::warn!("CPU JIT block at {pc:#010x} failed; using Cached: {error}");
+                    tracing::warn!("CPU JIT region at {pc:#010x} failed; using Cached: {error}");
                 }
             }
         }
-        let entry = self.relaxed_entries.entry(key).or_insert(RelaxedEntry {
-            instructions,
-            generation,
+        let page_va = pc & !(RELAXED_PAGE - 1);
+        let page_pa = pa & !(RELAXED_PAGE - 1);
+        let region = Rc::new(Region {
+            instructions: instructions.into_boxed_slice(),
             batch,
         });
-        Some((
-            entry.batch?,
-            entry.instructions.as_ptr(),
-            entry.instructions.len(),
-            generation,
-        ))
+        // Register every leader (the requested start is leader 0) unless it
+        // already starts another live region.
+        let leader_pcs: Vec<u32> = if region.batch.is_some() {
+            leaders
+                .iter()
+                .map(|&index| region.instructions[index as usize].pc)
+                .collect()
+        } else {
+            vec![pc]
+        };
+        for (entry, leader) in leader_pcs.into_iter().enumerate() {
+            let leader_key = (u64::from(leader) << 32) | u64::from(page_pa | (leader - page_va));
+            if leader_key != key && self.relaxed_entries.contains_key(&leader_key) {
+                continue;
+            }
+            self.relaxed_entries.insert(
+                leader_key,
+                RelaxedEntry {
+                    region: region.clone(),
+                    entry: entry as u32,
+                    generation,
+                },
+            );
+            let heat = (leader_key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 50) as usize % HEAT_SLOTS;
+            self.heat[heat] = (leader_key, HEAT_ENTRY);
+        }
+        Some((region.batch?, region.instructions.as_ptr(), 0, generation))
     }
 
     /// Count a hot block dispatch that could not batch, and compile the
@@ -588,13 +621,7 @@ impl JitEngine {
             return None;
         }
         let start = Instant::now();
-        let result = compile_native(
-            module,
-            Tier::Strict,
-            self.definitions,
-            &entry.instructions,
-            None,
-        );
+        let result = compile_native(module, Tier::Strict, self.definitions, &entry.instructions);
         self.stats.compile_time += start.elapsed();
         self.definitions += 1;
         match result {
@@ -735,41 +762,106 @@ fn preview(bus: &Bus, mut pc: u32, max_instructions: usize) -> Vec<BlockInstruct
 /// `preview` of the block at virtual `pc`, reading the code at physical `pa`
 /// and stopping at the end of its 4 KiB page, so that one translation and one
 /// page generation cover the whole block.
-fn preview_page(bus: &Bus, pc: u32, pa: u32, max_instructions: usize) -> Vec<BlockInstruction> {
-    let in_page = ((RELAXED_PAGE - (pa & (RELAXED_PAGE - 1))) / 4) as usize;
-    let mut instructions = Vec::new();
-    for index in 0..max_instructions.min(in_page) {
-        let address = pa.wrapping_add(index as u32 * 4);
-        let raw = (0..4).try_fold(0u32, |word, offset| {
-            Some((word << 8) | u32::from(bus.peek_instruction_u8(address.wrapping_add(offset))?))
-        });
-        let Some(raw) = raw else { break };
-        let instruction = Cpu::decode(raw);
-        if !supported(instruction) {
-            break;
-        }
-        instructions.push(BlockInstruction {
-            pc: pc.wrapping_add(index as u32 * 4),
-            instruction,
-        });
-        if ends_block(instruction) {
-            break;
+/// The code reachable from virtual `pc` (physical `pa`) inside its 4 KiB
+/// page: fall-through, the static targets of BEQ/BNE/JMP that stay in the
+/// page and the return address of JAL, stopping at unsupported instructions,
+/// JR/JALR and the page end,
+/// up to `REGION_MAX_INSTRUCTIONS`. Returns the instructions in address order
+/// and the indices of their basic-block leaders, the entry first.
+fn discover_region(bus: &Bus, pc: u32, pa: u32) -> (Vec<BlockInstruction>, Vec<u32>) {
+    let page_va = pc & !(RELAXED_PAGE - 1);
+    let page_pa = pa & !(RELAXED_PAGE - 1);
+    let words = RELAXED_PAGE / 4;
+    let in_page = |target: u32| {
+        (target & !(RELAXED_PAGE - 1) == page_va && target & 3 == 0)
+            .then_some((target - page_va) / 4)
+    };
+    let mut found: BTreeMap<u32, Instruction> = BTreeMap::new();
+    let mut targets = vec![(pc - page_va) / 4];
+    let mut work = targets.clone();
+    while let Some(mut word) = work.pop() {
+        while word < words && !found.contains_key(&word) && found.len() < REGION_MAX_INSTRUCTIONS {
+            let address = page_pa + word * 4;
+            let raw = (0..4).try_fold(0u32, |value, offset| {
+                Some((value << 8) | u32::from(bus.peek_instruction_u8(address + offset)?))
+            });
+            let Some(raw) = raw else { break };
+            let instruction = Cpu::decode(raw);
+            if !supported(instruction) {
+                break;
+            }
+            found.insert(word, instruction);
+            let next = page_va + word * 4 + 4;
+            match instruction {
+                Instruction::Beq { offset, .. } | Instruction::Bne { offset, .. } => {
+                    if let Some(target) = in_page(Cpu::branch_target(next, offset)) {
+                        targets.push(target);
+                        work.push(target);
+                    }
+                    word += 1;
+                }
+                Instruction::Jal { .. } => {
+                    // Not followed, so a callee is not copied into each
+                    // caller's region. Its return lands on the next
+                    // instruction, which becomes an entry point.
+                    if word + 1 < words {
+                        targets.push(word + 1);
+                        work.push(word + 1);
+                    }
+                    break;
+                }
+                Instruction::Jmp { offset } => match in_page(Cpu::branch_target(next, offset)) {
+                    Some(target) => {
+                        targets.push(target);
+                        word = target;
+                    }
+                    None => break,
+                },
+                Instruction::Jr { .. } | Instruction::Jalr { .. } => break,
+                _ => word += 1,
+            }
         }
     }
-    instructions
+    let entry = (pc - page_va) / 4;
+    let instructions: Vec<BlockInstruction> = found
+        .iter()
+        .map(|(&word, &instruction)| BlockInstruction {
+            pc: page_va + word * 4,
+            instruction,
+        })
+        .collect();
+    let mut leaders = vec![];
+    for (index, (&word, _)) in found.iter().enumerate() {
+        let after_end = word == 0
+            || found
+                .get(&(word - 1))
+                .is_none_or(|&previous| ends_block(previous));
+        if word == entry {
+            leaders.insert(0, index as u32);
+        } else if after_end || targets.contains(&word) {
+            leaders.push(index as u32);
+        }
+    }
+    (instructions, leaders)
 }
 
 /// State shared by a native batch and its memory helper.
 #[repr(C)]
 struct BatchContext {
-    /// Software TLB for the current mode, or null (generated code reads these
-    /// three fields at fixed offsets 0, 8 and 16).
+    /// Software TLB for the current mode, or null (generated code reads the
+    /// fields up to `budget_stop` at the `CONTEXT_*` offsets).
     fast: *mut FastPage,
     /// The Bus's effectful-access counter.
     effectful: *mut u64,
-    /// Instructions executed when generated code stopped after a store that
-    /// changed the block's own code page; 0 if it did not.
-    native_stop: u32,
+    /// Relaxed regions: cycles the run may use (run budget and idle window).
+    cycle_limit: u64,
+    /// Relaxed regions, written on exit: cycles and instructions executed,
+    /// whether a memory instruction completed, and whether the run stopped
+    /// because the next basic block did not fit `cycle_limit`.
+    done_cycles: u64,
+    done_instructions: u32,
+    done_memory: u8,
+    budget_stop: u8,
     /// `jit-relaxed`: translate U-mode addresses and keep going when the IRQ
     /// controller output changes (it is sampled between blocks).
     relaxed: bool,
@@ -848,7 +940,7 @@ impl Cpu {
                 let Some(pa) = self.sys.translate_without_walk(pc, 4, Access::Fetch) else {
                     break;
                 };
-                let Some((function, instructions, length, generation)) = self
+                let Some((function, instructions, entry, generation)) = self
                     .jit
                     .as_mut()
                     .unwrap()
@@ -856,19 +948,10 @@ impl Cpu {
                 else {
                     break;
                 };
-                // SAFETY: lookup metadata stays allocated while its entry lives.
-                let items = unsafe { std::slice::from_raw_parts(instructions, length) };
                 let page = pa & !(RELAXED_PAGE - 1);
                 slot = DispatchSlot {
                     pc,
-                    length: length as u32,
-                    cycles: items
-                        .iter()
-                        .map(|item| latency(item.instruction) as u32)
-                        .sum(),
-                    memory: items
-                        .iter()
-                        .any(|item| memory_access(item.instruction).is_some()),
+                    entry,
                     function: Some(function),
                     instructions,
                     generation_pointer: std::ptr::null(),
@@ -884,7 +967,6 @@ impl Cpu {
                 break;
             };
             if !entered {
-                // A debugger write to the register block may move PC.
                 self.sync_from_register_block();
                 entered = true;
                 continue;
@@ -899,48 +981,33 @@ impl Cpu {
             if self.accept_pending_irq() {
                 continue;
             }
-            let length = slot.length as usize;
-            // SAFETY: as above; the native call cannot mutate the JIT cache.
-            let items = unsafe { std::slice::from_raw_parts(slot.instructions, length) };
             let idle_now = *idle.get_or_insert_with(|| self.bus.native_idle_budget());
             let cycle_limit = remaining.min(u128::from(idle_now)) as u64;
-            let limit = if u64::from(slot.cycles) <= cycle_limit {
-                length
-            } else {
-                let mut cycles = 0;
-                let mut limit = 0;
-                for item in items {
-                    cycles += latency(item.instruction);
-                    if cycles > cycle_limit {
-                        break;
-                    }
-                    limit += 1;
+            if cycle_limit == 0 {
+                // No window (a full one, or active DMA/IDC, which the
+                // interpreter runs cycle by cycle): skip the native call.
+                if !flushed && self.bus.has_deferred_cycles() {
+                    self.bus.flush_relaxed_devices();
+                    flushed = true;
+                    idle = None;
+                    sample_irq = true;
+                    continue;
                 }
-                limit
-            };
-            if limit < length && !flushed && self.bus.has_deferred_cycles() {
-                // Catch devices up at this boundary and open a fresh window,
-                // as the relaxed interpreter does when its window fills.
-                self.bus.flush_relaxed_devices();
-                flushed = true;
-                idle = None;
-                // The flush may have raised an IRQ: sample it first.
-                sample_irq = true;
-                continue;
-            }
-            if limit == 0 {
                 break;
             }
-            flushed = false;
             let jit = self.jit.as_mut().unwrap();
             let fast = jit.fast[usize::from(user)].as_mut_ptr();
             let mut context = BatchContext {
                 fast,
                 effectful: self.bus.effectful_accesses_ptr(),
-                native_stop: 0,
+                cycle_limit,
+                done_cycles: 0,
+                done_instructions: 0,
+                done_memory: 0,
+                budget_stop: 0,
                 relaxed: true,
                 cpu: self,
-                instructions: items.as_ptr(),
+                instructions: slot.instructions,
                 executed: None,
                 deferred: 0,
                 stamp: Some(BatchStamp {
@@ -953,31 +1020,29 @@ impl Cpu {
             let registers = self.reg.as_mut_ptr();
             // SAFETY: generated code touches only this live register array, the
             // software TLB and RAM it names, and calls the memory helper, which
-            // reaches the CPU through `context`. `limit` is a prefix within the
-            // device window and run budget.
-            let next_pc = unsafe { function(registers, limit as u32, &mut context) };
+            // reaches the CPU through `context`. It runs basic blocks only while
+            // they fit `cycle_limit`, within the device window and run budget.
+            let next_pc = unsafe { function(registers, slot.entry, &mut context) };
             if let Some(panic) = context.panic {
                 resume_unwind(panic);
             }
-            let executed = match (context.executed, context.native_stop) {
-                (Some(executed), _) => executed as usize,
-                (None, 0) => limit,
-                (None, stop) => stop as usize,
-            };
+            let executed = context.done_instructions;
             if executed == 0 {
+                if context.budget_stop != 0 && !flushed && self.bus.has_deferred_cycles() {
+                    // Catch devices up at this boundary and open a fresh
+                    // window, as the relaxed interpreter does when its window
+                    // fills. The flush may raise an IRQ: sample it first.
+                    self.bus.flush_relaxed_devices();
+                    flushed = true;
+                    idle = None;
+                    sample_irq = true;
+                    continue;
+                }
                 break;
             }
-            let (cycles, memory) = if executed == length {
-                (u64::from(slot.cycles), slot.memory)
-            } else {
-                let ran = &items[..executed];
-                (
-                    ran.iter().map(|item| latency(item.instruction)).sum(),
-                    ran.iter()
-                        .any(|item| memory_access(item.instruction).is_some()),
-                )
-            };
-            if memory {
+            flushed = false;
+            let cycles = context.done_cycles;
+            if context.done_memory != 0 {
                 // Native accesses skip the Bus; leave its arbitration state as
                 // a plain CPU access would.
                 self.bus.note_native_memory_access();
@@ -993,10 +1058,10 @@ impl Cpu {
             self.pc = next_pc;
             self.cycles += u128::from(cycles);
             self.running_cycles += u128::from(cycles);
-            self.instructions_executed += executed as u128;
+            self.instructions_executed += u128::from(executed);
             let stats = &mut self.jit.as_mut().unwrap().stats;
-            stats.native_instructions += executed as u128;
-            stats.batched_instructions += executed as u64;
+            stats.native_instructions += u128::from(executed);
+            stats.batched_instructions += u64::from(executed);
             stats.native_batches += 1;
         }
         if entered {
@@ -1158,7 +1223,11 @@ impl Cpu {
         let mut context = BatchContext {
             fast: std::ptr::null_mut(),
             effectful: std::ptr::null_mut(),
-            native_stop: 0,
+            cycle_limit: 0,
+            done_cycles: 0,
+            done_instructions: 0,
+            done_memory: 0,
+            budget_stop: 0,
             relaxed: false,
             cpu: self,
             instructions: items.as_ptr(),
@@ -1724,7 +1793,11 @@ enum Native {
 /// `BatchContext` field offsets read by generated code.
 const CONTEXT_FAST: i32 = 0;
 const CONTEXT_EFFECTFUL: i32 = 8;
-const CONTEXT_NATIVE_STOP: i32 = 16;
+const CONTEXT_CYCLE_LIMIT: i32 = 16;
+const CONTEXT_DONE_CYCLES: i32 = 24;
+const CONTEXT_DONE_INSTRUCTIONS: i32 = 32;
+const CONTEXT_DONE_MEMORY: i32 = 36;
+const CONTEXT_BUDGET_STOP: i32 = 37;
 /// `FastPage` field offsets.
 const FAST_TAG: i32 = 0;
 const FAST_FLAGS: i32 = 4;
@@ -1740,7 +1813,11 @@ const _: () = {
     );
     assert!(offset_of!(BatchContext, fast) == CONTEXT_FAST as usize);
     assert!(offset_of!(BatchContext, effectful) == CONTEXT_EFFECTFUL as usize);
-    assert!(offset_of!(BatchContext, native_stop) == CONTEXT_NATIVE_STOP as usize);
+    assert!(offset_of!(BatchContext, cycle_limit) == CONTEXT_CYCLE_LIMIT as usize);
+    assert!(offset_of!(BatchContext, done_cycles) == CONTEXT_DONE_CYCLES as usize);
+    assert!(offset_of!(BatchContext, done_instructions) == CONTEXT_DONE_INSTRUCTIONS as usize);
+    assert!(offset_of!(BatchContext, done_memory) == CONTEXT_DONE_MEMORY as usize);
+    assert!(offset_of!(BatchContext, budget_stop) == CONTEXT_BUDGET_STOP as usize);
     assert!(offset_of!(FastPage, tag) == FAST_TAG as usize);
     assert!(offset_of!(FastPage, flags) == FAST_FLAGS as usize);
     assert!(offset_of!(FastPage, host) == FAST_HOST as usize);
@@ -1760,19 +1837,19 @@ struct FastAccess {
     batch_context: Value,
     table: Value,
     item: BlockInstruction,
-    index: usize,
     code_page: u32,
-    slow: cranelift_codegen::ir::Block,
-    join: cranelift_codegen::ir::Block,
-    exit: cranelift_codegen::ir::Block,
+    slow: Block,
+    join: Block,
+    /// Taken after a store that changed the region's own code page.
+    stop: Block,
 }
 
 /// Inline load/store through the software TLB. A hit in a slot whose flags
 /// allow the access, within one page, reads or writes host RAM directly and
 /// jumps to `join`; anything else jumps to `slow` (the memory helper, which
 /// may fill the slot). A store that changes memory bumps the page generation
-/// and the effectful-access counter, as the Bus would, and stops the batch
-/// after itself when the page holds this block's code.
+/// and the effectful-access counter, as the Bus would, and jumps to `stop`
+/// when the page holds this region's code.
 fn emit_fast_memory(builder: &mut FunctionBuilder, access: FastAccess) {
     let (base, offset, width, store) =
         memory_access(access.item.instruction).expect("memory instruction");
@@ -1873,20 +1950,314 @@ fn emit_fast_memory(builder: &mut FunctionBuilder, access: FastAccess) {
     let own_code = builder
         .ins()
         .icmp_imm(IntCC::Equal, physical, i64::from(access.code_page));
-    let stop = builder.create_block();
-    builder.ins().brif(own_code, stop, &[], access.join, &[]);
-    builder.switch_to_block(stop);
-    let executed = builder.ins().iconst(types::I32, access.index as i64 + 1);
+    builder
+        .ins()
+        .brif(own_code, access.stop, &[], access.join, &[]);
+}
+
+/// `CONTEXT_BUDGET_STOP` for exits other than the cycle check, which stores
+/// 1 there.
+const EXIT_OTHER: i64 = 0;
+
+/// `jit-relaxed` region function (`NativeBatch`; the `u32` argument is the
+/// entry-point index). Basic blocks jump to each other directly. Each block
+/// first checks that it fits `cycle_limit` and that no memory-helper access
+/// ran (the helper can let devices run, so the IRQ inputs must be read
+/// again); otherwise the region exits before it. On exit the context holds
+/// the executed cycles and instructions and whether memory was accessed.
+fn compile_region(
+    module: &mut JITModule,
+    serial: usize,
+    instructions: &[BlockInstruction],
+    leaders: &[u32],
+    code_page: u32,
+) -> Result<(cranelift_module::FuncId, usize), String> {
+    let mut context = module.make_context();
+    let pointer = module.target_config().pointer_type();
+    context.func.signature.params = vec![
+        AbiParam::new(pointer),
+        AbiParam::new(types::I32),
+        AbiParam::new(pointer),
+    ];
+    context
+        .func
+        .signature
+        .returns
+        .push(AbiParam::new(types::I32));
+    let mut memory_signature = module.make_signature();
+    memory_signature.params = vec![
+        AbiParam::new(pointer),
+        AbiParam::new(types::I32),
+        AbiParam::new(types::I32),
+    ];
+    memory_signature.returns.push(AbiParam::new(types::I32));
+    let memory_id = module
+        .declare_function("src32_batch_memory", Linkage::Import, &memory_signature)
+        .map_err(|e| e.to_string())?;
+    let id = module
+        .declare_function(
+            &format!("src32_region_{serial}"),
+            Linkage::Local,
+            &context.func.signature,
+        )
+        .map_err(|e| e.to_string())?;
+    let memory_ref = module.declare_func_in_func(memory_id, &mut context.func);
+    let mut frontend = FunctionBuilderContext::new();
+    let mut builder = FunctionBuilder::new(&mut context.func, &mut frontend);
+    let cycles_var = Variable::from_u32(0);
+    let count_var = Variable::from_u32(1);
+    let memory_var = Variable::from_u32(2);
+    let helped_var = Variable::from_u32(3);
+    builder.declare_var(cycles_var, types::I64);
+    builder.declare_var(count_var, types::I32);
+    builder.declare_var(memory_var, types::I8);
+    builder.declare_var(helped_var, types::I8);
+
+    let entry = builder.create_block();
+    // exit(pc, instructions, cycles, memory, reason)
+    let exit = builder.create_block();
+    for ty in [types::I32, types::I32, types::I64, types::I8, types::I8] {
+        builder.append_block_param(exit, ty);
+    }
+    let blocks: Vec<Block> = leaders.iter().map(|_| builder.create_block()).collect();
+    let block_of = |index: usize| {
+        leaders
+            .iter()
+            .position(|&leader| leader as usize == index)
+            .map(|position| blocks[position])
+    };
+    builder.append_block_params_for_function_params(entry);
+    builder.switch_to_block(entry);
+    let registers = builder.block_params(entry)[0];
+    let entry_index = builder.block_params(entry)[1];
+    let batch_context = builder.block_params(entry)[2];
+    let table = builder
+        .ins()
+        .load(pointer, trusted(), batch_context, CONTEXT_FAST);
+    let limit = builder
+        .ins()
+        .load(types::I64, trusted(), batch_context, CONTEXT_CYCLE_LIMIT);
+    let zero64 = builder.ins().iconst(types::I64, 0);
+    let zero32 = builder.ins().iconst(types::I32, 0);
+    let zero8 = builder.ins().iconst(types::I8, 0);
+    builder.def_var(cycles_var, zero64);
+    builder.def_var(count_var, zero32);
+    builder.def_var(memory_var, zero8);
+    builder.def_var(helped_var, zero8);
+    let calls: Vec<_> = blocks
+        .iter()
+        .map(|&block| builder.func.dfg.block_call(block, &[]))
+        .collect();
+    // The default needs its own BlockCall: the SSA builder appends variable
+    // arguments to each call, and a shared value list would be appended twice.
+    let default = builder.func.dfg.block_call(blocks[0], &[]);
+    let table_data = JumpTableData::new(default, &calls);
+    let jump_table = builder.create_jump_table(table_data);
+    builder.ins().br_table(entry_index, jump_table);
+
+    let mut start = 0;
+    while start < instructions.len() {
+        // Basic block: from this leader to a control-flow instruction or the
+        // next leader.
+        let mut end = start + 1;
+        while end < instructions.len()
+            && !ends_block(instructions[end - 1].instruction)
+            && block_of(end).is_none()
+            && instructions[end].pc == instructions[end - 1].pc.wrapping_add(4)
+        {
+            end += 1;
+        }
+        let items = &instructions[start..end];
+        let block_cycles: u64 = items.iter().map(|item| latency(item.instruction)).sum();
+        let first_pc = items[0].pc;
+        builder.switch_to_block(block_of(start).expect("basic blocks start at leaders"));
+        let base_cycles = builder.use_var(cycles_var);
+        let base_count = builder.use_var(count_var);
+        let helped = builder.use_var(helped_var);
+        let memory = builder.use_var(memory_var);
+        let after = builder.ins().iadd_imm(base_cycles, block_cycles as i64);
+        let over = builder.ins().icmp(IntCC::UnsignedGreaterThan, after, limit);
+        let body = builder.create_block();
+        let stop = builder.create_block();
+        let leave = builder.ins().bor(over, helped);
+        builder.ins().brif(leave, stop, &[], body, &[]);
+        builder.switch_to_block(stop);
+        let pc = builder.ins().iconst(types::I32, i64::from(first_pc));
+        // `icmp` yields an i8 0/1: the budget flag when the block did not fit.
+        builder
+            .ins()
+            .jump(exit, &[pc, base_count, base_cycles, memory, over]);
+        builder.switch_to_block(body);
+
+        let mut cycles = 0u64;
+        let mut terminator = None;
+        for (offset, item) in items.iter().enumerate() {
+            let index = start + offset;
+            let before_cycles = cycles;
+            cycles += latency(item.instruction);
+            if memory_access(item.instruction).is_some() {
+                let join = builder.create_block();
+                let slow = builder.create_block();
+                let own_code = builder.create_block();
+                emit_fast_memory(
+                    &mut builder,
+                    FastAccess {
+                        registers,
+                        batch_context,
+                        table,
+                        item: *item,
+                        code_page,
+                        slow,
+                        join,
+                        stop: own_code,
+                    },
+                );
+                // A store changed this page: stop after it.
+                builder.switch_to_block(own_code);
+                let pc = builder
+                    .ins()
+                    .iconst(types::I32, i64::from(item.pc.wrapping_add(4)));
+                let count = builder.ins().iadd_imm(base_count, offset as i64 + 1);
+                let total = builder.ins().iadd_imm(base_cycles, cycles as i64);
+                let one = builder.ins().iconst(types::I8, 1);
+                let reason = builder.ins().iconst(types::I8, EXIT_OTHER);
+                builder.ins().jump(exit, &[pc, count, total, one, reason]);
+
+                builder.switch_to_block(slow);
+                let memory_before = builder.use_var(memory_var);
+                let index_value = builder.ins().iconst(types::I32, index as i64);
+                let total = builder.ins().iadd_imm(base_cycles, cycles as i64);
+                let total32 = builder.ins().ireduce(types::I32, total);
+                let call = builder
+                    .ins()
+                    .call(memory_ref, &[batch_context, index_value, total32]);
+                let status = builder.inst_results(call)[0];
+                let resume = builder.create_block();
+                let stopped = builder.create_block();
+                builder.ins().brif(status, stopped, &[], resume, &[]);
+                builder.switch_to_block(stopped);
+                let is_after =
+                    builder
+                        .ins()
+                        .icmp_imm(IntCC::Equal, status, i64::from(BATCH_STOP_AFTER));
+                let pc_after = builder
+                    .ins()
+                    .iconst(types::I32, i64::from(item.pc.wrapping_add(4)));
+                let pc_before = builder.ins().iconst(types::I32, i64::from(item.pc));
+                let pc = builder.ins().select(is_after, pc_after, pc_before);
+                let count_after = builder.ins().iadd_imm(base_count, offset as i64 + 1);
+                let count_before = builder.ins().iadd_imm(base_count, offset as i64);
+                let count = builder.ins().select(is_after, count_after, count_before);
+                let cycles_before = builder.ins().iadd_imm(base_cycles, before_cycles as i64);
+                let total = builder.ins().select(is_after, total, cycles_before);
+                let one = builder.ins().iconst(types::I8, 1);
+                let memory_now = builder.ins().select(is_after, one, memory_before);
+                let reason = builder.ins().iconst(types::I8, EXIT_OTHER);
+                builder
+                    .ins()
+                    .jump(exit, &[pc, count, total, memory_now, reason]);
+                builder.switch_to_block(resume);
+                let one = builder.ins().iconst(types::I8, 1);
+                builder.def_var(helped_var, one);
+                builder.ins().jump(join, &[]);
+                builder.switch_to_block(join);
+                let one = builder.ins().iconst(types::I8, 1);
+                builder.def_var(memory_var, one);
+            } else if offset + 1 == items.len() && ends_block(item.instruction) {
+                terminator = Some(*item);
+            } else {
+                emit(&mut builder, registers, *item);
+            }
+        }
+        let count = builder.ins().iadd_imm(base_count, items.len() as i64);
+        let total = builder.ins().iadd_imm(base_cycles, block_cycles as i64);
+        // Leave toward `target`: a direct jump to its basic block when it is
+        // in the region, else an exit.
+        let edge = |builder: &mut FunctionBuilder, target: u32| {
+            let leader = instructions
+                .iter()
+                .position(|item| item.pc == target)
+                .and_then(block_of);
+            match leader {
+                Some(block) => {
+                    builder.def_var(count_var, count);
+                    builder.def_var(cycles_var, total);
+                    builder.ins().jump(block, &[]);
+                }
+                None => {
+                    let pc = builder.ins().iconst(types::I32, i64::from(target));
+                    let memory = builder.use_var(memory_var);
+                    let reason = builder.ins().iconst(types::I8, EXIT_OTHER);
+                    builder
+                        .ins()
+                        .jump(exit, &[pc, count, total, memory, reason]);
+                }
+            }
+        };
+        let last = items[items.len() - 1];
+        let fall_through = last.pc.wrapping_add(4);
+        match terminator.map(|item| item.instruction) {
+            Some(Instruction::Beq { rs1, rs2, offset } | Instruction::Bne { rs1, rs2, offset }) => {
+                let a = load(&mut builder, registers, rs1);
+                let b = load(&mut builder, registers, rs2);
+                let cc = if matches!(last.instruction, Instruction::Beq { .. }) {
+                    IntCC::Equal
+                } else {
+                    IntCC::NotEqual
+                };
+                let condition = builder.ins().icmp(cc, a, b);
+                let taken = builder.create_block();
+                let not_taken = builder.create_block();
+                builder.ins().brif(condition, taken, &[], not_taken, &[]);
+                builder.switch_to_block(taken);
+                edge(&mut builder, Cpu::branch_target(fall_through, offset));
+                builder.switch_to_block(not_taken);
+                edge(&mut builder, fall_through);
+            }
+            Some(Instruction::Jmp { offset } | Instruction::Jal { offset }) => {
+                // JAL's link register write; the target is static.
+                emit(&mut builder, registers, last);
+                edge(&mut builder, Cpu::branch_target(fall_through, offset));
+            }
+            Some(_) => {
+                // JR/JALR: dynamic target.
+                let pc = emit(&mut builder, registers, last);
+                let memory = builder.use_var(memory_var);
+                let reason = builder.ins().iconst(types::I8, EXIT_OTHER);
+                builder
+                    .ins()
+                    .jump(exit, &[pc, count, total, memory, reason]);
+            }
+            None => edge(&mut builder, fall_through),
+        }
+        start = end;
+    }
+
+    builder.switch_to_block(exit);
+    let params = builder.block_params(exit).to_vec();
     builder.ins().store(
         trusted(),
-        executed,
-        access.batch_context,
-        CONTEXT_NATIVE_STOP,
+        params[1],
+        batch_context,
+        CONTEXT_DONE_INSTRUCTIONS,
     );
-    let after = builder
+    builder
         .ins()
-        .iconst(types::I32, i64::from(access.item.pc.wrapping_add(4)));
-    builder.ins().jump(access.exit, &[after]);
+        .store(trusted(), params[2], batch_context, CONTEXT_DONE_CYCLES);
+    builder
+        .ins()
+        .store(trusted(), params[3], batch_context, CONTEXT_DONE_MEMORY);
+    builder
+        .ins()
+        .store(trusted(), params[4], batch_context, CONTEXT_BUDGET_STOP);
+    builder.ins().return_(&[params[0]]);
+    builder.seal_all_blocks();
+    builder.finalize();
+    module
+        .define_function(id, &mut context)
+        .map_err(|e| e.to_string())?;
+    let bytes = context.compiled_code().unwrap().code_buffer().len();
+    Ok((id, bytes))
 }
 
 /// Define one tier and make it executable.
@@ -1895,11 +2266,10 @@ fn compile_native(
     tier: Tier,
     serial: usize,
     instructions: &[BlockInstruction],
-    fast_code_page: Option<u32>,
 ) -> Result<(Native, usize), String> {
     let (id, bytes) = match tier {
         Tier::Strict => compile(module, serial, instructions)?,
-        Tier::Batch => compile_batch(module, serial, instructions, fast_code_page)?,
+        Tier::Batch => compile_batch(module, serial, instructions)?,
     };
     module.finalize_definitions().map_err(|e| e.to_string())?;
     let code = module.get_finalized_function(id);
@@ -1922,7 +2292,6 @@ fn compile_batch(
     module: &mut JITModule,
     serial: usize,
     instructions: &[BlockInstruction],
-    fast_code_page: Option<u32>,
 ) -> Result<(cranelift_module::FuncId, usize), String> {
     let mut context = module.make_context();
     let pointer = module.target_config().pointer_type();
@@ -1964,34 +2333,11 @@ fn compile_batch(
     let registers = builder.block_params(entry)[0];
     let count = builder.block_params(entry)[1];
     let batch_context = builder.block_params(entry)[2];
-    let fast_table = fast_code_page.map(|_| {
-        builder
-            .ins()
-            .load(pointer, trusted(), batch_context, CONTEXT_FAST)
-    });
     let mut cycles = 0;
     for (index, item) in instructions.iter().enumerate() {
         cycles += latency(item.instruction);
         let next_pc = if memory_access(item.instruction).is_some() {
             let join = builder.create_block();
-            if let (Some(table), Some(code_page)) = (fast_table, fast_code_page) {
-                let slow = builder.create_block();
-                emit_fast_memory(
-                    &mut builder,
-                    FastAccess {
-                        registers,
-                        batch_context,
-                        table,
-                        item: *item,
-                        index,
-                        code_page,
-                        slow,
-                        join,
-                        exit,
-                    },
-                );
-                builder.switch_to_block(slow);
-            }
             let index_value = builder.ins().iconst(types::I32, index as i64);
             let cycles_value = builder.ins().iconst(types::I32, cycles as i64);
             let call = builder

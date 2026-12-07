@@ -79,7 +79,7 @@ cargo run --release --bin cpt32 -- path/to/program.bin --profile-cpu
 
 実験的な Cranelift JIT は `cargo run --release --features jit --bin cpt32 -- program.bin --cpu jit` で利用できます。同じ build なら YAML の `cpu.microarchitecture: jit` でも指定できます。Normal mode の整数演算・分岐・乗除算・RAMへのload/storeを既定16命令（`cpu.jit_block_size` で2〜256）のブロックとしてコンパイルし、Short mode・割り込み復帰・MMIOアクセスなどは Cached 経路で実行します。hotなブロックは待機区間でnativeのまま連続実行し、待機中のデバイス更新は最大256サイクル単位にまとめます。MMIO、タイマー期限、DMA／IDC動作中、拡張カード、HALT／IRET、実行予算終端で同期します。高速化は保証しません。`--profile-cpu` とデバッガーの単一ステップでは毎サイクル更新の Cached 経路を使います。JIT feature がない build は `--cpu jit` をエラーにします。
 
-`--cpu jit-relaxed`（同じ feature）は Foundation のようなユーザーモードのゲスト向けの緩い JIT です。U モードでも native で実行し（アドレスは TLB ヒットか領域で変換し、ミスやフォールトはインタプリタに任せます）、IRQ はブロックの境界でだけ受け付けます（最大1ブロック遅れます）。ブロックは物理4 KiBページの世代で無効化します。RAMへのload/storeはモード別のソフトウェアTLBで生成コードから直接行い、ブロックの dispatch は仮想PCで引く表で済ませます。Foundation の `bench_emu` のビジー区間で cached-relaxed の約7倍でした（[詳細](doc/cpu-jit-design.md#jit-relaxed2026-12-08)）。
+`--cpu jit-relaxed`（同じ feature）は Foundation のようなユーザーモードのゲスト向けの緩い JIT です。U モードでも native で実行し（アドレスは TLB ヒットか領域で変換し、ミスやフォールトはインタプリタに任せます）、IRQ はブロックの境界でだけ受け付けます（最大1ブロック遅れます）。ページ内で到達できるコード（領域）をまとめてコンパイルし、基本ブロック間の分岐は native のまま進みます。領域は物理4 KiBページの世代で無効化します。RAMへのload/storeはモード別のソフトウェアTLBで生成コードから直接行い、dispatch は仮想PCで引く表で済ませます。Foundation の `bench_emu` のビジー区間で cached-relaxed の約10倍でした（[詳細](doc/cpu-jit-design.md#jit-relaxed2026-12-08)）。
 
 JITの頻出ブロックは128回目のdispatchで一括実行用コードも生成します。コード世代とdecode cacheの一致を確認し、デバイス更新・IRQ期限のない区間で最大16命令のRust往復とregister同期をまとめます。cold fetch、変更されたコード、有効なIRQ pending、DMA／IDC動作中、拡張カードありでは保守的な経路を使います。1命令だけのブロックは解釈実行します。
 

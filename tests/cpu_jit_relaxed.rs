@@ -1,7 +1,7 @@
-//! `jit-relaxed` (doc/cpu-jit-design.md): whole native blocks, IRQs sampled
-//! between blocks, blocks revalidated by their physical page generation.
+//! `jit-relaxed` (doc/cpu-jit-design.md): native regions, IRQs sampled
+//! between runs, blocks revalidated by their physical page generation.
 //! Without IRQs the architectural state matches cached-relaxed at every run
-//! boundary; with IRQs only acceptance may move to a block boundary.
+//! boundary; with IRQs only acceptance may move to a basic-block boundary.
 #![cfg(feature = "jit")]
 
 use cpt32::bus::Bus;
@@ -46,6 +46,56 @@ fn kind_parses_and_reports_relaxed() {
     let cpu = boot(CpuKind::JitRelaxed, &[]);
     assert_eq!(cpu.kind(), CpuKind::JitRelaxed);
     assert_eq!(boot(CpuKind::Jit, &[]).kind(), CpuKind::Jit);
+}
+
+/// A loop of several basic blocks (an inner `if`, a load/store, a back edge
+/// and a call every 64 iterations) runs as one region: internal branches
+/// stay in native code, so a run covers many blocks. State matches
+/// cached-relaxed at every run boundary.
+#[test]
+fn multi_block_loops_run_as_one_region() {
+    let words = [
+        i(0x04, 9, 0, 0),
+        i(0x04, 10, 0, 3),
+        i(0x04, 13, 0, 63),
+        // loop: 12
+        i(0x04, 9, 9, 1),
+        r(0x0c, 11, 9, 10),
+        i(0x08, 11, 0, 8), // BNE R11, R0 -> 32 (skip the store)
+        i(0x04, 5, 5, 1),
+        i(0x02, 5, 0, 0x1000), // ST
+        // 32
+        i(0x01, 6, 0, 0x1000), // LD
+        r(0x0c, 12, 9, 13),
+        i(0x08, 12, 0, -32), // BNE R12, R0 -> 12
+        i(0x0a, 0, 0, 8),    // JAL 56
+        r(0x03, 7, 7, 6),
+        i(0x09, 0, 0, -44), // JMP 12
+        // 56: subroutine
+        i(0x04, 8, 8, 2),
+        i(0x0b, 31, 0, 0), // JR R31
+    ];
+    let mut cached = boot(CpuKind::CachedRelaxed, &words);
+    let mut jit = boot(CpuKind::JitRelaxed, &words);
+    for step in 0..5_000 {
+        let budget = [1, 7, 300, 13, 2, 1000][step % 6];
+        cached.run(budget);
+        jit.run(budget);
+        same(&cached, &jit);
+        assert_eq!(cached.read_mem_u32_be(0x1000), jit.read_mem_u32_be(0x1000));
+    }
+    let before = jit.jit_stats().unwrap();
+    cached.run(1_000_000);
+    jit.run(1_000_000);
+    same(&cached, &jit);
+    let stats = jit.jit_stats().unwrap();
+    assert_eq!(stats.compile_failures, 0, "{stats:?}");
+    let instructions = stats.native_instructions - before.native_instructions;
+    let runs = u128::from(stats.native_batches - before.native_batches);
+    assert!(instructions > 900_000, "{stats:?}");
+    // Basic blocks here are 2-5 instructions; whole loop iterations per run
+    // show that internal branches did not return to Rust.
+    assert!(instructions >= 20 * runs, "{instructions} in {runs} runs");
 }
 
 #[test]

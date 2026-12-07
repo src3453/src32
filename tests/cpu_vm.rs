@@ -585,7 +585,7 @@ fn relaxed_jit_dispatch_follows_code_remapping() {
         cpu
     };
     let cached = run(CpuKind::CachedRelaxed);
-    let mut jit = run(CpuKind::JitRelaxed);
+    let jit = run(CpuKind::JitRelaxed);
     for reg in 0..32 {
         assert_eq!(cached.read_reg(reg), jit.read_reg(reg), "R{reg}");
     }

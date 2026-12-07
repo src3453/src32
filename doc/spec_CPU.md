@@ -144,31 +144,41 @@ See `doc/cpu-jit-design.md` for validation and measurement details.
 ### Experimental relaxed JIT (`jit-relaxed`)
 
 `--cpu jit-relaxed` (YAML `cpu.microarchitecture: jit-relaxed`, same feature)
-uses the batch functions above with a looser contract, in supervisor **and
-user** mode:
+compiles **regions** instead of the batch functions above and runs them with
+a looser contract, in supervisor **and user** mode:
 
+- A region is the code reachable from a hot start inside one 4 KiB physical
+  page: fall-through and the static targets of BEQ/BNE/JMP that stay in the
+  page, and the return address after a JAL (the callee is not followed). It
+  stops at JR/JALR, unsupported instructions and the page end, and holds at
+  most 32 instructions. Branches between its basic blocks are native jumps;
+  every basic-block leader is an entry point, so dispatch to any of them uses
+  the same compiled code.
+- A run of a region enters a basic block only if the block's cycles fit the
+  run's cycle limit (the run budget and the idle device window, < 256
+  cycles), so known timer deadlines and run-budget exits are unchanged. It
+  also leaves before the next basic block after a memory-helper access (that
+  access can let devices run). Instruction semantics, cycle costs (1/3/16) and
+  CPUID are those of Cached. Unsupported instructions (SYSCALL, MFSR/MTSR,
+  IRET, HALT, Short mode, …) and MMIO run in the interpreter between runs.
 - IRQ inputs are sampled, and a pending enabled IRQ is accepted, only between
-  native blocks (and at every interpreted instruction as in `cached-relaxed`).
-  An IRQ that becomes pending inside a block is taken after the block, at most
-  one block (≤ `cpu.jit_block_size` instructions) later than Cached would take
-  it. Memory accesses inside a block do not stop it when IRQC output changes.
-- A block is keyed by its virtual start PC and the physical address of that
-  PC, never crosses a 4 KiB physical page, and stays valid while the RAM
-  generation of that page is unchanged. It does not depend on the Cached decode
-  cache, so cold fetches inside native blocks have no bus side effects. A store
-  that changes the block's own page ends the block after the store; other
-  blocks on a changed page are rebuilt at their next dispatch.
+  runs (and at every interpreted instruction as in `cached-relaxed`). IRQC
+  output only changes at a device flush or a helper access, and both end a
+  run within one basic block. Because a run's device window ends at a
+  basic-block boundary instead of an instruction, acceptance can differ from
+  `cached-relaxed` by up to one basic block. Consecutive runs reuse the last
+  IRQ sample and idle budget until a flush or a helper access.
+- Entries are keyed by virtual PC and the physical address of that PC, and a
+  region stays valid while the RAM generation of its page is unchanged. It
+  does not depend on the Cached decode cache, so cold fetches inside native
+  code have no bus side effects. A store that changes the region's own page
+  ends the run after the store; other code on a changed page is rebuilt at its
+  next dispatch.
 - Fetch and data addresses in user mode are translated with the regions
   (Extension P) or a TLB hit (Extension V) without a table walk. A TLB miss, a
   page-crossing access, a denied access, or an access outside one
-  timing-insensitive device stops the block before that instruction, which the
+  timing-insensitive device ends the run before that instruction, which the
   interpreter then executes (walking the table or raising the precise fault).
-- Blocks still fit the run budget and the idle device window, so known timer
-  deadlines and run-budget exits are unchanged; instruction semantics, cycle
-  costs (1/3/16) and CPUID are those of Cached. Unsupported instructions
-  (SYSCALL, MFSR/MTSR, IRET, HALT, Short mode, …) and MMIO run in the
-  interpreter between blocks.
-
 - Loads and stores to plain RAM run inline through a 256-entry software TLB
   per mode (supervisor: physical; user: translated). A slot records a virtual
   page, its host RAM page and the access kinds the memory helper already
@@ -177,21 +187,18 @@ user** mode:
   supervisor mode). The user table is dropped whenever a user translation may
   change: TLB fill/flush/invalidate or any `MTSR`. An inline store that changes
   memory bumps the page's RAM generation and the Bus effectful-access counter
-  as the Bus would, and ends the block when that page holds the block's code.
-  After a block with memory accesses the Bus arbitration state is that of a
-  plain CPU access. Misses use the helper described above.
+  as the Bus would. After a run that completed a memory access the Bus
+  arbitration state is that of a plain CPU access. Misses use the memory
+  helper.
 - Dispatch goes through a 4096-entry cache per mode indexed by virtual PC. A
-  slot holds the block, its cycle cost and a pointer to its page's RAM
-  generation, so a hit needs no translation or lookup and misses as soon as
-  that page changes. The user table is dropped together with the user software
-  TLB. Device state (IRQC output, the idle window) only changes at a Bus flush
-  or a helper access, so consecutive blocks reuse the last IRQ sample and idle
-  budget until one of those happens; this is the same observable behaviour as
-  re-reading them at every block boundary.
+  slot holds the region function, the entry index and a pointer to its page's
+  RAM generation, so a hit needs no translation or lookup and misses as soon
+  as that page changes. The user table is dropped together with the user
+  software TLB.
 
-A block start is compiled after 128 visits counted in a direct-mapped table
-whose counts are halved every 2^19 CPU cycles, so only currently hot code is
-compiled. Up to 8192 blocks/definitions are kept before the module is
+A start is compiled after 128 visits counted in a direct-mapped table whose
+counts are halved every 2^19 CPU cycles, so only currently hot code is
+compiled. Up to 8192 entry points/definitions are kept before the module is
 reset. `jit` keeps its stricter per-instruction contract for comparison.
 
 ## 1.3 Host CPU execution policies
