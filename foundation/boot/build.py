@@ -81,7 +81,7 @@ BOOT_BLOCKS = fndboot.MAX_SIZE // fs2.BLOCK
 DISK_INODES = 512  # /usr/sdk alone has about 200 files
 MODE_EXEC = 0x003D  # owner RWX, other RX (doc/spec_FS2.md §8): /bin and /lib
 
-COMMANDS = ["cat", "clear", "cp", "echo", "free", "hex", "keymap", "ls", "mkdir", "mode", "mv", "ps", "pwd", "rm", "rmdir", "top",
+COMMANDS = ["cat", "clear", "color", "cp", "echo", "free", "hex", "keymap", "ls", "mkdir", "mode", "mv", "ps", "pwd", "rm", "rmdir", "top",
             "tree", "uname", "tinybasic", "pika", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "netfs", "desktop", "calc", "about", "terminal", "files", "waxinfo", "objview", "edit", "disasm", "hexdump", "more", "less"]
 # The C development tools (doc/spec_Foundation_cc.md), built by their own
 # scripts: cc (lib/cc/build.py, with /usr/sdk) and asm (tools/solc-rs, which

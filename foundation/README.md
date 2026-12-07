@@ -173,7 +173,7 @@ IRQ の focused test は `python -m unittest discover -s foundation/tests/irq -v
 | `fs/` | fs サービス（FS2 と DSFS、VFS、API 仕様 §5〜§7 のプロトコル）。次の節 |
 | `services/init/` | init（API 仕様 §12）。`/bin/shell.wax` を起動し、終了したら起動し直す |
 | `shell/` | シェル（[シェル仕様](../doc/spec_Foundation_shell.md)）。ディスパッチャで、組み込みは `cd`、`set`、`exit`、`help` |
-| `bin/` | 標準コマンド（シェル仕様 §10.3）のうち今あるもの：`clear`、`echo`、`free`、`keymap`（`en_US`／`ja_JP`）、`mode`、`ps`、`pwd`、`top`、`uname` |
+| `bin/` | 標準コマンド（シェル仕様 §10.3）のうち今あるもの：`clear`、`color`、`echo`、`free`、`keymap`（`en_US`／`ja_JP`）、`mode`、`ps`、`pwd`、`top`、`uname` |
 | `boot/` | カーネルの入口（`main.c`）、stage1（`stage1.a`）、FNDBOOT の packer（`fndboot.py`）、起動イメージとディスクイメージのビルドスクリプト（`build.py`） |
 | `demo/` | 画面に各プロセスの状態を表示するデモ |
 | `tests/phase1/` | フェーズ1の受け入れテスト |

@@ -64,6 +64,8 @@ uint32_t con_pcg_display(void) { return display; }
 /* ANSI RGB order mapped onto the existing RGB222 CLUT; never rewrite it. */
 static const uint8_t colors[16] = {0, 32, 8, 40, 2, 34, 10, 42,
                                  21, 53, 29, 61, 23, 55, 31, 63};
+/* fg/bg are an ANSI color 0-15, or RAW_COLOR | palette index (SGR 38;5;n). */
+#define RAW_COLOR 0x100u
 static uint32_t fg = 15, bg, bold, inverse;
 static uint32_t saved_col, saved_row;
 enum { GROUND, ESCAPE, ESC_INTERMEDIATE, CSI, STRING, STRING_ESC };
@@ -115,7 +117,8 @@ static void put_cell_kind(uint32_t x, uint32_t y, uint32_t ch, uint32_t kind) {
     if (display == FND_CON_DISPLAY_8X16)
         break_pair(x, y);
     MMIO8(cell) = (uint8_t)ch;
-    uint8_t front = colors[fg < 8u && bold ? fg + 8u : fg], back = colors[bg];
+    uint8_t front = fg & RAW_COLOR ? (uint8_t)fg : colors[fg < 8u && bold ? fg + 8u : fg];
+    uint8_t back = bg & RAW_COLOR ? (uint8_t)bg : colors[bg];
     MMIO8(cell + PCG_FG) = (inverse ? back : front) | kind << WIDE_KIND_SHIFT;
     MMIO8(cell + PCG_BG) = inverse ? front : back;
 #endif
@@ -238,12 +241,17 @@ static void sgr(void) {
         else if (p >= 100 && p <= 107) bg = p - 100 + 8;
         else if (p == 39) fg = 15;
         else if (p == 49) bg = 0;
-        /* Consume the operands of unsupported extended colors as a unit.
-         * In particular 38;2;... must not turn RGB values into SGR codes. */
+        /* 38/48;5;n selects palette index n (0-255) directly; 38/48;2;r;g;b
+         * is consumed as a unit and ignored, so RGB values never become SGR codes. */
         else if (p == 38 || p == 48) {
             if (i + 1u >= param_count) return;
-            uint32_t count = params[++i] == 2 ? 3u : params[i] == 5 ? 1u : ANSI_PARAMS;
+            uint32_t kind = params[++i];
+            uint32_t count = kind == 2 ? 3u : kind == 5 ? 1u : ANSI_PARAMS;
             if (count >= param_count - i) return;
+            if (kind == 5 && params[i + 1u] <= 255u) {
+                if (p == 38) fg = RAW_COLOR | params[i + 1u];
+                else bg = RAW_COLOR | params[i + 1u];
+            }
             i += count;
         }
     }
