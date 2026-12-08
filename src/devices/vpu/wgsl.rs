@@ -607,6 +607,9 @@ struct Engine {
     device: wgpu::Device,
     queue: wgpu::Queue,
     runtime: tokio::runtime::Runtime,
+    /// Adapter the device came from, for the JIT info logs.
+    adapter: String,
+    backend: wgpu::Backend,
     vs_cache: HashMap<u64, VsEntry>,
     raster_cache: HashMap<u64, RasterEntry>,
     broken: bool,
@@ -690,7 +693,7 @@ impl Engine {
     fn new() -> Option<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
-        let (_adapter, (device, queue)) = runtime.block_on(async {
+        let (adapter, (device, queue)) = runtime.block_on(async {
             let adapter = instance
                 .request_adapter(&wgpu::RequestAdapterOptions {
                     power_preference: wgpu::PowerPreference::HighPerformance,
@@ -712,17 +715,20 @@ impl Engine {
                 .ok()?;
             Some((adapter, (device, queue)))
         })?;
+        let info = adapter.get_info();
         Some(Self {
             device,
             queue,
             runtime,
+            adapter: info.name,
+            backend: info.backend,
             vs_cache: HashMap::new(),
             raster_cache: HashMap::new(),
             broken: false,
         })
     }
 
-    fn vs_entry(&mut self, source: &str) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
+    fn vs_entry(&mut self, source: &str, instructions: usize) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
         let key = hash_source(source);
         if !self.vs_cache.contains_key(&key) {
             let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -747,13 +753,22 @@ impl Engine {
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 cache: None,
             });
+            tracing::info!(
+                stage = "vertex",
+                instructions,
+                wgsl_bytes = source.len(),
+                adapter = %self.adapter,
+                backend = ?self.backend,
+                hash = %format!("{key:016x}"),
+                "VPU GPU: compiled shader"
+            );
             self.vs_cache.insert(key, VsEntry { pipeline, layout });
         }
         let entry = &self.vs_cache[&key];
         (entry.pipeline.clone(), entry.layout.clone())
     }
 
-    fn raster_entry(&mut self, source: &str, units: u8) -> RasterEntry {
+    fn raster_entry(&mut self, source: &str, units: u8, instructions: usize, precision: Precision) -> RasterEntry {
         let key = hash_source(source);
         if !self.raster_cache.contains_key(&key) {
             let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -809,6 +824,17 @@ impl Engine {
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 cache: None,
             });
+            tracing::info!(
+                stage = "fragment+raster",
+                instructions,
+                precision = ?precision,
+                samplers = units.count_ones(),
+                wgsl_bytes = source.len(),
+                adapter = %self.adapter,
+                backend = ?self.backend,
+                hash = %format!("{key:016x}"),
+                "VPU GPU: compiled shader"
+            );
             self.raster_cache.insert(key, RasterEntry { pipeline, layout0, layout1 });
         }
         let entry = &self.raster_cache[&key];
@@ -868,9 +894,9 @@ impl Engine {
 
         // Vertex stage on the GPU.
         let vs_source = vertex_wgsl(vs);
-        let (vs_pipeline, vs_layout) = self.vs_entry(&vs_source);
+        let (vs_pipeline, vs_layout) = self.vs_entry(&vs_source, vs.code.len());
         let (raster_source, units) = raster_wgsl(state.fs);
-        let raster = self.raster_entry(&raster_source, units);
+        let raster = self.raster_entry(&raster_source, units, state.fs.code.len(), state.fs.precision);
 
         let attribute_bytes = bytes_of_vec4(attributes);
         let out_size = (vcount * VERTEX_VECS * 16) as u64;
