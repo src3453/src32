@@ -1229,11 +1229,12 @@ mod tests {
             0x1200_000b, 0, 0, 0, 10, 0, 0, 0, 10, 0, 0x00ff_0000, 255,
         ];
         vpu_push(&mut bus, &triangle);
-        // 11 x 11 bounding box, 66 covered pixels.
+        // Pixel centres: a 10 x 10 bounding box, 45 covered pixels (the
+        // hypotenuse is neither a top nor a left edge).
         let total = crate::devices::gpu_timing::vpu_raster_cycles(
             crate::devices::gpu_timing::PixelShader::Flat,
-            121,
-            66,
+            100,
+            45,
         );
         assert!(vpu_busy(&mut bus));
         bus.advance_system_cycles(total - 1);
@@ -1340,6 +1341,8 @@ impl Device for VpuRegisterDevice {
             0x14 => ((v.output_gp as u32) >> shift) as u8,
             0x18 => ((v.high_resolution() as u32) >> shift) as u8,
             0x1c => (v.display_base() >> shift) as u8,
+            0x20 => (crate::devices::vpu::vpu::VPU_CAPS >> shift) as u8,
+            0x24 => (crate::devices::vpu::vpu::VPU_LIMITS >> shift) as u8,
             _ => 0,
         })
     }
@@ -1356,6 +1359,8 @@ impl Device for VpuRegisterDevice {
             0x14 => (v.output_gp as u32 >> shift) as u8,
             0x18 => (v.high_resolution() as u32 >> shift) as u8,
             0x1c => (v.display_base() >> shift) as u8,
+            0x20 => (crate::devices::vpu::vpu::VPU_CAPS >> shift) as u8,
+            0x24 => (crate::devices::vpu::vpu::VPU_LIMITS >> shift) as u8,
             _ => 0,
         }
     }
@@ -1383,6 +1388,7 @@ impl Device for VpuRegisterDevice {
                 v.write_latch = 0;
                 v.write_mask = 0;
                 v.reset_display();
+                v.reset_state();
             }
             0x14 if shift == 0 => {
                 if value < 8 {

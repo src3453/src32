@@ -14,6 +14,74 @@
 #define VPU_MODEL_UPLOAD 0x1Au
 #define VPU_DRAW_MODEL 0x1Bu
 
+/* VPU v2 (doc/spec_VPU.md §11). CAPS/LIMITS は読み取り専用のレジスタ。 */
+#define VPU_CAPS 0x80030020u
+#define VPU_LIMITS 0x80030024u
+#define VPU_CAPS_SHADER 0x01u
+#define VPU_CAPS_BLEND 0x02u
+#define VPU_CAPS_FS_FP16 0x04u
+#define VPU_CAPS_FILTER 0x08u
+#define VPU_CAPS_CUBE 0x10u
+#define VPU_CAPS_VRAM_TEXTURE 0x20u
+#define VPU_SHADER_UPLOAD 0x20u
+#define VPU_SET_SHADER 0x21u
+#define VPU_SET_CONST 0x22u
+#define VPU_SET_ATTR_LAYOUT 0x23u
+#define VPU_SET_SAMPLER 0x24u
+#define VPU_DRAW_V2 0x25u
+#define VPU_SET_TEXTURE 0x26u
+#define VPU_SET_BLEND 0x27u
+#define VPU_NO_ID 0xFFFFFFFFu
+#define VPU_STAGE_VS 0u
+#define VPU_STAGE_FS 1u
+#define VPU_STAGE_FS_FP16 0x11u
+/* SET_ATTR_LAYOUT の format: 型 | 成分数 << 4 */
+#define VPU_ATTR_F32(n) (0u | (uint32_t)(n) << 4)
+#define VPU_ATTR_U8N(n) (1u | (uint32_t)(n) << 4)
+#define VPU_ATTR_S16N(n) (2u | (uint32_t)(n) << 4)
+#define VPU_ATTR_U16(n) (3u | (uint32_t)(n) << 4)
+#define VPU_TOPOLOGY_LIST 0u
+#define VPU_TOPOLOGY_STRIP 1u
+#define VPU_TOPOLOGY_FAN 2u
+#define VPU_TOPOLOGY_INDEX32 0x100u
+/* SET_TEXTURE の format */
+#define VPU_TEXTURE_RGBA4444 0u
+#define VPU_TEXTURE_RGBA8888 1u
+#define VPU_TEXTURE_CUBE 0x100u
+/* SET_SAMPLER の mode */
+#define VPU_WRAP_REPEAT 0u
+#define VPU_WRAP_CLAMP 1u
+#define VPU_WRAP_MIRROR 2u
+#define VPU_SAMPLER_WRAP(u, v) ((uint32_t)(u) | (uint32_t)(v) << 2)
+#define VPU_SAMPLER_MAG_LINEAR 0x10u
+#define VPU_SAMPLER_MIN_LINEAR 0x20u
+#define VPU_SAMPLER_MIP_NEAREST 0x40u
+#define VPU_SAMPLER_MIP_LINEAR 0x80u
+#define VPU_SAMPLER_LOD_BIAS(q4) (((uint32_t)(q4) & 0xFFu) << 8)
+/* SET_BLEND の equation: src | dst << 4 | op << 8 */
+#define VPU_BLEND_ZERO 0u
+#define VPU_BLEND_ONE 1u
+#define VPU_BLEND_SRC_COLOR 2u
+#define VPU_BLEND_ONE_MINUS_SRC_COLOR 3u
+#define VPU_BLEND_DST_COLOR 4u
+#define VPU_BLEND_ONE_MINUS_DST_COLOR 5u
+#define VPU_BLEND_SRC_ALPHA 6u
+#define VPU_BLEND_ONE_MINUS_SRC_ALPHA 7u
+#define VPU_BLEND_DST_ALPHA 8u
+#define VPU_BLEND_ONE_MINUS_DST_ALPHA 9u
+#define VPU_BLEND_CONSTANT_COLOR 10u
+#define VPU_BLEND_ONE_MINUS_CONSTANT_COLOR 11u
+#define VPU_BLEND_CONSTANT_ALPHA 12u
+#define VPU_BLEND_ONE_MINUS_CONSTANT_ALPHA 13u
+#define VPU_BLEND_SRC_ALPHA_SATURATE 14u
+#define VPU_BLEND_ADD 0u
+#define VPU_BLEND_SUBTRACT 1u
+#define VPU_BLEND_REVERSE_SUBTRACT 2u
+#define VPU_BLEND_MIN 3u
+#define VPU_BLEND_MAX 4u
+#define VPU_BLEND_EQUATION(src, dst, op) \
+    ((uint32_t)(src) | (uint32_t)(dst) << 4 | (uint32_t)(op) << 8)
+
 /* FIFOに空きができるまで待ち、32-bitワードを1つ送信します。 */
 void vpu_emit(uint32_t word);
 /* VPUの処理中ビットがクリアされるまで待ちます。 */

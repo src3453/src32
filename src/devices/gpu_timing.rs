@@ -220,6 +220,25 @@ pub fn vpu_geometry_cycles(lit: Option<bool>, lights: u32, vertices: usize) -> u
     }
 }
 
+/// Cycles of a v2 `DRAW_V2` (spec_VPU §11). No RTL exists yet, so this is an
+/// assumption: one cycle per VS instruction and vertex plus fetch, the raster
+/// setup of the textured shader per triangle, one cycle per uncovered pixel of
+/// the bounding box, and one cycle per FS instruction (plus 4 for the ROP) for
+/// each covered pixel.
+pub fn vpu_v2_draw_cycles(
+    vertices: u64,
+    vs_instructions: u64,
+    fs_instructions: u64,
+    triangles: u64,
+    bbox: u64,
+    covered: u64,
+) -> u64 {
+    vertices * (vs_instructions + 4)
+        + triangles * vpu_setup_cycles(PixelShader::Textured)
+        + bbox.saturating_sub(covered)
+        + covered * (fs_instructions + 4)
+}
+
 /// Cycles of the commands that are not triangles. `words` includes the header.
 /// SET_STATE, SET_MATRIX and SET_LIGHT are measured; the rest are assumptions
 /// (one cycle per word and per cleared pixel) because the RTL has no such block yet.

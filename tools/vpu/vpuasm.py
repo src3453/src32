@@ -1,0 +1,296 @@
+"""VPU v2 shader assembler and disassembler (doc/spec_VPU.md §11.2–11.3).
+
+    python tools/vpu/vpuasm.py prog.vsh -o prog.bin       # stage word, count, code (big-endian)
+    python tools/vpu/vpuasm.py prog.fsh --format c        # C array for SHADER_UPLOAD
+    python tools/vpu/vpuasm.py -d prog.bin                # disassemble
+
+Source syntax (one instruction per line, `;` or `#` comments):
+
+    .vs                 ; or `.fs`, or `.fs fp16`
+    dp4 o0.x, v0, c0
+    mad_sat r1.xyz, -v1.yzxw, |c4|, r0
+    tex o0, v1, s2      ; txb / txl take the LOD from the source's w
+    kil r0
+    end                 ; optional, must be last
+
+Registers are v (input), c (constant), r (temporary), o (output). A destination
+takes an optional write mask (`.xz`), a source an optional swizzle of one or four
+components (`.x` = `.xxxx`), `-` for negate and `|...|` for abs (negate applies
+after abs). The checks are those of SHADER_UPLOAD, so a program this tool accepts
+is accepted by the VPU.
+"""
+import argparse
+import re
+import struct
+import sys
+
+OPS = {
+    'nop': (0x00, 0), 'mov': (0x01, 1), 'add': (0x02, 2), 'mul': (0x03, 2), 'mad': (0x04, 3),
+    'dp3': (0x05, 2), 'dp4': (0x06, 2), 'min': (0x07, 2), 'max': (0x08, 2), 'slt': (0x09, 2),
+    'sge': (0x0A, 2), 'cmp': (0x0B, 3), 'frc': (0x0C, 1), 'flr': (0x0D, 1), 'rcp': (0x0E, 1),
+    'rsq': (0x0F, 1), 'ex2': (0x10, 1), 'lg2': (0x11, 1), 'tex': (0x20, 1), 'kil': (0x21, 1),
+    'txb': (0x22, 1), 'txl': (0x23, 1), 'end': (0x3F, 0),
+}
+NAMES = {code: name for name, (code, _) in OPS.items()}
+TEXTURE = {'tex', 'txb', 'txl'}
+NO_DST = {'nop', 'end', 'kil'}
+BANKS = {'v': 0, 'c': 1, 'r': 2, 'o': 3}
+BANK_NAMES = 'vcro'
+COMP = 'xyzw'
+LIMITS = {'vs': (128, 16, 9), 'fs': (64, 9, 2)}  # instructions, inputs, outputs
+CONSTANTS, TEMPS, SAMPLERS, MAX_TEX = 256, 16, 4, 8
+
+
+class AsmError(Exception):
+    pass
+
+
+def _register(text, line):
+    m = re.fullmatch(r'([vcro])(\d+)', text)
+    if not m:
+        raise AsmError(f'line {line}: bad register {text!r}')
+    return BANKS[m.group(1)], int(m.group(2))
+
+
+def _dst(text, line):
+    m = re.fullmatch(r'([vcro]\d+)(?:\.([xyzw]+))?', text)
+    if not m:
+        raise AsmError(f'line {line}: bad destination {text!r}')
+    bank, index = _register(m.group(1), line)
+    mask = 0xF
+    if m.group(2):
+        comps = m.group(2)
+        if list(comps) != sorted(set(comps), key=COMP.index):
+            raise AsmError(f'line {line}: write mask must be in xyzw order')
+        mask = sum(1 << COMP.index(c) for c in comps)
+    return bank, index, mask
+
+
+def _src(text, line):
+    neg = text.startswith('-')
+    if neg:
+        text = text[1:]
+    absolute = text.startswith('|') and text.endswith('|')
+    if absolute:
+        text = text[1:-1]
+    m = re.fullmatch(r'([vcro]\d+)(?:\.([xyzw]{1,4}))?', text)
+    if not m:
+        raise AsmError(f'line {line}: bad source {text!r}')
+    bank, index = _register(m.group(1), line)
+    sw = m.group(2) or 'xyzw'
+    if len(sw) == 1:
+        sw *= 4
+    elif len(sw) != 4:
+        raise AsmError(f'line {line}: swizzle needs 1 or 4 components')
+    swizzle = 0
+    for c in sw:
+        swizzle = swizzle << 2 | COMP.index(c)
+    return bank << 30 | index << 22 | swizzle << 14 | neg << 13 | absolute << 12
+
+
+def encode(op, dst, saturate, sampler, srcs):
+    code, _ = OPS[op]
+    w0 = code << 24 | saturate << 9 | sampler << 5
+    if op not in NO_DST:
+        bank, index, mask = dst
+        enc = (mask & 1) << 3 | (mask & 2) << 1 | (mask & 4) >> 1 | (mask & 8) >> 3
+        w0 |= bank << 22 | index << 14 | enc << 10
+    words = [w0] + list(srcs) + [0] * (3 - len(srcs))
+    return words
+
+
+def assemble(source):
+    """Returns (stage_word, list of 32-bit words)."""
+    stage = None
+    precision = 0
+    words = []
+    for n, raw in enumerate(source.splitlines(), 1):
+        text = re.split(r'[;#]', raw, maxsplit=1)[0].strip()
+        if not text:
+            continue
+        if text.startswith('.'):
+            parts = text.split()
+            if parts[0] not in ('.vs', '.fs') or stage is not None:
+                raise AsmError(f'line {n}: expected one .vs or .fs directive')
+            stage = parts[0][1:]
+            if parts[1:] == ['fp16'] and stage == 'fs':
+                precision = 1
+            elif parts[1:]:
+                raise AsmError(f'line {n}: unknown option {parts[1:]}')
+            continue
+        if stage is None:
+            raise AsmError(f'line {n}: missing .vs or .fs')
+        m = re.fullmatch(r'([a-z0-9]+)(_sat)?\s*(.*)', text)
+        op, saturate, rest = m.group(1), bool(m.group(2)), m.group(3)
+        if op not in OPS:
+            raise AsmError(f'line {n}: unknown instruction {op!r}')
+        operands = [o.strip() for o in rest.split(',')] if rest.strip() else []
+        sampler = 0
+        if op in TEXTURE:
+            if not operands or not re.fullmatch(r's\d+', operands[-1]):
+                raise AsmError(f'line {n}: {op} needs a sampler sN last')
+            sampler = int(operands.pop()[1:])
+        arity = OPS[op][1]
+        dst = None
+        if op not in NO_DST:
+            if not operands:
+                raise AsmError(f'line {n}: missing destination')
+            dst = _dst(operands.pop(0), n)
+        elif saturate:
+            raise AsmError(f'line {n}: {op} has no destination to saturate')
+        if len(operands) != arity:
+            raise AsmError(f'line {n}: {op} takes {arity} source(s)')
+        words += encode(op, dst, saturate, sampler, [_src(o, n) for o in operands])
+    if stage is None:
+        raise AsmError('empty program')
+    stage_word = (0 if stage == 'vs' else 1) | precision << 4
+    check(stage_word, words)
+    return stage_word, words
+
+
+def check(stage_word, words):
+    """The static check of SHADER_UPLOAD; raises AsmError."""
+    if stage_word & ~0xFF or stage_word & 0xF > 1:
+        raise AsmError('bad stage word')
+    stage = 'vs' if stage_word & 0xF == 0 else 'fs'
+    if stage_word >> 4 not in ((0, 1) if stage == 'fs' else (0,)):
+        raise AsmError('FP16 is only for the FS')
+    limit, inputs, outputs = LIMITS[stage]
+    if not words or len(words) % 4:
+        raise AsmError('program length')
+    count = len(words) // 4
+    if count > limit:
+        raise AsmError(f'{count} instructions; the {stage} limit is {limit}')
+    o0, tex = 0, 0
+    for k in range(count):
+        w = words[k * 4:k * 4 + 4]
+        name = NAMES.get(w[0] >> 24)
+        if name is None:
+            raise AsmError(f'instruction {k}: opcode')
+        if name == 'end' and k != count - 1:
+            raise AsmError('END must be last')
+        if w[0] & 0x1F:
+            raise AsmError(f'instruction {k}: reserved bits')
+        if (name in TEXTURE or name == 'kil') and stage != 'fs':
+            raise AsmError(f'instruction {k}: {name} is FS-only')
+        sampler = w[0] >> 5 & 0xF
+        if name in TEXTURE:
+            if sampler >= SAMPLERS:
+                raise AsmError(f'instruction {k}: sampler')
+            tex += 1
+        elif sampler:
+            raise AsmError(f'instruction {k}: sampler field')
+        if name not in NO_DST:
+            bank, index = w[0] >> 22 & 3, w[0] >> 14 & 0xFF
+            ok = (bank == 2 and index < TEMPS) or (bank == 3 and index < outputs)
+            if not ok:
+                raise AsmError(f'instruction {k}: destination')
+            if bank == 3 and index == 0:
+                e = w[0] >> 10 & 0xF
+                o0 |= (e >> 3 & 1) | (e >> 1 & 2) | (e << 1 & 4) | (e << 3 & 8)
+        elif w[0] & 0x00FFFFE0:
+            raise AsmError(f'instruction {k}: {name} has no destination')
+        for i in range(3):
+            s = w[1 + i]
+            if i >= OPS[name][1]:
+                if s:
+                    raise AsmError(f'instruction {k}: unused source must be 0')
+                continue
+            bank, index = s >> 30, s >> 22 & 0xFF
+            if s & 0xFFF or bank == 3 or (bank == 0 and index >= inputs) or (bank == 2 and index >= TEMPS):
+                raise AsmError(f'instruction {k}: source {i}')
+    if tex > MAX_TEX:
+        raise AsmError(f'{tex} texture instructions; the limit is {MAX_TEX}')
+    if o0 != 0xF:
+        raise AsmError('o0 must be written in full (xyzw)')
+
+
+def _fmt_src(s):
+    bank, index, sw = s >> 30, s >> 22 & 0xFF, s >> 14 & 0xFF
+    comps = ''.join(COMP[sw >> (6 - 2 * i) & 3] for i in range(4))
+    text = f'{BANK_NAMES[bank]}{index}'
+    if comps != 'xyzw':
+        text += '.' + (comps[0] if len(set(comps)) == 1 else comps)
+    if s >> 12 & 1:
+        text = f'|{text}|'
+    if s >> 13 & 1:
+        text = '-' + text
+    return text
+
+
+def disassemble(stage_word, words):
+    check(stage_word, words)
+    lines = ['.vs' if stage_word & 0xF == 0 else ('.fs fp16' if stage_word >> 4 else '.fs')]
+    for k in range(0, len(words), 4):
+        w = words[k:k + 4]
+        name = NAMES[w[0] >> 24]
+        ops = []
+        if name not in NO_DST:
+            e = w[0] >> 10 & 0xF
+            mask = (e >> 3 & 1) | (e >> 1 & 2) | (e << 1 & 4) | (e << 3 & 8)
+            d = f'{BANK_NAMES[w[0] >> 22 & 3]}{w[0] >> 14 & 0xFF}'
+            if mask != 0xF:
+                d += '.' + ''.join(COMP[i] for i in range(4) if mask >> i & 1)
+            ops.append(d)
+        ops += [_fmt_src(s) for s in w[1:1 + OPS[name][1]]]
+        if name in TEXTURE:
+            ops.append(f's{w[0] >> 5 & 0xF}')
+        sat = '_sat' if w[0] >> 9 & 1 else ''
+        lines.append(f'{name}{sat} {", ".join(ops)}'.rstrip())
+    return '\n'.join(lines) + '\n'
+
+
+def to_bytes(stage_word, words):
+    return struct.pack(f'>{2 + len(words)}I', stage_word, len(words) // 4, *words)
+
+
+def from_bytes(data):
+    stage_word, count = struct.unpack_from('>2I', data)
+    if len(data) != 8 + count * 16:
+        raise AsmError('binary length does not match the instruction count')
+    return stage_word, list(struct.unpack_from(f'>{count * 4}I', data, 8))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument('input')
+    ap.add_argument('-o', '--output')
+    ap.add_argument('-d', '--disassemble', action='store_true')
+    ap.add_argument('--format', choices=['bin', 'hex', 'c'], default='bin',
+                    help='bin: stage word, count, code; hex: one word per line; c: an initializer')
+    args = ap.parse_args(argv)
+    try:
+        if args.disassemble:
+            with open(args.input, 'rb') as f:
+                text = disassemble(*from_bytes(f.read()))
+            if args.output:
+                open(args.output, 'w', encoding='utf-8').write(text)
+            else:
+                sys.stdout.write(text)
+            return 0
+        stage_word, words = assemble(open(args.input, encoding='utf-8').read())
+    except AsmError as e:
+        print(f'{args.input}: {e}', file=sys.stderr)
+        return 1
+    if args.format == 'bin':
+        data = to_bytes(stage_word, words)
+        if not args.output:
+            print('binary output needs -o', file=sys.stderr)
+            return 1
+        open(args.output, 'wb').write(data)
+        return 0
+    all_words = [stage_word, len(words) // 4] + words
+    if args.format == 'hex':
+        text = ''.join(f'{w:08x}\n' for w in all_words)
+    else:
+        body = ',\n'.join('    ' + ', '.join(f'0x{w:08X}u' for w in all_words[i:i + 4]) for i in range(0, len(all_words), 4))
+        text = f'/* stage word, instruction count, code */\n{{\n{body}\n}}\n'
+    if args.output:
+        open(args.output, 'w', encoding='utf-8').write(text)
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
