@@ -55,8 +55,9 @@ void *fs_alloc(uint32_t size) { return calloc(1, size ? size : 1); }
 void fs_free(void *p) { free(p); }
 fs_time fs_now(void) { return now_value; }
 
-fnd_status fs_dev_open(const char *service, uint32_t flags, uint32_t *handle) {
+fnd_status fs_dev_open(const char *service, uint32_t unit, uint32_t flags, uint32_t *handle) {
     (void)service;
+    (void)unit;
     dev_open_flags = flags;
     if (dev_open_status)
         return dev_open_status;

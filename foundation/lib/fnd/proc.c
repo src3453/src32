@@ -308,7 +308,10 @@ fnd_status fnd__exec(const char *path, const fnd_exec_t *ex, fnd_handle console,
 }
 
 fnd_status fnd_proc_exec(const char *path, const fnd_exec_t *ex, fnd_handle *proc) {
-    return fnd__exec(path, ex, fnd_console(), proc);
+    fnd_handle console = fnd_console();
+    if ((ex->flags & FND_EXEC_CONSOLE_STDIN) && ex->std_in)
+        console = ex->std_in; /* a program that talks to its terminal must reach the pty, not our console */
+    return fnd__exec(path, ex, console, proc);
 }
 
 fnd_status fnd_proc_wait(fnd_handle proc, int32_t *code) {

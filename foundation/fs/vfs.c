@@ -10,17 +10,27 @@ vfs_mount vfs_mounts[VFS_MOUNTS];
 /* Built-in boot configuration of /dev (§11.1). con is the console service
  * (spec_Foundation_API.md §9: it registers dev.con); null is served by fs. */
 const vfs_devnode vfs_devnodes[] = {
-    {"con", VFS_DEV_SERVICE, "dev.con", FND_TYPE_CONSOLE, 0, 0x0036u},
-    {"null", VFS_DEV_NULL, 0, FND_TYPE_DEVICE, 0, 0x0036u},
-    {"fb0", VFS_DEV_SERVICE, "dev.fb0", FND_TYPE_DEVICE, 0, 0x0036u},
-    {"sgu", VFS_DEV_SERVICE, "dev.sgu", FND_TYPE_DEVICE, 0, 0x0036u},
-    {"sgc", VFS_DEV_SERVICE, "dev.sgc", FND_TYPE_DEVICE, 0, 0x0036u},
-    {"vpu", VFS_DEV_SERVICE, "dev.vpu", FND_TYPE_DEVICE, 0, 0x0036u},
-    {"trng", VFS_DEV_SERVICE, "dev.trng", FND_TYPE_DEVICE, 0, 0x0024u},
-    {"prng", VFS_DEV_SERVICE, "dev.prng", FND_TYPE_DEVICE, 0, 0x0024u},
-    {"uart0", VFS_DEV_SERVICE, "dev.uart0", FND_TYPE_DEVICE, 0, 0x0036u},
-    {"cnet", VFS_DEV_SERVICE, "dev.cnet", FND_TYPE_DEVICE, 0, 0x0036u},
-    {"input", VFS_DEV_SERVICE, "dev.input", FND_TYPE_DEVICE, 0, 0x0024u},
+    {"con", VFS_DEV_SERVICE, "dev.con", FND_TYPE_CONSOLE, 0, 0x0036u, 0},
+    {"null", VFS_DEV_NULL, 0, FND_TYPE_DEVICE, 0, 0x0036u, 0},
+    {"fb0", VFS_DEV_SERVICE, "dev.fb0", FND_TYPE_DEVICE, 0, 0x0036u, 0},
+    {"sgu", VFS_DEV_SERVICE, "dev.sgu", FND_TYPE_DEVICE, 0, 0x0036u, 0},
+    {"sgc", VFS_DEV_SERVICE, "dev.sgc", FND_TYPE_DEVICE, 0, 0x0036u, 0},
+    {"vpu", VFS_DEV_SERVICE, "dev.vpu", FND_TYPE_DEVICE, 0, 0x0036u, 0},
+    {"trng", VFS_DEV_SERVICE, "dev.trng", FND_TYPE_DEVICE, 0, 0x0024u, 0},
+    {"prng", VFS_DEV_SERVICE, "dev.prng", FND_TYPE_DEVICE, 0, 0x0024u, 0},
+    {"uart0", VFS_DEV_SERVICE, "dev.uart0", FND_TYPE_DEVICE, 0, 0x0036u, 0},
+    {"cnet", VFS_DEV_SERVICE, "dev.cnet", FND_TYPE_DEVICE, 0, 0x0036u, 0},
+    {"input", VFS_DEV_SERVICE, "dev.input", FND_TYPE_DEVICE, 0, 0x0024u, 0},
+    /* The pty service (API §9.10): ptmx makes a master, pty<n> is the slave (a terminal for the console protocol). */
+    {"ptmx", VFS_DEV_SERVICE, "dev.pty", FND_TYPE_DEVICE, 0, 0x0036u, 0},
+    {"pty0", VFS_DEV_SERVICE, "dev.pty", FND_TYPE_CONSOLE, 0, 0x0036u, 1},
+    {"pty1", VFS_DEV_SERVICE, "dev.pty", FND_TYPE_CONSOLE, 0, 0x0036u, 2},
+    {"pty2", VFS_DEV_SERVICE, "dev.pty", FND_TYPE_CONSOLE, 0, 0x0036u, 3},
+    {"pty3", VFS_DEV_SERVICE, "dev.pty", FND_TYPE_CONSOLE, 0, 0x0036u, 4},
+    {"pty4", VFS_DEV_SERVICE, "dev.pty", FND_TYPE_CONSOLE, 0, 0x0036u, 5},
+    {"pty5", VFS_DEV_SERVICE, "dev.pty", FND_TYPE_CONSOLE, 0, 0x0036u, 6},
+    {"pty6", VFS_DEV_SERVICE, "dev.pty", FND_TYPE_CONSOLE, 0, 0x0036u, 7},
+    {"pty7", VFS_DEV_SERVICE, "dev.pty", FND_TYPE_CONSOLE, 0, 0x0036u, 8},
 };
 const uint32_t vfs_devnode_count = sizeof vfs_devnodes / sizeof vfs_devnodes[0];
 

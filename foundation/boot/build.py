@@ -12,6 +12,7 @@ into any free RAM, so none of them has an address of its own:
     disk       the disk service, blk_io for fs (services/disk)
     fs         the fs service (fs/)
     pipe       the pipe service (services/pipe)
+    pty        the pseudo-terminal service (services/pty)
     shell      /bin/shell.wax (doc/spec_Foundation_shell.md)
     /bin/*     the standard commands (bin/, §10.3 of the shell spec)
 
@@ -437,6 +438,9 @@ def main(argv=None):
         dict(name="pipe", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
              image=pool.submit(static, [services / "pipe/main.c"], out / "pipe.wax", args)),
         # netfs (doc/spec_NET_FP.md §11): /net over CFP. It links libl3p and libcnet in.
+        # pty (doc/spec_Foundation_API.md §9.10): /dev/ptmx and /dev/pty0../dev/pty7.
+        dict(name="pty", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
+             image=pool.submit(static, [services / "pty/main.c"], out / "pty.wax", args)),
         dict(name="netfs", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
              image=pool.submit(static, [services / "netfs/main.c", L3P_DIR / "l3p.c", CNET_DIR / "cnet.c"],
                                out / "netfs.wax", args)),

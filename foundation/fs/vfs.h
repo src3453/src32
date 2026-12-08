@@ -45,6 +45,7 @@ typedef struct {
     const char *service; /* dev.<name> for VFS_DEV_SERVICE */
     uint32_t type;       /* FND_TYPE_DEVICE or FND_TYPE_CONSOLE */
     uint32_t uid, mode;
+    uint32_t unit; /* DEV_OPEN a1: tells the nodes of one service apart (pty: 0 = ptmx, n + 1 = pty<n>) */
 } vfs_devnode;
 
 typedef struct {

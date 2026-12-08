@@ -74,6 +74,6 @@ void fs_server_gone(uint32_t badge);
 
 /* Platform: opens a stream of a device service (DEV_OPEN, §9) and returns
  * the stream handle, which fs then forwards to the client. */
-fnd_status fs_dev_open(const char *service, uint32_t flags, uint32_t *handle);
+fnd_status fs_dev_open(const char *service, uint32_t unit, uint32_t flags, uint32_t *handle);
 
 #endif

@@ -38,6 +38,7 @@ typedef struct {
 
 /* §11.6 */
 #define FND_EXEC_KEEP_ARGV0 1u /* argv[0] is passed as given, not replaced by the path */
+#define FND_EXEC_CONSOLE_STDIN 2u /* the child's CONSOLE is std_in (a pty slave), not ours; needs std_in */
 typedef struct {
     uint32_t argc;
     const char *const *argv; /* argv[0] included */

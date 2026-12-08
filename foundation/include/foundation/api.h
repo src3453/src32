@@ -63,6 +63,15 @@
 /* §9a: the pipe service. */
 #define FND_PIPE_OPEN 0x0400u
 
+/* §9.10: pseudo-terminals (the pty service). Master stream operations; the slave speaks the console
+ * protocol (§8). */
+#define FND_PTY_GET_INFO 0x1700u  /* reply a0 = pty index (the slave is /dev/pty<index>) */
+#define FND_PTY_SET_SIZE 0x1701u  /* a0 = columns, a1 = rows (1-1000) */
+#define FND_PTY_GET_SIZE 0x1702u  /* reply a0 = columns, a1 = rows */
+#define FND_PTY_SET_FLAGS 0x1703u /* a0 = FND_PTY_F_*; reply a0 = the previous flags */
+#define FND_PTY_F_ONLCR 1u        /* slave output: LF becomes CR LF (default) */
+#define FND_PTY_COUNT 8u
+
 /* §9: device services. */
 #define FND_DEV_OPEN 0x0300u
 

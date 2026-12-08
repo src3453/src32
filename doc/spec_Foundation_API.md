@@ -61,6 +61,7 @@ Revision 0.1、2026-10-24。Status: **ドラフト（主要な設計判断は確
 | `0x1400–0x14FF` | CNET ソケット操作（§9.6） |
 | `0x1500–0x15FF` | PeC 入力 `/dev/input`（§9.8） |
 | `0x1600–0x16FF` | VPU 3D コマンド FIFO `/dev/vpu`（§9.9） |
+| `0x1700–0x17FF` | pty マスターの操作（§9.10） |
 | `0x8000–0xFFFEFFFF` | 各サービスの独自操作 |
 | `0xFFFF0000–` | カーネルの通知（[Foundation §8.5](spec_Foundation.md)） |
 
@@ -675,6 +676,23 @@ STATUS の bit は `0x01` BUSY、`0x02` FIFO_FULL、`0x04` DONE、`0x08` COMMAND
 
 C API は `<foundation/vpu.h>` の `fnd_vpu_get_status`、`fnd_vpu_set_output`、`fnd_vpu_reset`、`fnd_vpu_wait_idle`、`fnd_vpu_set_resolution`、`fnd_vpu_set_double_buffer`、`fnd_vpu_flip`、`fnd_vpu_submit`（コマンド境界で分けて投入し、語数を返す。1個も入らなければ WOULD_BLOCK）、`fnd_vpu_upload`（`VPU_WRITE_PART` で大きなアップロードコマンド1個を送り切る）とコマンド定数です。`fnd_write` は短い書き込みを IO にするので、`/dev/vpu` には `fnd_vpu_submit` を使ってください。
 
+### 9.10 疑似端末 `/dev/ptmx`・`/dev/pty0`〜`/dev/pty7`
+
+`pty` サービス（`dev.pty`、`foundation/services/pty`）が、端末エミュレータや遠隔ログインのためにコンソール互換の端末を作ります。8 組まで同時に使えます。fs は 9 個のノードを同じサービスへ結び付け、`DEV_OPEN` の `a1` でノードを区別します（0 = `ptmx`、n + 1 = `pty<n>`。ほかのデバイスサービスは `a1` を使いません）。
+
+| ノード | mode | 型 | 意味 |
+|---|---|---|---|
+| `/dev/ptmx` | `0x0036` | DEVICE | 開くと空いている組の**マスター**になる。空きがなければ `FND_E_LIMIT` |
+| `/dev/pty<n>` | `0x0036` | CONSOLE | 組 n の**スレーブ**。マスターが開いていなければ `FND_E_NO_MEDIA` |
+
+マスターを開いたプログラム（端末エミュレータ）は、`FND_PTY_GET_INFO`（`0x1700`、応答 `a0` = n）で番号を知り、`/dev/pty<n>` を開いて、子プログラムの STDIN／STDOUT／STDERR に渡します。子がコンソールの操作（`fnd_con_*`、§8.3）も端末へ向けるには、`fnd_exec_t.flags` に `FND_EXEC_CONSOLE_STDIN` を指定して、`std_in` を CONSOLE の役割にします（指定しなければ子は親のコンソールを引き継ぎます）。スレーブの `ST_STAT` は型が CONSOLE なので、`fnd_stream_stat` による端末判定（`cat`、`more`、pkcl の `isatty`）が通ります。
+
+- **マスター**：`ST_READ` はスレーブの出力（LINE モードのエコーを含む）を読みます。出力がなければ待ち、スレーブ側がすべて閉じたあとは残りを返してから 0 byte（EOF）です。`ST_WRITE` は端末の入力で、UTF-8 と §8 の UART と同じキー列（矢印、Home/End/Delete、PageUp/Down、`ESC [ 1;m A` などの修飾付き、`ESC O`、Ctrl+文字、CR／LF／CRLF の Enter、BS／DEL の Backspace、5 tick 待って確定する単独 ESC）をキーに変換します。マスターへの書き込みは待たず、読まれないキーはキュー（256 キー）が満杯のときに捨てます。マスターを閉じると**ハングアップ**になり、スレーブの `ST_READ` は 0 byte、`ST_WRITE` と `CON_BREAK_WAIT` は `FND_E_PEER_GONE` を返し、待っている要求も同じ結果で終わります。スレーブがすべて閉じ、マスターも閉じると組は解放されます。
+- **スレーブ**：コンソールのプロトコル（§8.2〜§8.4）を話します。`LINE`／`RAW`／`RAW_NOBREAK` の入力、`CON_READ_KEY`、`CON_BREAK_WAIT`（Ctrl+C）、Ctrl+D の EOF は、キーがマスターの書き込みから来る点を除いてコンソールと同じです。`ST_WRITE` は出力バッファ（8192 bytes）にそのまま積まれ、入りきらないときは全体が入るまで待ちます（pipe と同じ原子的な書き込み）。`CON_CLEAR`、`CON_SET_CURSOR`、`CON_SET_COLOR` は ANSI（`ESC [ 2 J ESC [ H`、`ESC [ r ; c H`、`ESC [ 0 ; fg ; bg m`）としてマスターへ出ます。`CON_GET_SIZE` は端末の大きさです。`CON_GET_DISPLAY` は 1（80 列）を返し、`CON_GET_CURSOR`、`CON_KEY_STATE`、`CON_SET_DISPLAY`、レイアウトの操作は `FND_E_UNSUPPORTED` です（画面を持たず、物理キーもないため）。
+- **マスターの操作**：`FND_PTY_SET_SIZE`（`0x1701`、`a0` = 桁、`a1` = 行、1〜1000。既定 80×24）、`FND_PTY_GET_SIZE`（`0x1702`、応答 `a0`、`a1`）、`FND_PTY_SET_FLAGS`（`0x1703`、`a0` = フラグ、応答 `a0` = 変更前のフラグ）。フラグは `FND_PTY_F_ONLCR`（1、既定で有効）だけで、有効なときスレーブの出力（LF の直前が CR でないもの）と LINE モードのエコーの LF を CR LF にします。バイト列をそのまま受け取りたいときは 0 にします。サイズの変更を知らせるシグナルや通知はありません。スレーブの `CON_GET_SIZE` が現在の値を返すので、クライアントが必要なときに読み直します。これらの操作をスレーブへ送ると `FND_E_UNSUPPORTED` です。
+- `DEV_OPEN` ごとに 1 ストリームができ、fork や dup で増えたハンドルはそのストリームを共有します。サービスは、そのストリームの最後のハンドルが閉じられたとき（`CLIENT_GONE`）に閉じたと扱います。
+- GUI の `terminal` は、まだ pipe で子を動かしていて、pty を使いません。
+
 ## 10. 構造体
 
 ### 10.1 `fnd_stat`（64 bytes）
@@ -823,7 +841,7 @@ typedef struct {
     const char *const *argv;      /* argv[0] を含む */
     const char        *cwd;       /* NULL なら現在の cwd */
     fnd_handle         std_in, std_out, std_err;   /* 0 なら自分のものを渡す */
-    uint32_t           flags;     /* FND_EXEC_KEEP_ARGV0（1）: argv[0] を置き換えずそのまま渡す。他は予約。0 */
+    uint32_t           flags;     /* FND_EXEC_KEEP_ARGV0（1）: argv[0] を置き換えずそのまま渡す。FND_EXEC_CONSOLE_STDIN（2）: 子の CONSOLE を std_in にする（§9.10）。他は予約。0 */
     const char *const *envp;      /* NULL 終端の "NAME=value"。NULL なら空の環境 */
 } fnd_exec_t;
 

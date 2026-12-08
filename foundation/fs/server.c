@@ -738,7 +738,7 @@ static fnd_status open_device(fs_obj *s, const vfs_info *info, uint32_t flags, f
         r->new_badge = o->badge;
     } else {
         uint32_t h;
-        if ((st = fs_dev_open(info->dev->service, flags, &h)) != FND_OK)
+        if ((st = fs_dev_open(info->dev->service, info->dev->unit, flags, &h)) != FND_OK)
             return st;
         r->fwd_handle = h;
     }

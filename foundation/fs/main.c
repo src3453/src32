@@ -52,11 +52,11 @@ fs_time fs_now(void) {
 }
 
 /* §6.4, §9: fs asks the device service for a stream and forwards it. */
-fnd_status fs_dev_open(const char *service, uint32_t flags, uint32_t *handle) {
+fnd_status fs_dev_open(const char *service, uint32_t unit, uint32_t flags, uint32_t *handle) {
     int32_t ch = fnd_sys_svc_lookup(service);
     if (ch < 0)
         return ch == FND_E_NOT_FOUND ? FND_E_NO_MEDIA : ch;
-    uint32_t args[4] = {flags, 0, 0, 0};
+    uint32_t args[4] = {flags, unit, 0, 0};
     fnd_msg rep;
     fnd_status st = fnd_call((fnd_handle)ch, FND_DEV_OPEN, args, 0, 0, 0, 0, &rep);
     fnd_sys_handle_close((uint32_t)ch);
