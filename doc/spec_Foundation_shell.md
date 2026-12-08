@@ -351,6 +351,7 @@ WAL を必要とするプログラム（WAX v3／v4）では、`fnd_proc_exec` �
 | `wavplay` | `wavplay FILE` | PCM WAV（8/16bit、mono/stereo）をSGU v2.1 FIFO DACへ再生。ステレオは2chを左右へ振り切る。Esc/qで停止。[詳細](spec_Foundation_wavplay.md) |
 | `uname` | `uname` | OS の版 `Foundation OS (kernel ABI <major>.<minor>)`（`sys_info` sel 0）を 1 行表示する |
 | `free` | `free` | Main RAM の容量と空き容量、VRAM と PCMRAM の容量を KiB で表示する（`sys_info` sel 0, 3） |
+| `diskinfo` | `diskinfo [path...]` | 各 `path` を含むボリュームの形式（FS2／DSFS／RAM／仮想／ネットワーク）、IDC slot、`rw`／`ro`、データ領域の総容量・使用量・空き容量を byte で表示する（`FS_VOLUME_INFO`、API §6.3、§10.3）。容量のない仮想ボリュームは `capacity: none`。省略時は cwd（`.`）。失敗した `path` は §11.1 の形式で報告して残りを続け、最初の失敗のコードで終了する |
 | `ps` | `ps` | プロセス一覧を表示する（`sys_info` sel 1）。列は PID、PARENT、STATE、PRIO、MEM、NAME |
 | `top` | `top [-n count]` | 1 秒ごとの差分から user / kernel（概算）/ idle の CPU 使用率、メモリ容量、CPU 使用率順のプロセス一覧を表示する（`sys_info` sel 0, 1, 2）。引数なしでは画面を更新し、q または Ctrl+C で終了（キーは `fnd_con_pollkey` で待たずに読む）。`-n` は正の整数で、指定回数を通常出力して終了する |
 | `pika` | `pika [SCRIPT]` | PikaPython 1.14 の REPL（引数なし、`exit()` で終了）またはスクリプト実行。`/lib/pika.1.wal` を import する。詳細は [PikaPython](spec_Foundation_pikapython.md) |

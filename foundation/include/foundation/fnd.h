@@ -36,6 +36,14 @@ typedef struct {
     char name[1025];
 } fnd_dirent_t;
 
+/* §10.3, 32 bytes, the wire layout. */
+typedef struct {
+    uint32_t fs_type, flags;
+    uint32_t total_hi, total_lo;
+    uint32_t free_hi, free_lo;
+    uint32_t slot, reserved;
+} fnd_volinfo_t;
+
 /* §11.6 */
 #define FND_EXEC_KEEP_ARGV0 1u /* argv[0] is passed as given, not replaced by the path */
 #define FND_EXEC_CONSOLE_STDIN 2u /* the child's CONSOLE is std_in (a pty slave), not ours; needs std_in */
@@ -89,6 +97,8 @@ fnd_status fnd_dir_open(const char *path, fnd_handle *out);
 fnd_status fnd_dir_next(fnd_handle d, fnd_dirent_t *ent);
 /* サービスの列挙位置と内部キャッシュを先頭へ戻す。 */
 fnd_status fnd_dir_rewind(fnd_handle d);
+/* パスを含むボリュームの形式、flags、容量、IDC slot を返す。 */
+fnd_status fnd_volume_info(const char *path, fnd_volinfo_t *vi);
 fnd_status fnd_cwd_set(const char *path);
 fnd_status fnd_cwd_get(char *buf, uint32_t cap, uint32_t *len);
 

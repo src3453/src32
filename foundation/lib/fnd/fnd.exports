@@ -1,4 +1,4 @@
-# libfnd as the WAL "fnd" 1.4 (doc/spec_Foundation_API.md §11,
+# libfnd as the WAL "fnd" 1.5 (doc/spec_Foundation_API.md §11,
 # doc/spec_WAX_v4.md §6.2). One export per line: name and call ABI 2
 # signature, as tools/llvm-src32 --exports reads them. Keep in step with
 # <foundation/fnd.h>; changing a signature needs a new major version.
@@ -43,4 +43,5 @@ fnd_std_out fn()->u32
 fnd_stream_stat fn(u32,ptr)->i32
 fnd_strerror fn(i32)->ptr
 fnd_sync fn(u32)->i32
+fnd_volume_info fn(ptr,ptr)->i32
 fnd_write fn(u32,ptr,u32,ptr)->i32

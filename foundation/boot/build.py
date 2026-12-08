@@ -16,7 +16,7 @@ into any free RAM, so none of them has an address of its own:
     shell      /bin/shell.wax (doc/spec_Foundation_shell.md)
     /bin/*     the standard commands (bin/, §10.3 of the shell spec)
 
-libfnd is the WAL "fnd" 1.4 (/lib/fnd.1.wal, exports in lib/fnd/fnd.exports),
+libfnd is the WAL "fnd" 1.5 (/lib/fnd.1.wal, exports in lib/fnd/fnd.exports),
 and the shell and the commands are WAX v4 that import it; fnd_proc_exec
 reads it from /lib when it starts them (§9.5). init and the services are
 FNDBOOT modules (§11) with libfnd linked in, since the kernel starts them
@@ -82,7 +82,7 @@ BOOT_BLOCKS = fndboot.MAX_SIZE // fs2.BLOCK
 DISK_INODES = 512  # /usr/sdk alone has about 200 files
 MODE_EXEC = 0x003D  # owner RWX, other RX (doc/spec_FS2.md §8): /bin and /lib
 
-COMMANDS = ["cat", "clear", "color", "cp", "echo", "free", "hex", "keymap", "ls", "mkdir", "mode", "mv", "ps", "pwd", "rm", "rmdir", "top",
+COMMANDS = ["cat", "clear", "color", "cp", "diskinfo", "echo", "free", "hex", "keymap", "ls", "mkdir", "mode", "mv", "ps", "pwd", "rm", "rmdir", "top",
             "tree", "uname", "tinybasic", "pika", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "http", "browse", "netfs", "desktop", "calc", "about", "terminal", "files", "waxinfo", "objview", "edit", "disasm", "hexdump", "more", "less"]
 # The C development tools (doc/spec_Foundation_cc.md), built by their own
 # scripts: cc (lib/cc/build.py, with /usr/sdk) and asm (tools/solc-rs, which
@@ -95,8 +95,9 @@ INCLUDES = ["-I", str(ROOT / "sdk/cpt32/include"), "-I", str(FOUNDATION / "inclu
 # that start no others leave out proc.c.
 LIBFND = [FOUNDATION / "lib/fnd" / name for name in ("start.c", "mem.c", "strerror.c")]
 LIBFND_PROC = FOUNDATION / "lib/fnd/proc.c"
-# Only the WAL exports it; static users (fs, whose slot is nearly full) leave it out.
+# Only the WAL exports these; static users (fs, whose slot is nearly full) leave them out.
 LIBFND_RENAME = FOUNDATION / "lib/fnd/rename.c"
+LIBFND_VOLUME = FOUNDATION / "lib/fnd/volume.c"
 KERNEL = [FOUNDATION / "kernel" / name for name in ("sched.c", "proc.c", "mm.c", "trap.c", "ipc.c", "fb.c", "sgu.c", "sgc.c", "vpu.c", "pec.c", "input.c", "slink.c", "cnet.c", "cnet_soft.c", "blk.c", "wax.c",
                                                      "fndboot.c")]
 LZMA_DIR = FOUNDATION / "lib/lzma"
@@ -365,9 +366,10 @@ def main(argv=None):
     jobs = args.jobs if args.jobs > 0 else (os.cpu_count() or 1)
     pool = ThreadPoolExecutor(max_workers=jobs)
     # Every image below is an independent driver run, except that /bin programs import the fnd WAL.
-    fnd_job = pool.submit(driver, [*LIBFND, LIBFND_PROC, LIBFND_RENAME], root / "lib/fnd.1.wal", args, "--wal4",
+    fnd_job = pool.submit(driver, [*LIBFND, LIBFND_PROC, LIBFND_RENAME, LIBFND_VOLUME],
+                          root / "lib/fnd.1.wal", args, "--wal4",
                           "--image-id", "fnd",
-                          "--abi-version", "1.4", "--exports", FOUNDATION / "lib/fnd/fnd.exports")
+                          "--abi-version", "1.5", "--exports", FOUNDATION / "lib/fnd/fnd.exports")
     # /lib/lzma.1.wal: the LZMA SDK adapter (lib/lzma, WAL "lzma" 1.0). Self-contained: it needs
     # no libfnd and no heap, so it adds nothing to the fs heap; programs that import it pass an arena.
     lzma_spec = importlib.util.spec_from_file_location("lzma_build", LZMA_DIR / "build.py")

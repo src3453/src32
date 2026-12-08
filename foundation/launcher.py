@@ -36,7 +36,8 @@ else:
 # One line per module for the list. A name missing here is still listed (with no description),
 # so a new command added to build.py needs no change in this file to become selectable.
 DESCRIPTIONS = {
-    "cat": "ファイルの内容を表示", "clear": "画面を消去", "color": "文字色・背景色の指定", "cp": "ファイルをコピー", "echo": "引数を表示",
+    "cat": "ファイルの内容を表示", "clear": "画面を消去", "color": "文字色・背景色の指定", "cp": "ファイルをコピー",
+    "diskinfo": "ディスクの形式と空き容量", "echo": "引数を表示",
     "free": "メモリの空き容量", "hex": "16進エディタ", "hexdump": "16進ダンプ", "more": "ページャー（先頭から順に）", "less": "ページャー（戻れる）", "ls": "ディレクトリ一覧", "mkdir": "ディレクトリ作成",
     "mode": "表示モードの切り替え", "mv": "移動・名前変更", "ps": "プロセス一覧", "pwd": "カレントディレクトリ",
     "rm": "ファイル削除", "rmdir": "空ディレクトリ削除", "top": "CPU 使用率の表示", "uname": "システム情報",

@@ -165,6 +165,30 @@ class ShellTests(unittest.TestCase):
             '/>',
         ])
 
+    def test_diskinfo(self):
+        # §10.3 diskinfo: the format, slot, flags and data-area capacity of
+        # the volume that contains each path (FS_VOLUME_INFO).
+        vol = fs2.Volume(bytearray(self.disk))
+        root_total = fs2.PAYLOAD * (vol.sb['total_blocks'] - vol.sb['data_start'])
+        root_free = fs2.PAYLOAD * len(vol.free_blocks())
+        tmp = fs2.layout(96, 0, 32)  # fs/main.c: TMP_SECTORS, TMP_INODES
+        tmp_total = fs2.PAYLOAD * (96 - tmp['data_start'])
+        root = ['/:', '  format: FS2', '  slot: 0', '  flags: rw',
+                f'  total: {root_total} bytes', f'  used: {root_total - root_free} bytes',
+                f'  free: {root_free} bytes']
+        ram = ['/tmp:', '  format: RAM', '  slot: -', '  flags: rw',
+               f'  total: {tmp_total} bytes', '  used: 0 bytes', f'  free: {tmp_total} bytes']
+        # A whole 30-row screen per group: these outputs do not fit together.
+        self.assertEqual(self.screen('diskinfo /\\n', 'diskinfo\\n'), BANNER + [
+            '/> diskinfo /', *root, '/> diskinfo', '.:', *root[1:], '/>'])
+        self.assertEqual(self.screen('diskinfo /tmp\\n', 'diskinfo /dev\\n'), BANNER + [
+            '/> diskinfo /tmp', *ram, '/> diskinfo /dev', '/dev:', '  format: virtual',
+            '  slot: -', '  flags: ro', '  capacity: none', '/>'])
+        self.assertEqual(self.screen('diskinfo nope\\n', 'diskinfo /tmp nope; echo $?\\n'), BANNER + [
+            '/> diskinfo nope', 'diskinfo: nope: not found (-10)',
+            '/> diskinfo /tmp nope; echo $?', *ram,
+            '', 'diskinfo: nope: not found (-10)', '-10', '/>'])
+
     def test_quotes_and_variables(self):
         # §3.2, §5.1: values are not split again; '...' expands nothing.
         self.assertEqual(self.screen(
