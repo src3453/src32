@@ -3,7 +3,7 @@
 //! 1. `data.cgp` を作る（`project::build`）
 //! 2. Foundation を一度ビルドして `/lib/fnd.1.wal` を得る
 //! 3. ゲームのクレートを `build/crate` に作り、`cargo_src32.py` で `game.wax` にする
-//! 4. `/games/<name>/` と `/etc/autorun` を入れたディスクを作り直す
+//! 4. `/games/<name>/` と `/etc/autorun.fsh` を入れたディスクを作り直す
 //! 5. 実行するときは、そのディスクを付けて `cpt32` を起動する
 //!
 //! 外部のプログラム: Python、Clang、Cargo（`rust-src`）。ホストの環境変数 `PYTHON`、`CLANG`、`SRC32_ROOT` で上書きできる。
@@ -192,7 +192,7 @@ pub fn build_game(dir: &Path, options: &Options, log: &mut dyn FnMut(&str)) -> R
     let games = disk_root.join("games").join(&project.name);
     write(&games.join("data.cgp"), &pack.pack)?;
     write(&games.join("game.wax"), std::fs::read(&wax).map_err(io(&wax))?)?;
-    write(&disk_root.join("etc/autorun"), format!("/games/{}/game.wax\n", project.name))?;
+    write(&disk_root.join("etc/autorun.fsh"), format!("/games/{}/game.wax\n", project.name))?;
     let mut foundation = foundation_command(options, &build);
     foundation.arg("--root").arg(&disk_root);
     run_tool(foundation, "disk image", log)?;

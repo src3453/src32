@@ -555,7 +555,7 @@ assets:
 
 1. `build/data.cgp` を作る。
 2. `foundation/boot/build.py` で Foundation を作り（`/lib/fnd.1.wal` を得る）、`cargo_src32.py` でゲームを `game.wax` にする。ソースは `<dir>/game/src/lib.rs`（`--new` が雛形を置く。無ければ `src/cge/template_game.rs.in`）。
-3. `/games/<name>/{game.wax,data.cgp}` と `/etc/autorun`（[Foundation API](spec_Foundation_API.md) §12）を入れたディスクを作る。`<name>` は `a-z 0-9 - _` の 32 文字まで。
+3. `/games/<name>/{game.wax,data.cgp}` と `/etc/autorun.fsh`（[Foundation API](spec_Foundation_API.md) §12）を入れたディスクを作る。`<name>` は `a-z 0-9 - _` の 32 文字まで。
 4. `cargo build --release --bin cpt32` の後、`build/run/` の設定とディスクのコピーで `cpt32` を起動する。前に起動したエミュレータは止める（Run → Stop emulator でも止められる）。
 
 Python、Clang、Cargo（`rust-src`）が必要です。環境変数 `PYTHON`、`CLANG`、`SRC32_ROOT` で上書きできます。

@@ -1038,6 +1038,51 @@ static void run_line(const char *line, uint32_t len) {
     }
 }
 
+/* §8 (provisional): runs the file at path line by line with run_line. There is
+ * no script syntax yet: each line is an ordinary command line. A line longer
+ * than LINE_MAX is reported and skipped. */
+static void run_script(const char *path) {
+    static char buf[LINE_MAX + 1u];
+    fnd_handle file;
+    fnd_status status = fnd_file_open(path, FND_OPEN_READ, 0, &file);
+    if (status != FND_OK) {
+        last_status = report("shell", path, status);
+        return;
+    }
+    static char chunk[256];
+    uint32_t len = 0, got = 0, i = 0;
+    int too_long = 0, eof = 0;
+    while (!eof && !exit_requested) {
+        char c;
+        if (i >= got) {
+            got = 0;
+            i = 0;
+            if (fnd_read(file, chunk, sizeof chunk, &got) != FND_OK || got == 0) {
+                eof = 1;
+                c = '\n';
+            } else
+                c = chunk[i++];
+        } else
+            c = chunk[i++];
+        if (c != '\n') {
+            if (len < LINE_MAX)
+                buf[len++] = c;
+            else
+                too_long = 1;
+            continue;
+        }
+        if (len && buf[len - 1u] == '\r')
+            --len;
+        if (too_long)
+            last_status = report("shell", "line too long", FND_E_LIMIT);
+        else if (len)
+            run_line(buf, len);
+        len = 0;
+        too_long = 0;
+    }
+    fnd_close(file);
+}
+
 /* ---- interactive input (§9) ---- */
 
 static char line[LINE_MAX + 1u];
@@ -1437,8 +1482,13 @@ int main(void) {
     cur_out = fnd_std_out();
     cur_err = fnd_std_err();
     var_set("PATH", 4, "/bin", 4);
-    /* §2.1: arguments (-c, scripts) and /etc/profile.fsh are not handled
-     * yet, so the shell is always interactive. */
+    /* §2.1: -c and /etc/profile.fsh are not handled yet. */
+    if (fnd_argc() > 1u) {
+        /* Script mode (§8, provisional: just a list of commands). */
+        start_break_thread();
+        run_script(fnd_argv(1));
+        fnd_exit(exit_requested ? exit_code : last_status);
+    }
     show_versions();
     start_break_thread();
     for (;;) {

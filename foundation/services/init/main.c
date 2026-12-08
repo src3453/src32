@@ -43,43 +43,23 @@ static void say(fnd_handle con, const char *what, fnd_status status) {
         fnd_write(con, parts[i], str_len(parts[i]), 0);
 }
 
-/* §12: if /etc/autorun exists, its first line (a program path and arguments
- * separated by spaces) is run once, before the first shell. No quoting. */
-#define AUTORUN_BYTES 256u
-#define AUTORUN_ARGS 8u
-
+/* §12: if /etc/autorun.fsh exists, the shell runs it once as a script (one
+ * command per line; provisional, shell spec §8), before the first interactive shell. */
 static void autorun(fnd_handle con) {
-    static char line[AUTORUN_BYTES];
-    static const char *argv[AUTORUN_ARGS];
+    static const char *const script_argv[] = {"/bin/shell.wax", "/etc/autorun.fsh"};
     fnd_handle file;
-    if (fnd_file_open("/etc/autorun", FND_OPEN_READ, 0, &file) != FND_OK)
+    if (fnd_file_open("/etc/autorun.fsh", FND_OPEN_READ, 0, &file) != FND_OK)
         return;
-    uint32_t got = 0;
-    if (fnd_read(file, line, sizeof line - 1u, &got) != FND_OK)
-        got = 0;
     fnd_close(file);
-    uint32_t argc = 0, i = 0;
-    while (i < got && line[i] != '\n' && line[i] != '\r') {
-        if (line[i] == ' ') {
-            line[i++] = 0;
-            continue;
-        }
-        if (argc < AUTORUN_ARGS && (i == 0 || !line[i - 1u]))
-            argv[argc++] = &line[i];
-        ++i;
-    }
-    line[i] = 0;
-    if (!argc)
-        return;
-    fnd_exec_t ex = {argc, argv, "/", con, con, con, 0};
+    fnd_exec_t ex = {2u, script_argv, "/", con, con, con, 0};
     fnd_handle child;
     int32_t code;
-    fnd_status status = fnd__exec(argv[0], &ex, con, &child);
+    fnd_status status = fnd__exec(script_argv[0], &ex, con, &child);
     if (status == FND_OK) {
         fnd_proc_wait(child, &code);
         fnd_close(child);
     } else
-        say(con, argv[0], status);
+        say(con, script_argv[0], status);
 }
 
 int main(void) {

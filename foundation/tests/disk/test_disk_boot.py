@@ -127,7 +127,7 @@ class DiskBootTests(unittest.TestCase):
         # doc/spec_Foundation_API.md §12; `exit` ends the shell, and init starts a new one.
         root = self.work / 'autorun-root'
         (root / 'etc').mkdir(parents=True)
-        (root / 'etc/autorun').write_bytes(b'/bin/echo.wax auto  run\n/bin/echo.wax second line\n')
+        (root / 'etc/autorun.fsh').write_bytes(b'/bin/echo.wax auto  run\n/bin/echo.wax second line\n')
         build = self.work / 'autorun-build'
         command = [sys.executable, str(ROOT / 'foundation/boot/build.py'), str(build), '--root', str(root),
                    '--stop-ticks', str(STOP_TICKS), '--cache-dir', str(self.work / 'cache')]
@@ -138,9 +138,9 @@ class DiskBootTests(unittest.TestCase):
                                 errors='replace', timeout=600)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         rows = self.boot((build / 'foundation.img').read_bytes(), 42, FRAMES, '--type', f'{TYPE_FRAME}=exit\\n')
-        self.assertEqual(rows[:3], ['auto run'] + BANNER)
+        self.assertEqual(rows[:4], ['auto run', 'second line'] + BANNER[:2])
         self.assertEqual(rows.count('auto run'), 1, rows)
-        self.assertNotIn('second line', rows)
+        self.assertEqual(rows.count('second line'), 1, rows)
 
     def test_image_layout(self):
         volume = fs2.Volume(bytearray(self.image))
