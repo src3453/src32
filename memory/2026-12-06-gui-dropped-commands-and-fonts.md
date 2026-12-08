@@ -6,3 +6,4 @@
 - **ボタン幅:** desktop のパネルは最小幅 96、タスクバーは最小幅なし（文字＋16）。files の Up/Prev/Next は行用の最小幅を使わない（行用は `ui()` の先頭で毎フレーム設定し直す。設定は ctx に残るので、順序に注意）。
 - テスト: `foundation/tests/desktop`（About ボタン幅 96 に更新）、`foundation/tests/guisrv`。古い `src32_testbench` だと失敗するので先に release を作り直す。
 - `/etc/gui.conf` の `jit_only 1` で ASCII の事前描画（pinned）をやめ、全グリフを初回使用時に LRU で描く（既定 0）。テスト: test_jit_only_draws_the_same_text_without_the_ascii_preload。
+- `/etc/gui.conf` の `antialias 0` でグリフのカバレッジを 128 で二値化する（font.c の `no_aa`、既定 1=有効）。stb_truetype はヒンティングしないので、小さい px では字形が崩れやすい。テスト: test_antialias_off_makes_glyph_edges_hard。

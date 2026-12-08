@@ -97,8 +97,8 @@ def definitions(path: Path) -> list[str]:
     return [names[offset:names.index(b"\0", offset)].decode() for offset in offsets]
 
 
-def build_command(output: Path, wal: Path, clang=None) -> None:
-    """/bin/cc.wax."""
+def build_command(output: Path, wal: Path, clang=None, *, run=None) -> None:
+    """/bin/cc.wax. run(command, output) is the boot builder's artifact cache."""
     sources = [CHIBICC / name for name in cc.SOURCES] + LIBC + [HERE / "system.c"]
     command = [sys.executable, str(DRIVER), *map(str, sources), "--wax4", "--image-id", "cc",
                "--import-wal", str(wal), "--heap-hint", hex(HEAP_BYTES), "--user-stack-size", hex(STACK_BYTES),
@@ -107,7 +107,11 @@ def build_command(output: Path, wal: Path, clang=None) -> None:
                "-I", str(ROOT / "sdk/cpt32/include"), "-o", str(output)]
     if clang:
         command += ["--clang", str(clang)]
-    subprocess.run(command, check=True)
+    if run is None:
+        subprocess.run(command, check=True)
+    else:
+        # preprocess.c implements __DATE__ and __TIME__; the cc.wax it builds does not embed a time.
+        run(command, output, timestamp_sources=[CHIBICC / "preprocess.c"])
 
 
 def build(out, wal, clang=None) -> None:

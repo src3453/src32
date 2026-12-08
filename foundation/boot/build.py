@@ -250,7 +250,8 @@ def build_toolchain(tools, out, fnd, args):
     if "cc" in tools:
         cc_build = load_script("cc_build", FOUNDATION / "lib/cc/build.py")
         cc_build.build_sdk(root / "usr/sdk")
-        cc_build.build_command(root / "bin/cc.wax", Path(fnd), args.clang)
+        cc_build.build_command(root / "bin/cc.wax", Path(fnd), args.clang,
+                               run=args.artifact_cache.run if args.artifact_cache else None)
     if "asm" in tools:
         sys.path.insert(0, str(ROOT / "tools/llvm-src32"))
         import cargo_src32
@@ -437,10 +438,10 @@ def main(argv=None):
                                "-I", str(FOUNDATION / "fs"), stack=FS_STACK)),
         dict(name="pipe", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
              image=pool.submit(static, [services / "pipe/main.c"], out / "pipe.wax", args)),
-        # netfs (doc/spec_NET_FP.md §11): /net over CFP. It links libl3p and libcnet in.
         # pty (doc/spec_Foundation_API.md §9.10): /dev/ptmx and /dev/pty0../dev/pty7.
         dict(name="pty", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
              image=pool.submit(static, [services / "pty/main.c"], out / "pty.wax", args)),
+        # netfs (doc/spec_NET_FP.md §11): /net over CFP. It links libl3p and libcnet in.
         dict(name="netfs", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
              image=pool.submit(static, [services / "netfs/main.c", L3P_DIR / "l3p.c", CNET_DIR / "cnet.c"],
                                out / "netfs.wax", args)),

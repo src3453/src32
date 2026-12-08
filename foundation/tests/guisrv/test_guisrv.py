@@ -141,5 +141,13 @@ class GuiServerTests(unittest.TestCase):
 
 
 
+    def test_antialias_off_makes_glyph_edges_hard(self):
+        # The 0.8-coverage edge row of 'A' (ramp step 6, 0x181818 with antialiasing) becomes fully solid.
+        volume = test_shell.fs2.Volume(bytearray(self.disk))
+        volume.put('/etc/gui.conf', b'atlas 64\nantialias 0\nfont 1 /fonts/test.ttf 16\n')
+        self.run_guest('guischeck f\\n', frames=900, running=True, disk=bytes(volume.img), pixels=[
+            (315, 315, 0x000000), (315, 310, 0x000000), (310 + 14 + 4, 310 + 9, 0x000000)])
+
+
 if __name__ == '__main__':
     unittest.main()

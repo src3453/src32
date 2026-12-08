@@ -42,6 +42,7 @@ static struct fontent fonts[FONT_MAX];
 static uint32_t nfonts, atlas_bytes;
 static fnd_handle sgch;
 static uint32_t n_rendered, n_hits, ui_id;
+static uint32_t no_aa; /* gui.conf `antialias 0`: glyph coverage is thresholded to 0 or 255 */
 static uint8_t cell[4096] __attribute__((aligned(4)));
 static uint8_t stage[4096] __attribute__((aligned(4)));
 static uint32_t stage_at, stage_len;
@@ -111,6 +112,7 @@ uint32_t font_init(void) {
     conf[got] = 0;
     uint32_t atlas_kib = ATLAS_DEFAULT_KIB, ui_want = 0, jit_only = 0;
     ui_id = 0;
+    no_aa = 0;
     struct { uint32_t id; int32_t size; char path[96]; } want[FONT_MAX];
     uint32_t nwant = 0;
     for (const char *p = conf; *p;) {
@@ -118,6 +120,8 @@ uint32_t font_init(void) {
         if (*p == '#' || *p == '\n') { while (*p && *p != '\n') ++p; if (*p) ++p; continue; }
         if (match_word(&p, "atlas")) {
             atlas_kib = parse_uint(&p);
+        } else if (match_word(&p, "antialias")) {
+            no_aa = parse_uint(&p) ? 0u : 1u; /* antialias 0: hard-edged glyphs */
         } else if (match_word(&p, "jit_only")) {
             jit_only = parse_uint(&p); /* 1: no ASCII pre-render at session start; every glyph is drawn on first use */
         } else if (match_word(&p, "ui_font")) {
@@ -195,9 +199,12 @@ static void render(struct fontent *f, uint32_t s, uint32_t cp, int join) {
     if (w > 0 && h > 0) {
         if (w > f->cell_w) w = f->cell_w;
         if (top + h > f->cell_h) h = f->cell_h - top;
-        if (h > 0)
+        if (h > 0) {
             stbtt_MakeCodepointBitmap(&f->info, cell, w, h, f->cell_w, f->scale, f->scale, (int)cp);
-        else w = 0;
+            if (no_aa)
+                for (int32_t y = 0; y < h; ++y)
+                    for (int32_t x = 0; x < w; ++x) cell[y * f->cell_w + x] = cell[y * f->cell_w + x] >= 128u ? 255u : 0u;
+        } else w = 0;
     } else {
         w = h = 0;
     }

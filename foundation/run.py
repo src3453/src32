@@ -88,6 +88,9 @@ def main():
                         metavar="DIR", help="Newlib source tree (e.g. newlib-4.4.0.20231231)")
     parser.add_argument("--ram-mib", type=int, default=16, help="Main RAM in MiB (default: 16)")
     parser.add_argument("--disk-blocks", type=int, help="boot disk size in 512-byte blocks (default: 32768, or 16384 without cc)")
+    parser.add_argument("--jit", action="store_true",
+                        help="build the emulator with --features jit and run the JIT CPU (always build with the same "
+                             "features: switching them makes cargo recompile the cpt32 binary every time)")
     parser.add_argument("--disk", action="store_true",
                         help="boot foundation.img through the BIOS and stage1 instead of loading the WAX")
     parser.add_argument("--arg", nargs=argparse.REMAINDER, default=[], metavar="ARG",
@@ -129,7 +132,7 @@ def main():
     subprocess.run(command, cwd=ROOT, env=environment, check=True)
     if args.lua:
         install_lua(args, output, environment)
-    subprocess.run(["cargo", "build", "--release", "--bin", "cpt32"],
+    subprocess.run(["cargo", "build", "--release", "--bin", "cpt32", *(["--features", "jit"] if args.jit else [])],
                    cwd=ROOT, env=environment, check=True)
 
     # Config is relative to the emulator's cwd. Keep Foundation's font and
@@ -141,7 +144,7 @@ def main():
     font = ROOT / "assets/UNSCII.F08"
     if not font.is_file():
         raise FileNotFoundError(font)
-    config = ("cpu:\n  microarchitecture: cached-relaxed\n"
+    config = (f"cpu:\n  microarchitecture: {'jit' if args.jit else 'cached-relaxed'}\n"
               f"memory:\n  ram_mib: {args.ram_mib}\n"
               f"pcg:\n  font: {json.dumps(str(font))}\n")
     image = output / "foundation.wax"

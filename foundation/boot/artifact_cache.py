@@ -55,7 +55,10 @@ class ArtifactCache:
         ]
         self.parser = compiler.parser()
 
-    def run(self, command, output):
+    def run(self, command, output, timestamp_sources=()):
+        # timestamp_sources: sources that only mention __DATE__ and friends as
+        # text (a compiler implementing them), so their output is reproducible.
+        exempt = {Path(path).resolve() for path in timestamp_sources}
         # Extra compiler search paths or driver overrides can introduce inputs
         # outside Foundation's known include search paths.
         if any(os.environ.get(name) for name in (
@@ -93,7 +96,8 @@ class ArtifactCache:
                     before = path.stat()
                     contents = path.read_bytes()
                     if (before.st_mtime_ns >= started or path.stat().st_mtime_ns != before.st_mtime_ns
-                            or any(token in contents for token in (b"__DATE__", b"__TIME__", b"__TIMESTAMP__"))):
+                            or (path.resolve() not in exempt
+                                and any(token in contents for token in (b"__DATE__", b"__TIME__", b"__TIMESTAMP__")))):
                         return
                     dependencies[str(path)] = hashlib.sha256(contents).hexdigest()
 
