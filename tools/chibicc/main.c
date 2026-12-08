@@ -159,7 +159,7 @@ static char *replace_extension(const char *path, const char *extension) {
   const char *name = strrchr(path, '/');
   name = name ? name + 1 : path;
   const char *dot = strrchr(name, '.');
-  return format("%.*s%s", (int)(dot ? dot - name : (ptrdiff_t)strlen(name)), name, extension);
+  return format("%.*s%s", (dot ? (int)(dot - name) : (int)strlen(name)), name, extension);
 }
 
 #ifdef CC_FOUNDATION

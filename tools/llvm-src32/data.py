@@ -135,6 +135,27 @@ def _type_end(text: str) -> int:
     return match.end()
 
 
+def _unnamed_struct_types(module) -> list:
+    """Unnamed identified struct types (`%N = type ...`), in numbering order."""
+    return [item for item in module.struct_types if not item.name and str(item).startswith('%"type ')]
+
+
+def _struct_definitions(module) -> str:
+    """Type definitions for a companion module, with `%N` names restored."""
+    unnamed = _unnamed_struct_types(module)
+    renames = {}
+    for index, item in enumerate(unnamed):
+        renames[str(item).split(" = type", 1)[0]] = f"%{index}"
+    lines = []
+    for item in module.struct_types:
+        if item.name or str(item).startswith('%"type '):
+            line = str(item)
+            for old, new in renames.items():
+                line = line.replace(old, new)
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def parse_type(text: str, module) -> tuple[object, str]:
     """Read a leading type, using LLVM itself to construct its TypeRef.
 
@@ -147,8 +168,16 @@ def parse_type(text: str, module) -> tuple[object, str]:
     if re.search(r"addrspace\((?!0\))[0-9]+\)", spelling):
         raise CompileError("nonzero address spaces are unsupported")
     if spelling.startswith("%"):
+        name = _unquote(spelling[1:])
+        if name.isdigit():
+            # Clang 21+ emits unnamed identified types (%0 = type {...}); llvmlite
+            # gives them no name, so they are numbered in module order.
+            unnamed = _unnamed_struct_types(module)
+            if int(name) >= len(unnamed):
+                raise CompileError(f"unknown LLVM type {spelling}")
+            return unnamed[int(name)], rest
         try:
-            return module.get_struct_type(_unquote(spelling[1:])), rest
+            return module.get_struct_type(name), rest
         except NameError as exc:
             raise CompileError(f"unknown LLVM type {spelling}") from exc
     cache = getattr(module, "_src32_type_cache", None)
@@ -156,7 +185,7 @@ def parse_type(text: str, module) -> tuple[object, str]:
         cache = {}
         module._src32_type_cache = cache
     if spelling not in cache:
-        definitions = "\n".join(str(item) for item in module.struct_types if item.name)
+        definitions = _struct_definitions(module)
         context = llvm.create_context()
         carrier = ("declare void @__src32_type()" if spelling == "void" else
                    f"@__src32_type = external global {spelling}")
