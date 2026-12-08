@@ -96,6 +96,19 @@ impl Texture {
         face * self.face_bytes() + (0..level).map(|l| self.image_bytes(l)).sum::<usize>()
     }
 
+    /// One face of one level as tightly packed RGBA8 (`wgsl.rs` uploads it).
+    pub(crate) fn rgba8(&self, vram: &[u8], face: usize, level: u32) -> (u32, u32, Vec<u8>) {
+        let (w, h) = (level_size(self.width, level), level_size(self.height, level));
+        let offset = self.image_offset(face.min(self.faces() - 1), level);
+        let mut out = Vec::with_capacity(w as usize * h as usize * 4);
+        for y in 0..h {
+            for x in 0..w {
+                out.extend(self.texel(vram, offset, w, x, y).map(|v| v as u8));
+            }
+        }
+        (w, h, out)
+    }
+
     /// RGBA8 of texel (x, y) in an image starting `offset` bytes into the chain.
     fn texel(&self, vram: &[u8], offset: usize, w: u32, x: u32, y: u32) -> [u32; 4] {
         let i = offset + (y as usize * w as usize + x as usize) * self.format.bytes();

@@ -53,6 +53,7 @@ pub mod devices {
         pub mod shader;
         pub mod shader_tables;
         pub mod texture;
+        pub mod wgsl;
     }
     pub mod pec {
         pub mod pec;

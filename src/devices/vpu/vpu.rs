@@ -20,6 +20,7 @@ use crate::devices::vpu::shader::{
     self, ATTRIBUTES, Bank, CONSTANTS, LANES, Machine, Op, Program, SAMPLERS, Stage, VARYINGS,
 };
 use crate::devices::vpu::texture::{SamplerMode, Texture};
+use crate::devices::vpu::wgsl;
 
 pub(crate) const VPU_MMIO_BASE: u32 = 0x80030000;
 pub(crate) const VPU_MMIO_SIZE: u32 = 0x10000;
@@ -138,6 +139,12 @@ pub struct Vpu {
     timer: Option<CommandTimer>,
     /// Cycles the current command has been charged so far (geometry and rasterizer).
     work_cycles: u64,
+    /// Approximate GPU path for v2 draws (`doc/plan_VPU_wgsl_recompiler.md`).
+    gpu: bool,
+}
+
+fn gpu_requested() -> bool {
+    std::env::var_os("CPT32_VPU_GPU").is_some_and(|value| value != "0" && value != "off")
 }
 
 /// Color and depth targets, validated to lie inside VRAM without overlapping.
@@ -278,7 +285,18 @@ impl Vpu {
             display_latch: VPU_DEFAULT_COLOR_BASE,
             timer: None,
             work_cycles: 0,
+            gpu: gpu_requested(),
         }
+    }
+
+    /// Selects the approximate WGSL path for v2 draws. It falls back to the
+    /// reference pipeline whenever no GPU device or no compiled program works.
+    pub fn set_gpu(&mut self, enabled: bool) {
+        self.gpu = enabled;
+    }
+
+    pub fn gpu_enabled(&self) -> bool {
+        self.gpu
     }
 
     /// Charge every command the cycles the RTL needs, on the bus clock.
@@ -1023,6 +1041,37 @@ impl Vpu {
                 None => return false,
             }
         }
+        // Approximate GPU path: VS, rasterizer and FS as compute shaders. It
+        // returns `None` (before touching VRAM) when it cannot run, and the
+        // reference pipeline below then draws the command as usual.
+        if self.gpu {
+            let state = DrawState {
+                target: self.target,
+                rop: self.rop,
+                fs: &fs,
+                fs_constants: &self.constants[1],
+                samplers: samplers.clone(),
+            };
+            let mut attributes = vec![[0.0f32, 0.0, 0.0, 1.0]; vcount as usize * ATTRIBUTES];
+            for (v, vertex) in attributes.chunks_exact_mut(ATTRIBUTES).enumerate() {
+                let at = vbase as usize + v * layout.stride;
+                for a in &layout.attributes {
+                    vertex[a.slot] = fetch_attribute(mem, at + a.offset, a.kind, a.components);
+                }
+            }
+            if let Some(stats) = wgsl::draw_target(mem, &state, &vs, &self.constants[0], &attributes, &indices, topology) {
+                self.work_cycles += vpu_v2_draw_cycles(
+                    u64::from(vcount),
+                    vs.code.len() as u64,
+                    fs.code.len() as u64,
+                    stats.triangles,
+                    stats.bbox,
+                    stats.covered,
+                );
+                return true;
+            }
+        }
+
         // Vertex stage: every vertex of the range, four at a time.
         let mut clip = Vec::with_capacity(vcount as usize);
         for first in (0..vcount as usize).step_by(LANES) {
@@ -1207,6 +1256,10 @@ fn shade_vertex(albedo: [f32; 4], position: [f32; 3], normal: [f32; 3], lights: 
 mod tests {
     use super::*;
     use crate::devices::vpu::shader::{encode, src, src_swizzle};
+
+    /// GPU tests share one process-wide device; serialize them so the draw
+    /// counter delta proves this test's own draw used the GPU.
+    static GPU_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn new_vpu() -> Vpu {
         Vpu::new(Rc::new(RefCell::new(vec![0; 8 * 1024 * 1024])))
@@ -1631,5 +1684,110 @@ mod tests {
         assert_eq!((vpu.vs_id, vpu.fs_id), (NO_ID, NO_ID));
         assert!(vpu.shaders.contains_key(&1));
         assert_eq!(VPU_LIMITS, 0x2010_2004);
+    }
+
+    /// The approximate GPU path must render the same scene as the reference
+    /// pipeline (a few ULP of colour difference are allowed). Skipped when no
+    /// GPU adapter is available; a skip is not a pass.
+    #[test]
+    fn gpu_path_draws_the_v2_scene() {
+        if !wgsl::available() {
+            eprintln!("skipping GPU path test: no adapter");
+            return;
+        }
+        let _gpu = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let vertices = [
+            [-1.0, 1.0, 0.5, 1.0, 1.0, 0.0, 0.0, 1.0],
+            [1.0, 1.0, 0.5, 1.0, 1.0, 0.0, 0.0, 1.0],
+            [-1.0, -1.0, 0.5, 1.0, 1.0, 0.0, 0.0, 1.0],
+            [1.0, -1.0, 0.5, 1.0, 1.0, 0.0, 0.0, 1.0],
+        ];
+        let mut cpu = new_vpu();
+        passthrough(&mut cpu);
+        put_vertices(&cpu, 0x70_0000, &vertices);
+        send(&mut cpu, 0x25, &[0x70_0000, 4, NO_ID, 0, 1]);
+        assert!(!command_error(&mut cpu));
+
+        let mut gpu = new_vpu();
+        gpu.set_gpu(true);
+        passthrough(&mut gpu);
+        put_vertices(&gpu, 0x70_0000, &vertices);
+        let before = wgsl::draws();
+        send(&mut gpu, 0x25, &[0x70_0000, 4, NO_ID, 0, 1]);
+        assert!(!command_error(&mut gpu));
+        assert!(wgsl::draws() > before, "GPU path was not used");
+
+        for y in [0, 119, 239] {
+            for x in [0, 159, 319] {
+                let (r, g, b, a) = cpu.pixel(x, y);
+                let (gr, gg, gb, ga) = gpu.pixel(x, y);
+                assert_eq!(a, ga, "({x},{y})");
+                for (want, got) in [(r, gr), (g, gg), (b, gb)] {
+                    assert!((i32::from(want) - i32::from(got)).abs() <= 1, "({x},{y}) {want} vs {got}");
+                }
+            }
+        }
+        let depth = |v: &Vpu| f32::from_bits(v.target.depth_bits(&v.vram.borrow(), 5, 5));
+        assert!((depth(&cpu) - depth(&gpu)).abs() < 1.0e-6);
+    }
+
+    fn textured_scene(vpu: &mut Vpu, vertices: &[[f32; 8]]) {
+        upload(vpu, 1, 0, &[
+            encode(Op::Mov, O0, false, 0, &[src(Bank::Input, 0)]),
+            encode(Op::Mov, (Bank::Output, 2, 0xf), false, 0, &[src(Bank::Input, 2)]),
+        ]);
+        upload(vpu, 2, 1, &[encode(Op::Tex, O0, false, 0, &[src(Bank::Input, 2)])]);
+        send(vpu, 0x21, &[1, 2]);
+        send(vpu, 0x23, &[32, 2, 0, 0x40, 0, 2, 0x40, 16]);
+        send(vpu, 0x03, &[0x60_0000, 0x61_0000, 16, 16, 64, 64]);
+        send(vpu, 0x26, &[5, 0x70_8000, 1, 2, 2, 1]);
+        send(vpu, 0x24, &[0, 5, 0x05]); // CLAMP, nearest
+        put_vertices(vpu, 0x70_0000, vertices);
+        {
+            let texels: [[u8; 4]; 4] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 0, 255]];
+            let mut vram = vpu.vram.borrow_mut();
+            for (i, texel) in texels.iter().enumerate() {
+                vram[0x70_8000 + i * 4..0x70_8000 + i * 4 + 4].copy_from_slice(texel);
+            }
+        }
+        send(vpu, 0x25, &[0x70_0000, 4, NO_ID, 0, 1]);
+        assert!(!command_error(vpu));
+    }
+
+    #[test]
+    fn gpu_path_samples_textures() {
+        if !wgsl::available() {
+            eprintln!("skipping GPU path test: no adapter");
+            return;
+        }
+        let _gpu = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let vertices = [
+            [-1.0, 1.0, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0],
+            [1.0, 1.0, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0],
+            [-1.0, -1.0, 0.5, 1.0, 0.0, 1.0, 0.0, 0.0],
+            [1.0, -1.0, 0.5, 1.0, 1.0, 1.0, 0.0, 0.0],
+        ];
+        let mut cpu = new_vpu();
+        textured_scene(&mut cpu, &vertices);
+        let mut gpu = new_vpu();
+        gpu.set_gpu(true);
+        let before = wgsl::draws();
+        textured_scene(&mut gpu, &vertices);
+        assert!(wgsl::draws() > before, "GPU path was not used");
+        let read = |v: &Vpu, x: usize, y: usize| {
+            let i = v.target.color_offset(x, y);
+            let vram = v.vram.borrow();
+            (vram[i], vram[i + 1], vram[i + 2], vram[i + 3])
+        };
+        for y in 0..16 {
+            for x in 0..16 {
+                let (r, g, b, a) = read(&cpu, x, y);
+                let (gr, gg, gb, ga) = read(&gpu, x, y);
+                assert_eq!(a, ga, "({x},{y})");
+                for (want, got) in [(r, gr), (g, gg), (b, gb)] {
+                    assert!((i32::from(want) - i32::from(got)).abs() <= 1, "({x},{y}) {want} vs {got}");
+                }
+            }
+        }
     }
 }

@@ -91,7 +91,7 @@ impl Op {
     }
 
     /// Number of source operands.
-    fn sources(self) -> usize {
+    pub(crate) fn sources(self) -> usize {
         use Op::*;
         match self {
             Nop | End => 0,
