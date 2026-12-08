@@ -691,7 +691,7 @@ C API は `<foundation/vpu.h>` の `fnd_vpu_get_status`、`fnd_vpu_set_output`�
 - **スレーブ**：コンソールのプロトコル（§8.2〜§8.4）を話します。`LINE`／`RAW`／`RAW_NOBREAK` の入力、`CON_READ_KEY`、`CON_BREAK_WAIT`（Ctrl+C）、Ctrl+D の EOF は、キーがマスターの書き込みから来る点を除いてコンソールと同じです。`ST_WRITE` は出力バッファ（8192 bytes）にそのまま積まれ、入りきらないときは全体が入るまで待ちます（pipe と同じ原子的な書き込み）。`CON_CLEAR`、`CON_SET_CURSOR`、`CON_SET_COLOR` は ANSI（`ESC [ 2 J ESC [ H`、`ESC [ r ; c H`、`ESC [ 0 ; fg ; bg m`）としてマスターへ出ます。`CON_GET_SIZE` は端末の大きさです。`CON_GET_DISPLAY` は 1（80 列）を返し、`CON_GET_CURSOR`、`CON_KEY_STATE`、`CON_SET_DISPLAY`、レイアウトの操作は `FND_E_UNSUPPORTED` です（画面を持たず、物理キーもないため）。
 - **マスターの操作**：`FND_PTY_SET_SIZE`（`0x1701`、`a0` = 桁、`a1` = 行、1〜1000。既定 80×24）、`FND_PTY_GET_SIZE`（`0x1702`、応答 `a0`、`a1`）、`FND_PTY_SET_FLAGS`（`0x1703`、`a0` = フラグ、応答 `a0` = 変更前のフラグ）。フラグは `FND_PTY_F_ONLCR`（1、既定で有効）だけで、有効なときスレーブの出力（LF の直前が CR でないもの）と LINE モードのエコーの LF を CR LF にします。バイト列をそのまま受け取りたいときは 0 にします。サイズの変更を知らせるシグナルや通知はありません。スレーブの `CON_GET_SIZE` が現在の値を返すので、クライアントが必要なときに読み直します。これらの操作をスレーブへ送ると `FND_E_UNSUPPORTED` です。
 - `DEV_OPEN` ごとに 1 ストリームができ、fork や dup で増えたハンドルはそのストリームを共有します。サービスは、そのストリームの最後のハンドルが閉じられたとき（`CLIENT_GONE`）に閉じたと扱います。
-- GUI の `terminal` は、まだ pipe で子を動かしていて、pty を使いません。
+- GUI の `terminal`（`/bin/terminal`）は、プログラムごとに pty を作り、スレーブを STDIN／STDOUT／STDERR と CONSOLE（`FND_EXEC_CONSOLE_STDIN`）にして起動します。実行中のキーは端末の入力としてマスターへ送るので、行編集とエコーはスレーブ側が行います。
 
 ## 10. 構造体
 

@@ -1,10 +1,11 @@
 /* A terminal window for the desktop: a line editor and a text screen (64x20, ASCII, a few ANSI
- * sequences) that runs the programs in /bin with their output through a pipe. The Foundation shell
+ * sequences) that runs the programs in /bin on a pty. The Foundation shell
  * itself reads the console, so this is a small command runner of its own: built-ins cd, clear,
  * exit, help; anything else is started as /bin/<name>.wax (or the given path) with the words of
- * the line (double quotes group). Typing while a program runs sends the line to its standard input.
- * Ctrl+C kills it. A reader thread moves the program's output into a ring that the window loop
- * drains, because a pipe read cannot be waited on together with window events. */
+ * the line (double quotes group). Each program gets a pty (/dev/ptmx, API §9.10): its terminal edits
+ * and echoes what is typed while it runs, and its console is the pty slave. Ctrl+C kills it. A reader
+ * thread moves the master's output into a ring that the window loop drains, because a master read
+ * cannot be waited on together with window events. */
 #include <foundation/api.h>
 #include <foundation/guisrv.h>
 
@@ -157,25 +158,24 @@ static void frame(void) {
 
 /* ---- running programs ---- */
 
-static int pipe_pair(fnd_handle *r, fnd_handle *w) {
-    int32_t svc = fnd_sys_svc_lookup("pipe");
-    if (svc <= 0) return 0;
-    uint32_t args[4] = {0, 0, 0, 0};
+/* A pty pair (doc/spec_Foundation_API.md §9.10): the master is ours, the slave goes to the program. */
+static int pty_pair(fnd_handle *master, fnd_handle *slave) {
+    fnd_handle m;
     fnd_msg rep;
-    fnd_status st = fnd_call((fnd_handle)svc, FND_PIPE_OPEN, args, 0, 0, 0, 0, &rep);
-    if (st != FND_OK || !(rep.flags & FND_MSG_XFER_HANDLE)) {
-        fnd_close((fnd_handle)svc);
+    if (fnd_file_open("/dev/ptmx", FND_OPEN_READ | FND_OPEN_WRITE, FND_MODE_DEFAULT, &m) != FND_OK) return 0;
+    uint32_t size[4] = {TCOLS, TROWS, 0, 0};
+    char path[16] = "/dev/pty0";
+    if (fnd_call(m, FND_PTY_SET_SIZE, size, 0, 0, 0, 0, 0) != FND_OK ||
+        fnd_call(m, FND_PTY_GET_INFO, 0, 0, 0, 0, 0, &rep) != FND_OK || rep.a0 > 9u) {
+        fnd_close(m);
         return 0;
     }
-    *r = rep.a3;
-    uint32_t args2[4] = {1, rep.a0, 0, 0};
-    st = fnd_call((fnd_handle)svc, FND_PIPE_OPEN, args2, 0, 0, 0, 0, &rep);
-    fnd_close((fnd_handle)svc);
-    if (st != FND_OK || !(rep.flags & FND_MSG_XFER_HANDLE)) {
-        fnd_close(*r);
+    path[8] = (char)('0' + rep.a0);
+    if (fnd_file_open(path, FND_OPEN_READ | FND_OPEN_WRITE, FND_MODE_DEFAULT, slave) != FND_OK) {
+        fnd_close(m);
         return 0;
     }
-    *w = rep.a3;
+    *master = m;
     return 1;
 }
 
@@ -232,27 +232,25 @@ static void run_program(uint32_t argc, char **argv) {
         put_str(": not found\n");
         return;
     }
-    fnd_handle ir, ow, iw, or_;
-    if (!pipe_pair(&or_, &ow) || !pipe_pair(&ir, &iw)) {
-        put_str("no pipe service\n");
+    fnd_handle master, slave;
+    if (!pty_pair(&master, &slave)) {
+        put_str("no pty\n");
         return;
     }
-    fnd_exec_t ex = {argc, (const char *const *)argv, 0, ir, ow, ow, 0, 0};
+    /* The slave is the program's input, output and console; our copy closes so that its exit is EOF. */
+    fnd_exec_t ex = {argc, (const char *const *)argv, 0, slave, slave, slave, FND_EXEC_CONSOLE_STDIN, 0};
     fnd_handle proc;
     fnd_status status = fnd_proc_exec(path, &ex, &proc);
-    fnd_close(ow);
-    fnd_close(ir);
+    fnd_close(slave);
     if (status != FND_OK) {
         put_str(name);
         put_str(": ");
         put_str(fnd_strerror(status));
         put('\n');
-        fnd_close(or_);
-        fnd_close(iw);
+        fnd_close(master);
         return;
     }
-    out_r = or_;
-    in_w = iw;
+    out_r = in_w = master;
     child = proc;
     rd_done = 0;
     rhead = rtail = 0;
@@ -265,7 +263,6 @@ static void finish_program(void) {
     drain();
     fnd_proc_wait(child, &code);
     fnd_close(out_r);
-    fnd_close(in_w);
     running = 0;
     if (code != 0) put_str("[exit status nonzero]\n");
     prompt();
@@ -337,18 +334,26 @@ static void on_key(uint32_t u) {
         }
         return;
     }
+    if (running) { /* the program's terminal edits and echoes: send the keys as a terminal would */
+        static const char arrows[4] = {'C', 'D', 'B', 'A'}; /* usage 0x4F..0x52: right left down up */
+        char text[4];
+        uint32_t n = 0, put_n;
+        if (u == 0x28) text[n++] = '\r';
+        else if (u == 0x2A) text[n++] = 0x7F;
+        else if (u == 0x2B) text[n++] = '\t';
+        else if (u == 0x29) text[n++] = 27;
+        else if (u >= 0x4F && u <= 0x52) { text[n++] = 27; text[n++] = '['; text[n++] = arrows[u - 0x4F]; }
+        else {
+            char c = key_char(u);
+            if (c && ctrl && ((c | 0x20) >= 'a' && (c | 0x20) <= 'z')) c = (char)((c | 0x20) - 'a' + 1);
+            if (c) text[n++] = c;
+        }
+        if (n) fnd_write(in_w, text, n, &put_n);
+        return;
+    }
     if (u == 0x28) { /* Enter */
         put('\n');
-        if (running) {
-            char text[130];
-            uint32_t put_n;
-            for (uint32_t i = 0; i < inlen; ++i) text[i] = inbuf[i];
-            text[inlen] = '\n';
-            fnd_write(in_w, text, inlen + 1u, &put_n);
-            inlen = 0;
-        } else {
-            run_line();
-        }
+        run_line();
         return;
     }
     if (u == 0x2A) { /* Backspace */

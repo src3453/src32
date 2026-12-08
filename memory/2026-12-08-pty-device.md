@@ -14,5 +14,5 @@ metadata:
 - **落とし穴**: 出力はどの要求でも増える（スレーブの write、LINE のエコー、CON_CLEAR）。待っているマスターの read を起こすため、サービスのメインループが要求のたびに全 pty へ `settle()` する。個別の経路で呼び忘れると、別プロセスのスレーブ出力でマスターが固まる（テストの「late」で見つかった）。
 - 出力リングは 8192 bytes（最大の書き込み 4096 の LF を全部倍にしても入る）。スレーブの書き込みは全体が入るまで待つ（pipe と同じ）。サービス自身が出す出力（エコーなど）は、満杯なら捨てる（待てないため）。
 - nommu は `fork` が `FND_E_UNSUPPORTED` なので、テストの待ち合わせ経路（fork した子）は nommu では飛ばす。VM と nommu の両方でテストを通した。
-- 未対応: スレーブの `CON_GET_CURSOR`/`CON_KEY_STATE`/`CON_SET_DISPLAY`/layout、サイズ変更の通知、termios 相当の設定（ONLCR だけ）、ジョブ制御。GUI の `terminal`（foundation/bin/terminal.c）はまだ pipe で子を動かしており、pty へ移す作業が次の段階。
+- 未対応: スレーブの `CON_GET_CURSOR`/`CON_KEY_STATE`/`CON_SET_DISPLAY`/layout、サイズ変更の通知、termios 相当の設定（ONLCR だけ）、ジョブ制御。GUI の `terminal`（foundation/bin/terminal.c）は pty へ移行済み（子ごとに 1 組、スレーブを stdio と CONSOLE にし、実行中のキーはマスターへ送って行編集とエコーはスレーブに任せる。矢印は ESC [ A-D）。`foundation/tests/desktop` の terminal テストで確認。
 - 同じ変更で直したテスト: `foundation/tests/fs/test_fs.py` の `/dev` 一覧は `input` が抜けて既に古かった。`foundation/tests/disk/test_disk_boot.py` のモジュール表に `pty` を足した。
