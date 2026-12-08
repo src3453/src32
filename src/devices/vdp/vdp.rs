@@ -554,6 +554,11 @@ impl Vdp {
         self.pcg.load_font_8x16_file(path)
     }
 
+    /// Enables the approximate WGSL path for v2 draws (`vpu.gpu` in config.yaml).
+    pub fn set_vpu_gpu(&self, enabled: bool) {
+        self.vpu.borrow_mut().set_gpu(enabled);
+    }
+
     pub fn set_display_mode(&mut self, mode: DisplayMode) {
         self.regs.display_mode = mode;
     }

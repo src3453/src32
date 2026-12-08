@@ -17,6 +17,14 @@
 # with rtl, BUSY and the FIFO registers follow the cycle counts measured on the RTL.
 #gpu_timing: rtl   # off (default) or rtl
 
+# VPU v2 drawing backend. With gpu: true the VS and FS are recompiled to WGSL
+# and the vertex stage, rasterizer and fragment stage run as compute shaders.
+# This is an approximate fast path (no bit-exact guarantee; textures are
+# level-0 2D only) and falls back to the CPU reference when it cannot run.
+# Default: false. CPT32_VPU_GPU=1 sets the default when this key is absent.
+#vpu:
+#  gpu: false
+
 # Log verbosity: trace, debug, info, warn, error, or off (default: info).
 # logging:
 #   level: debug

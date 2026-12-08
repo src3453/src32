@@ -70,7 +70,7 @@ attributes (CPU で vec4×16 にデコード)
 
 ## 3. 有効化とフォールバック
 
-- 環境変数 `CPT32_VPU_GPU=1`、または `Vpu::set_gpu(true)` で有効になる。既定は無効。
+- `config.yaml` の `vpu.gpu: true` で有効になる（GUI と `src32_testbench` が起動時に適用）。`vpu.gpu` が無いときは環境変数 `CPT32_VPU_GPU=1` が既定になる。直接 API は `Vpu::set_gpu(true)`。既定は無効。
 - アダプタが無い、シェーダの検証に失敗する、readback に失敗する、のいずれかでは `draw_v2` が参照経路へフォールバックする。検証エラーは `tracing::warn!` を出し、そのプロセスでは GPU 経路を無効化する。
 - フォールバック時点で VRAM は変更されていないので、コマンドの意味は変わらない。
 

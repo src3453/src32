@@ -147,6 +147,38 @@ fn gpu_requested() -> bool {
     std::env::var_os("CPT32_VPU_GPU").is_some_and(|value| value != "0" && value != "off")
 }
 
+/// `vpu.gpu` in config.yaml: enables the approximate WGSL path for v2 draws.
+/// `None` when the key is absent, so the environment default applies.
+pub fn gpu_from_config(path: &std::path::Path) -> Result<Option<bool>, String> {
+    let contents = match std::fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    gpu_from_yaml(&contents)
+}
+
+pub fn gpu_from_yaml(contents: &str) -> Result<Option<bool>, String> {
+    if contents.trim().is_empty() {
+        return Ok(None);
+    }
+    let root: yaml_serde::Value =
+        yaml_serde::from_str(contents).map_err(|error| format!("invalid YAML: {error}"))?;
+    let Some(vpu) = root.get("vpu") else {
+        return Ok(None);
+    };
+    match vpu.get("gpu") {
+        None | Some(yaml_serde::Value::Null) => Ok(None),
+        Some(yaml_serde::Value::Bool(value)) => Ok(Some(*value)),
+        Some(yaml_serde::Value::String(text)) => match text.as_str() {
+            "gpu" | "wgsl" | "on" => Ok(Some(true)),
+            "cpu" | "off" => Ok(Some(false)),
+            _ => Err(format!("`vpu.gpu` must be true or false (got `{text}`)")),
+        },
+        Some(_) => Err("`vpu.gpu` must be true or false".into()),
+    }
+}
+
 /// Color and depth targets, validated to lie inside VRAM without overlapping.
 #[derive(Clone, Copy, Debug)]
 pub struct Target {
@@ -1672,6 +1704,17 @@ mod tests {
         assert_eq!(vpu.pixel(50, 10), (0, 0, 0, 0));
         assert_eq!(vpu.pixel(150, 10), (0, 255, 0, 255));
         assert_eq!(f32::from_bits(vpu.target.depth_bits(&vpu.vram.borrow(), 150, 10)), 0.25);
+    }
+
+    #[test]
+    fn vpu_gpu_config_option() {
+        assert_eq!(gpu_from_yaml("").unwrap(), None);
+        assert_eq!(gpu_from_yaml("vpu:\n  gpu: true\n").unwrap(), Some(true));
+        assert_eq!(gpu_from_yaml("vpu:\n  gpu: false\n").unwrap(), Some(false));
+        assert_eq!(gpu_from_yaml("vpu:\n  gpu: wgsl\n").unwrap(), Some(true));
+        assert_eq!(gpu_from_yaml("vpu:\n  gpu: cpu\n").unwrap(), Some(false));
+        assert!(gpu_from_yaml("vpu:\n  gpu: 1\n").is_err());
+        assert!(gpu_from_yaml("vpu: [\n").is_err());
     }
 
     #[test]

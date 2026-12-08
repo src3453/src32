@@ -301,6 +301,9 @@ fn build_guest_machine(
         vram_size,
         cpt32::devices::gpu_timing::gpu_timing_from_config(Path::new("config.yaml"))?,
     );
+    if let Some(gpu) = cpt32::devices::vpu::vpu::gpu_from_config(Path::new("config.yaml"))? {
+        vdp.borrow().set_vpu_gpu(gpu);
+    }
     if let Some(font_path) = pcg_font_path_from_config("font")? {
         vdp.borrow()
             .load_pcg_font_from_file(&font_path)
@@ -371,6 +374,9 @@ fn build_raw_guest(
         vram_size,
         cpt32::devices::gpu_timing::gpu_timing_from_config(Path::new("config.yaml"))?,
     );
+    if let Some(gpu) = cpt32::devices::vpu::vpu::gpu_from_config(Path::new("config.yaml"))? {
+        vdp.borrow().set_vpu_gpu(gpu);
+    }
     if let Some(font_path) = pcg_font_path_from_config("font")? {
         vdp.borrow()
             .load_pcg_font_from_file(&font_path)
