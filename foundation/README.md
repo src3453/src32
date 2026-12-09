@@ -173,7 +173,7 @@ IRQ の focused test は `python -m unittest discover -s foundation/tests/irq -v
 | `fs/` | fs サービス（FS2 と DSFS、VFS、API 仕様 §5〜§7 のプロトコル）。次の節 |
 | `services/init/` | init（API 仕様 §12）。`/bin/shell.wax` を起動し、終了したら起動し直す |
 | `shell/` | シェル（[シェル仕様](../doc/spec_Foundation_shell.md)）。ディスパッチャで、組み込みは `cd`、`set`、`exit`、`help` |
-| `bin/` | 標準コマンド（シェル仕様 §10.3）のうち今あるもの：`clear`、`color`、`echo`、`free`、`keymap`（`en_US`／`ja_JP`）、`mode`、`ps`、`pwd`、`top`、`uname` |
+| `bin/` | 標準コマンド（シェル仕様 §10.3）のうち今あるもの：`clear`、`color`、`echo`、`free`、`keymap`（`en_US`／`ja_JP`）、`mode`、`ps`、`pwd`、`sysinfo`、`top`、`uname` |
 | `boot/` | カーネルの入口（`main.c`）、stage1（`stage1.a`）、FNDBOOT の packer（`fndboot.py`）、起動イメージとディスクイメージのビルドスクリプト（`build.py`） |
 | `demo/` | 画面に各プロセスの状態を表示するデモ |
 | `tests/phase1/` | フェーズ1の受け入れテスト |
@@ -208,7 +208,7 @@ IRQ の focused test は `python -m unittest discover -s foundation/tests/irq -v
 - **一覧表示**：`ls [path...]` は名前をタブ区切りで表示します。詳細を 1 件 1 行で見るには `ls -l [path...]` を使います。
 - **起動イメージ**：`boot/main.c` は FNDBOOT（§11）のモジュール表（console、disk、fs、init の順）を spawn します。console の MMIO の付与と各モジュールの `caps` はモジュール表に書いてあります。ディスク起動では stage1 が読み込んだ FNDBOOT を使い、`foundation.wax` では `boot/build.py` がカーネルを含まない FNDBOOT を `0x00200000` の block として足します（stage1 が置く場所と同じ。次の節）。シェルの再起動は init が行うので、モジュールを起動した後は staging 領域を `proc_spawn` が使います。
 - **console**：`services/console` が PCG（既定はSCREEN_MODE 1、80×30、8×8。`mode`で切替可能）と PeC のキーボードを MMIO で扱います（API 仕様 §8）。console は引き続きポーリングを使い、キーは IPC の合間と 1 tick（10 ms）ごとに FIFO から読み、256 キーまで先行入力をためます。`CON_READ_KEY` の `NOWAIT`（`fnd_con_pollkey`、`top` が使う）は待たずに答えます。`CON_SET_COLOR` は ANSI 順の16色に対応します。
-- `uname`、`free`、`ps`、`top` と起動時の表示は `sys_info` を使います。`ram_bytes` は BMC が報告する Main RAM の容量（§5.1、報告がなければ 16 MiB）、`free_bytes` は仮想記憶では未使用の物理フレームの合計、nommu ではページプールの空きページの合計です（アリーナの末尾の余り＝ヒープの予備は、プロセスが持っているので含みません）。`free` は sel 3 で VRAM と PCMRAM の容量も表示、`boot_drive` はディスク起動では stage1 から渡された drive、`foundation.wax` では 0 です。
+- `uname`、`free`、`ps`、`top`、`sysinfo` と起動時の表示は `sys_info` を使います。`ram_bytes` は BMC が報告する Main RAM の容量（§5.1、報告がなければ 16 MiB）、`free_bytes` は仮想記憶では未使用の物理フレームの合計、nommu ではページプールの空きページの合計です（アリーナの末尾の余り＝ヒープの予備は、プロセスが持っているので含みません）。`free` は sel 3 で VRAM と PCMRAM の容量も表示、`boot_drive` はディスク起動では stage1 から渡された drive、`foundation.wax` では 0 です。
 
 ```sh
 python foundation/run.py

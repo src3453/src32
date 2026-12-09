@@ -40,7 +40,7 @@ DESCRIPTIONS = {
     "diskinfo": "ディスクの形式と空き容量", "echo": "引数を表示",
     "free": "メモリの空き容量", "hex": "16進エディタ", "hexdump": "16進ダンプ", "more": "ページャー（先頭から順に）", "less": "ページャー（戻れる）", "ls": "ディレクトリ一覧", "mkdir": "ディレクトリ作成",
     "mode": "表示モードの切り替え", "mv": "移動・名前変更", "ps": "プロセス一覧", "pwd": "カレントディレクトリ",
-    "rm": "ファイル削除", "rmdir": "空ディレクトリ削除", "top": "CPU 使用率の表示", "uname": "システム情報",
+    "rm": "ファイル削除", "rmdir": "空ディレクトリ削除", "sysinfo": "システム概要（Fastfetch 風）", "top": "CPU 使用率の表示", "uname": "システム情報",
     "tinybasic": "Tiny BASIC", "chip8": "CHIP-8 エミュレータ（libsgc が必要）",
     "uxn": "Uxn/Varvara エミュレータ（libsgc が必要）", "bmpview": "BMP 画像の表示",
     "objview": "OBJ 3D モデルの表示（libstb と libobj が必要）",

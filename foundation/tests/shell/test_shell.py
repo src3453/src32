@@ -165,6 +165,57 @@ class ShellTests(unittest.TestCase):
             '/>',
         ])
 
+    def test_sysinfo(self):
+        # §10.3 sysinfo: Fastfetch-like summary from sys_info, the root
+        # volume and the console. Free memory and uptime vary with the run;
+        # the disk sizes come from the built image.
+        vol = fs2.Volume(bytearray(self.disk))
+        total = fs2.PAYLOAD * (vol.sb['total_blocks'] - vol.sb['data_start'])
+        free = fs2.PAYLOAD * len(vol.free_blocks())
+
+        def scaled(size):
+            units = ('B', 'KiB', 'MiB', 'GiB')
+            unit, divisor = 0, 1
+            while unit + 1 < len(units) and divisor <= size // 1024:
+                divisor, unit = divisor * 1024, unit + 1
+            whole, rest = divmod(size, divisor)
+            if unit == 0:
+                return f'{whole} B'
+            tenths = (rest * 10 + divisor // 2) // divisor
+            if tenths == 10:
+                whole, tenths = whole + 1, 0
+                if whole == 1024 and unit + 1 < len(units):
+                    whole, unit = 1, unit + 1
+            return f'{whole}.{tenths} {units[unit]}' if tenths else f'{whole} {units[unit]}'
+
+        rows = self.screen('sysinfo\\n')
+        # The used amount and the uptime depend on the image and timing.
+        rows = [re.sub(r'^((?:   [#]+ *)?Uptime: ).*$', r'\1N', row) for row in rows]
+        rows = [re.sub(r'(Memory: )\S+ \S+( / )', r'\1N\2', row) for row in rows]
+        self.assertEqual(rows, BANNER + [
+            '/> sysinfo',
+            '   ##########  OS: Foundation OS (kernel ABI 1.0)',
+            '   ##########  Host: CPT32 (SRC32)',
+            '   ##          Uptime: N',
+            '   ##          Processes: 11',
+            '   ########    Memory: N / 16 MiB',
+            '   ########    VRAM: 8 MiB',
+            '   ##          PCMRAM: 1 MiB',
+            f'   ##          Disk (/): FS2, {scaled(free)} free of {scaled(total)} (0, rw)',
+            '   ##          Display: 80x30, 8x8',
+            '   ##          Keyboard: en_US',
+            '/>',
+        ])
+        # 40 columns: no logo beside the rows, and the summary still fits.
+        # mode clears the display first, so its command line is gone.
+        rows = self.screen('mode 40\\n', 'sysinfo\\n')
+        self.assertEqual(rows[:2], ['/> sysinfo', 'OS: Foundation OS (kernel ABI 1.0)'])
+        self.assertFalse(any('##########' in row for row in rows), rows)
+        self.assertEqual(rows[-1], '/>')
+        # No arguments.
+        self.assertEqual(self.screen('sysinfo x\\n'), BANNER + [
+            '/> sysinfo x', 'usage: sysinfo', '/>'])
+
     def test_diskinfo(self):
         # §10.3 diskinfo: the format, slot, flags and data-area capacity of
         # the volume that contains each path (FS_VOLUME_INFO).
