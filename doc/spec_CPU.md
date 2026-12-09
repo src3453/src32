@@ -535,8 +535,24 @@ It only supports single-precision (32-bit) floating-point operations, and all fl
 - `0x04 (EXTR)`: `FABS rd, rs1`: Floating-point absolute value: `rd = |rs1|`
 - `0x05 (EXTR)`: `FNEG rd, rs1`: Floating-point negation: `rd = -rs1`
 - `0x06 (EXTR)`: `FSQRT rd, rs1`: Floating-point square root: `rd = sqrt(rs1)`
-- `0x07 (EXTR)`: `FFTS rd, rs1`: Floating point to signed integer conversion: `rd = (int32_t)rs1`
+- `0x07 (EXTR)`: `FFTS rd, rs1`: Floating point to signed integer conversion: `rd = (int32_t)rs1` (rounding towards zero, saturating to `INT32_MIN`/`INT32_MAX` on overflow, `INT32_MAX` on NaN)
 - `0x08 (EXTR)`: `FSTF rd, rs1`: Signed integer to floating point conversion: `rd = (float)rs1`
+- `0x09 (EXTR)`: `FFTU rd, rs1`: Floating point to unsigned integer conversion: `rd = (uint32_t)rs1` (rounding towards zero, saturating to `UINT32_MAX` on overflow, saturating to 0 on underflow, `UINT32_MAX` on NaN)
+- `0x0A (EXTR)`: `FUTF rd, rs1`: Unsigned integer to floating point conversion: `rd = (float)rs1`
+- `0x0B (EXTR)`: `FEQ rd, rs1, rs2`: Floating-point equality comparison: `rd = (rs1 == rs2) ? 1 : 0`
+- `0x0C (EXTR)`: `FLT rd, rs1, rs2`: Floating-point less-than comparison: `rd = (rs1 < rs2) ? 1 : 0`
+- `0x0D (EXTR)`: `FLE rd, rs1, rs2`: Floating-point less-than-or-equal comparison: `rd = (rs1 <= rs2) ? 1 : 0`
+- `0x0E (EXTR)`: `FMAD rd, rs1, rs2, rs3`: Floating-point multiply-add: `rd = (rs1 * rs2) + rs3` (no intermediate rounding, single rounding at the end)
+- `0x0F (EXTR)`: `FMAX rd, rs1, rs2`: Floating-point maximum: `rd = max(rs1, rs2)` 
+- `0x10 (EXTR)`: `FMIN rd, rs1, rs2`: Floating-point minimum: `rd = min(rs1, rs2)` 
+
+Common rules:
+
+- Arithmetic and integer-to-float results are rounded to nearest, ties to even. There are no rounding modes or exception flags.
+- A NaN produced by `FADD`, `FSUB`, `FMUL`, `FDIV`, `FSQRT`, `FMAD`, `FMAX` or `FMIN` is the canonical NaN `0x7FC00000`. `FABS` and `FNEG` change only the sign bit.
+- Subnormal inputs and results are supported (no flush-to-zero).
+- `FEQ`, `FLT` and `FLE` return `0` if either operand is NaN. `-0.0` equals `+0.0`.
+- Unused register fields must be zero; otherwise the instruction is illegal.
 
 ## 5. Execution Semantics in Normal Mode
 
