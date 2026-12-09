@@ -550,8 +550,18 @@ impl Vdp {
         self.pcg.load_font_file(path)
     }
 
+    /// Upload an in-memory PCG font (one or two 8x8 banks).
+    pub fn load_pcg_font_bytes(&self, font_data: &[u8]) -> io::Result<()> {
+        self.pcg.load_font_bytes(font_data)
+    }
+
     pub fn load_pcg_font_8x16_from_file<P: AsRef<Path>>(&self, path: P) -> io::Result<()> {
         self.pcg.load_font_8x16_file(path)
+    }
+
+    /// Upload an in-memory 8x16 PCG font.
+    pub fn load_pcg_font_8x16_bytes(&self, font_data: &[u8]) -> io::Result<()> {
+        self.pcg.load_font_8x16_bytes(font_data)
     }
 
     /// Enables the approximate WGSL path for v2 draws (`vpu.gpu` in config.yaml).

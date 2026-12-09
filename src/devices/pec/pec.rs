@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::mpsc::{self, UnboundedSender};
 
 use crate::bus::{Bus, Device};
@@ -432,6 +433,9 @@ pub fn connect_pec_input_sync(bus: &mut Bus) -> PeCInputHandle {
 }
 
 /// Register PeC input and timing MMIO and process host input off-thread.
+/// The web frontend uses [`connect_pec_input_sync`]: wasm has no threads and
+/// the JS event handlers call it directly.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn connect_pec_input(bus: &mut Bus) -> UnboundedSender<HostInputEvent> {
     let state = attach_pec_input_device(bus);
 

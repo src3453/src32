@@ -26,3 +26,8 @@ build/**
 plugins/
 .tmp
 tools/rtl-timing/build/
+
+# Web frontend build products
+/web/target/
+/web/www/cpt32_web.wasm
+/web/www/tinybasic.wax

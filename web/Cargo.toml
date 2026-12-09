@@ -1,0 +1,21 @@
+[package]
+name = "cpt32-web"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "CPT32 emulator core compiled to wasm32 for the browser"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+cpt32 = { path = ".." }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[workspace]

@@ -23,14 +23,25 @@ name = "cpu_jit_bench"
 path = "src/bin/cpu_jit_bench.rs"
 required-features = ["jit"]
 [dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+yaml_serde = "0.10.7"
+zip = { version = "2.4.2", default-features = false, features = ["deflate-miniz"] }
+directories = "6.0.0"
+sha2 = "0.10.9"
+miniz_oxide = "0.9.1"
+crc32c = "0.6.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+# GUI, host I/O and JIT backends: unavailable when the emulator core is built
+# for wasm32 (the web frontend uses the CPU pipeline and the VDP framebuffer).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rand = "0.10.3"
 cranelift-codegen = { version = "=0.117.2", optional = true }
 cranelift-frontend = { version = "=0.117.2", optional = true }
 cranelift-native = { version = "=0.117.2", optional = true }
 cranelift-module = { version = "=0.117.2", optional = true }
 cranelift-jit = { version = "=0.117.2", optional = true }
-rand = "0.10.3"
-serde = { version = "1.0.229", features = ["derive"] }
-yaml_serde = "0.10.7"
 wgpu = "29.0.3" # 30.x will raise compatibility error on imgui-wgpu
 winit = "0.30.13"
 cpal = "0.18.2"
@@ -40,13 +51,6 @@ imgui = { version = "0.12.0", features = ["tables-api"] }
 imgui-winit-support = "0.13.0"
 imgui-wgpu = "0.28.0"
 wasmtime = { version = "30.0.2", default-features = false, features = ["cranelift", "runtime", "std", "wat"] }
-zip = { version = "2.4.2", default-features = false, features = ["deflate-miniz"] }
-directories = "6.0.0"
-sha2 = "0.10.9"
-miniz_oxide = "0.9.1"
-crc32c = "0.6.8"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 socket2 = { version = "0.6", features = ["all"] }
 
 [dev-dependencies]

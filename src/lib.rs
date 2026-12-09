@@ -2,6 +2,7 @@
 
 pub mod bus;
 pub mod cartridge;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod cge;
 pub mod cow;
 pub mod cpu;
@@ -10,6 +11,7 @@ pub mod cpu_pipeline;
 pub mod cpu_privilege;
 pub mod cpu_select;
 pub mod memory_config;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod music;
 pub mod sdram;
 pub mod sys;
@@ -19,6 +21,10 @@ pub mod devices {
     pub mod bios;
     pub mod bmc;
     pub mod cpu;
+    #[cfg(not(target_arch = "wasm32"))]
+    pub mod expansion;
+    #[cfg(target_arch = "wasm32")]
+    #[path = "expansion_wasm.rs"]
     pub mod expansion;
     pub mod dmac {
         pub mod dmac;
@@ -53,11 +59,16 @@ pub mod devices {
         pub mod shader;
         pub mod shader_tables;
         pub mod texture;
+        #[cfg(not(target_arch = "wasm32"))]
+        pub mod wgsl;
+        #[cfg(target_arch = "wasm32")]
+        #[path = "wgsl_wasm.rs"]
         pub mod wgsl;
     }
     pub mod pec {
         pub mod pec;
         pub mod rng;
+        #[cfg(not(target_arch = "wasm32"))]
         pub mod serial;
         pub mod timing;
         pub mod idc {
@@ -70,12 +81,14 @@ pub mod devices {
 /// The configured level, except that Cranelift (CPU JIT) logs only warnings:
 /// at INFO it formats every compiled function's IR, which dominated JIT
 /// compile time. `RUST_LOG` can still enable it.
+#[cfg(not(target_arch = "wasm32"))]
 fn default_directives(level: tracing_subscriber::filter::LevelFilter) -> String {
     format!("{level},cranelift_jit=warn,cranelift_codegen=warn,cranelift_frontend=warn")
 }
 
 /// Initialize the process-wide tracing subscriber for command-line binaries.
 /// `RUST_LOG` takes precedence over the `logging.level` value in config.yaml.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn init_logging() {
     use std::io::IsTerminal;
     use tracing_subscriber::filter::LevelFilter;
@@ -120,6 +133,7 @@ pub fn init_logging() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn config_log_level() -> Result<Option<tracing_subscriber::filter::LevelFilter>, String> {
     let contents = match std::fs::read_to_string("config.yaml") {
         Ok(contents) => contents,
@@ -158,7 +172,7 @@ fn parse_config_log_level(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod logging_tests {
     use super::parse_config_log_level;
     use tracing_subscriber::filter::LevelFilter;

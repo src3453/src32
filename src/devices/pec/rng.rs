@@ -1,8 +1,26 @@
 // Random number generator emulation for the PeC.
 //
 // The PRNG uses a 32-bit GFSR with the conventional (55, 24) taps. The
-// TRNG is backed by the host operating system's random source through rand.
+// TRNG is backed by the host operating system's random source through rand;
+// wasm32 has no OS entropy, so it uses a fixed-seed xorshift instead.
 use crate::bus::{Bus, Device};
+
+/// Host entropy for the TRNG. wasm has no `getrandom` backend without JS glue,
+/// and guest drivers only need a non-constant stream.
+#[cfg(target_arch = "wasm32")]
+fn random() -> u32 {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static STATE: AtomicU32 = AtomicU32::new(0x2545_F491);
+    let mut value = STATE.load(Ordering::Relaxed);
+    value ^= value << 13;
+    value ^= value >> 17;
+    value ^= value << 5;
+    STATE.store(value, Ordering::Relaxed);
+    value
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 use rand::random;
 
 const RNG_BASE_ADDR: u32 = 0x8004_0010;

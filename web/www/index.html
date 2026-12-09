@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CPT32 emulator (WebAssembly)</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; flex-direction: column;
+    align-items: center; gap: 12px; padding: 24px 16px 48px;
+    background: #0b0d10; color: #c9d1d9;
+    font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  h1 { font-size: 16px; font-weight: 600; letter-spacing: .08em; margin: 0; color: #e6edf3; }
+  p.hint { margin: 0; color: #8b949e; text-align: center; max-width: 760px; }
+  #screen {
+    display: block; background: #000; border: 1px solid #30363d; border-radius: 4px;
+    image-rendering: pixelated; width: min(960px, 96vw); height: auto;
+  }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center; }
+  button, label.file {
+    cursor: pointer; background: #21262d; color: #c9d1d9; border: 1px solid #30363d;
+    border-radius: 4px; padding: 6px 12px; font: inherit;
+  }
+  button:hover, label.file:hover { background: #30363d; }
+  input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; }
+  #status { color: #8b949e; font-size: 12px; text-align: center; min-height: 1.5em; }
+  #error { color: #f85149; white-space: pre-wrap; text-align: center; max-width: 760px; }
+</style>
+</head>
+<body>
+<h1>CPT32 / SRC32 — WebAssembly</h1>
+<p class="hint">TinyBASIC が起動します。画面をクリックしてからキーボードで入力してください（例: <code>print 1+2</code>）。
+  <code>.bin</code> / <code>.wax</code> を読み込むこともできます。</p>
+<div class="bar">
+  <button id="reset">TinyBASIC を再起動</button>
+  <label class="file">プログラムを開く<input id="file" type="file" accept=".bin,.wax,.wal"></label>
+</div>
+<canvas id="screen" width="320" height="240" tabindex="0"></canvas>
+<div id="status">読み込み中…</div>
+<div id="error"></div>
+
+<script type="module">
+const canvas = document.getElementById('screen');
+const ctx = canvas.getContext('2d', { alpha: false });
+const statusLine = document.getElementById('status');
+const errorLine = document.getElementById('error');
+
+const { instance } = await (async () => {
+  const response = await fetch('cpt32_web.wasm');
+  if (!response.ok) throw new Error(`cpt32_web.wasm: HTTP ${response.status}`);
+  return WebAssembly.instantiate(await response.arrayBuffer(), {});
+})();
+const wasm = instance.exports;
+const memory = () => wasm.memory.buffer;
+// Debug/automation handle (also handy from the browser console).
+globalThis.cpt32 = wasm;
+
+function emulatorError() {
+  const length = wasm.cpt32_error_len();
+  if (!length) return '';
+  return new TextDecoder().decode(new Uint8Array(memory(), wasm.cpt32_error_ptr(), length));
+}
+
+let ready = false;
+let image = null;
+let lastWidth = 0, lastHeight = 0;
+
+function initEmulator() {
+  if (!wasm.cpt32_init()) throw new Error(emulatorError() || 'cpt32_init failed');
+  lastWidth = lastHeight = 0;
+  image = null;
+  ready = true;
+}
+
+function loadImage(bytes) {
+  const pointer = wasm.cpt32_alloc(bytes.length);
+  if (!pointer) throw new Error('out of memory');
+  new Uint8Array(memory(), pointer, bytes.length).set(bytes);
+  const result = wasm.cpt32_load(pointer, bytes.length);
+  wasm.cpt32_free(pointer, bytes.length);
+  if (result !== 0) throw new Error(emulatorError() || 'cpt32_load failed');
+}
+
+async function bootBuiltin() {
+  const response = await fetch('tinybasic.wax');
+  if (!response.ok) throw new Error(`tinybasic.wax: HTTP ${response.status}`);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  initEmulator();
+  loadImage(bytes);
+  errorLine.textContent = '';
+  canvas.focus();
+  globalThis.cpt32Ready = true;
+}
+
+async function bootFile(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  initEmulator();
+  loadImage(bytes);
+  errorLine.textContent = '';
+  canvas.focus();
+  globalThis.cpt32Ready = true;
+}
+
+function present() {
+  const width = wasm.cpt32_width();
+  const height = wasm.cpt32_height();
+  if (!width || !height) return;
+  if (width !== lastWidth || height !== lastHeight) {
+    canvas.width = lastWidth = width;
+    canvas.height = lastHeight = height;
+    image = null;
+  }
+  if (!image) image = ctx.createImageData(width, height);
+  const pointer = wasm.cpt32_framebuffer();
+  image.data.set(new Uint8Array(memory(), pointer, width * height * 4));
+  ctx.putImageData(image, 0, 0);
+}
+
+let frames = 0, fpsFrames = 0, fpsSince = performance.now(), lastTick = performance.now();
+
+function loop(now) {
+  const elapsed = now - lastTick;
+  lastTick = now;
+  if (ready) {
+    // Follow the wall clock at 60 Hz, with a small catch-up cap.
+    const due = Math.min(2, Math.floor(elapsed / (1000 / 60)));
+    for (let i = 0; i < due; i++) wasm.cpt32_run_frame();
+    if (due > 0) {
+      frames += due;
+      fpsFrames += due;
+      present();
+    }
+    if (now - fpsSince >= 1000) {
+      statusLine.textContent =
+        `${lastWidth}×${lastHeight}  ${(fpsFrames * 1000 / (now - fpsSince)).toFixed(1)} fps  ` +
+        `${frames} frames  pc=0x${wasm.cpt32_pc().toString(16).padStart(8, '0')}`;
+      fpsFrames = 0;
+      fpsSince = now;
+    }
+  }
+  requestAnimationFrame(loop);
+}
+
+// HID keyboard usages (page 0x07, US layout). The guest tracks shift itself.
+const KEYMAP = {
+  Escape: 0x29, Enter: 0x28, Tab: 0x2b, Backspace: 0x2a, Space: 0x2c,
+  Minus: 0x2d, Equal: 0x2e, BracketLeft: 0x2f, BracketRight: 0x30, Backslash: 0x31,
+  Semicolon: 0x33, Quote: 0x34, Backquote: 0x35, Comma: 0x36, Period: 0x37, Slash: 0x38,
+  ShiftLeft: 0xe1, ShiftRight: 0xe5, ControlLeft: 0xe0, ControlRight: 0xe4,
+  AltLeft: 0xe2, AltRight: 0xe6, CapsLock: 0x39,
+  ArrowRight: 0x4f, ArrowLeft: 0x50, ArrowDown: 0x51, ArrowUp: 0x52,
+  Insert: 0x49, Home: 0x4a, PageUp: 0x4b, Delete: 0x4c, End: 0x4d, PageDown: 0x4e,
+};
+for (let i = 0; i < 26; i++) KEYMAP[`Key${String.fromCharCode(65 + i)}`] = 0x04 + i;
+KEYMAP.Digit1 = 0x1e; KEYMAP.Digit2 = 0x1f; KEYMAP.Digit3 = 0x20; KEYMAP.Digit4 = 0x21;
+KEYMAP.Digit5 = 0x22; KEYMAP.Digit6 = 0x23; KEYMAP.Digit7 = 0x24; KEYMAP.Digit8 = 0x25;
+KEYMAP.Digit9 = 0x26; KEYMAP.Digit0 = 0x27;
+for (let i = 0; i < 12; i++) KEYMAP[`F${i + 1}`] = 0x3a + i;
+
+window.addEventListener('keydown', (event) => {
+  const usage = KEYMAP[event.code];
+  if (usage === undefined) return;
+  event.preventDefault();
+  if (event.repeat) return;
+  wasm.cpt32_key(usage, 1);
+});
+window.addEventListener('keyup', (event) => {
+  const usage = KEYMAP[event.code];
+  if (usage === undefined) return;
+  event.preventDefault();
+  wasm.cpt32_key(usage, 0);
+});
+
+function guestPosition(event) {
+  const rect = canvas.getBoundingClientRect();
+  const x = (event.clientX - rect.left) / rect.width * canvas.width;
+  const y = (event.clientY - rect.top) / rect.height * canvas.height;
+  return [Math.max(0, Math.min(canvas.width, x)), Math.max(0, Math.min(canvas.height, y))];
+}
+canvas.addEventListener('pointermove', (event) => {
+  const [x, y] = guestPosition(event);
+  wasm.cpt32_mouse_position(Math.round(x), Math.round(y));
+});
+canvas.addEventListener('pointerdown', (event) => {
+  canvas.focus();
+  wasm.cpt32_mouse_button(event.button, 1);
+});
+window.addEventListener('pointerup', (event) => wasm.cpt32_mouse_button(event.button, 0));
+canvas.addEventListener('wheel', (event) => {
+  event.preventDefault();
+  wasm.cpt32_mouse_wheel(-event.deltaY, event.deltaX);
+}, { passive: false });
+
+document.getElementById('reset').addEventListener('click', async () => {
+  try { await bootBuiltin(); } catch (error) { errorLine.textContent = String(error); }
+});
+document.getElementById('file').addEventListener('change', async (event) => {
+  const file = event.target.files[0];
+  event.target.value = '';
+  if (!file) return;
+  try { await bootFile(file); } catch (error) { errorLine.textContent = String(error); }
+});
+
+try {
+  await bootBuiltin();
+} catch (error) {
+  statusLine.textContent = '';
+  errorLine.textContent = String(error);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
