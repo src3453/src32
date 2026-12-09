@@ -128,6 +128,20 @@ void as_r(int op, int rd, int rs1, int rs2) {
   word(encode(op, rd, rs1, rs2 << 11));
 }
 
+void as_f(int op2, int rd, int rs1, int rs2) {
+  static const char *const names[] = {"FADD", "FSUB", "FMUL", "FDIV", "FABS", "FNEG", "FSQRT",
+                                      "FFTS", "FSTF", "FFTU", "FUTF", "FEQ", "FLT", "FLE"};
+  if (!object_mode) {
+    if (op2 >= F_FTS && op2 <= F_UTF)
+      fprintf(output_file, "    %s R%d, R%d\n", names[op2], rd, rs1);
+    else
+      fprintf(output_file, "    %s R%d, R%d, R%d\n", names[op2], rd, rs1, rs2);
+    return;
+  }
+  word((uint32_t)0x39 << 26 | (uint32_t)op2 << 20 | (uint32_t)rd << 15 | (uint32_t)rs1 << 10 |
+       (uint32_t)rs2 << 5);
+}
+
 void as_addi(int rd, int rs1, int imm) {
   if (!object_mode) {
     fprintf(output_file, "    ADDI R%d, R%d, %d\n", rd, rs1, imm);

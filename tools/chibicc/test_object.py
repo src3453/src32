@@ -42,6 +42,30 @@ two:
 '''
 
 
+# Every float operation chibicc can emit as an Extension F instruction.
+FPU = '''
+#ifndef __SRC32_FPU__
+#error __SRC32_FPU__ is not defined
+#endif
+volatile float a = 7.5f, b = -2.0f, zero = 0.0f;
+volatile int i = -3;
+volatile unsigned u = 3000000000u;
+int main(void) {
+    float x = a, y = b;
+    if (x + y != 5.5f) return 1;
+    if (x - y != 9.5f) return 2;
+    if (x * y != -15.0f) return 3;
+    if (x / y != -3.75f) return 4;
+    if (x == y || !(x != y) || x < y || !(y < x) || x <= y || !(y <= x)) return 5;
+    float nan = zero / zero;
+    if (nan == nan || !(nan != nan) || nan < x || nan >= x) return 6;
+    if ((int)x != 7 || (int)y != -2 || (unsigned)x != 7u || (char)x != 7) return 7;
+    if ((float)i != -3.0f || (float)u != 3000000000.0f || (unsigned)(float)u != u) return 8;
+    return 42;
+}
+'''
+
+
 def far_program():
     """Branches of every kind whose targets are out of the i16 range: forward
     and backward, conditional or not, and some that only go out of range once
@@ -101,6 +125,12 @@ class ObjectTests(unittest.TestCase):
 
     def test_symbols_and_data(self):
         self.check("symbols", self.write("symbols", SYMBOLS))
+
+    def test_fpu_instructions(self):
+        text, _ = self.check("fpu", self.write("fpu", FPU), ("--fpu",))
+        for mnemonic in ("FADD", "FSUB", "FMUL", "FDIV", "FEQ", "FLT", "FLE", "FFTS", "FFTU", "FSTF", "FUTF"):
+            self.assertRegex(text, rf"(?m)^    {mnemonic} R")
+        self.assertNotIn("sf3", text)
 
     def test_empty_unit(self):
         self.check("empty", self.write("empty", "extern int x;\n"))

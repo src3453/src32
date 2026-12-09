@@ -226,7 +226,15 @@ uint64_t __src32_fixunsdfdi_sat(uint64_t a) { return sat_u64(f64(a)); }
 
 /* libm routines the compiler lowers intrinsics to (and C code may call). */
 #ifndef SRC32_HAVE_sqrtf
+#ifdef __SRC32_FPU__
+uint32_t sqrtf(uint32_t a) {
+    union { uint32_t u; float f; } x = {a};
+    x.f = __builtin_sqrtf(x.f);
+    return x.u;
+}
+#else
 uint32_t sqrtf(uint32_t a) { return f32_sqrt(f32(a)).v; }
+#endif
 #endif
 #ifndef SRC32_HAVE_sqrt
 uint64_t sqrt(uint64_t a) { return f64_sqrt(f64(a)).v; }

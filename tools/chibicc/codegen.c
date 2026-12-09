@@ -377,6 +377,9 @@ static void cast(Type *from, Type *to) {
       return;
     if (is_double(to)) {
       runtime_unary("__extendsfdf2", false);
+    } else if (opt_fpu && to->kind != TY_LLONG) {
+      as_f(to_unsigned && to->size == 4 ? F_FTU : F_FTS, 1, 1, 0);
+      normalize(to);
     } else if (to->kind == TY_LLONG) {
       runtime_unary(to_unsigned ? "__fixunssfdi" : "__fixsfdi", false);
     } else {
@@ -412,7 +415,10 @@ static void cast(Type *from, Type *to) {
 
   // From a 32-bit or narrower integer, a pointer or an aggregate address.
   if (to->kind == TY_FLOAT) {
-    runtime_unary(from->is_unsigned ? "__floatunsisf" : "__floatsisf", false);
+    if (opt_fpu)
+      as_f(from->is_unsigned ? F_UTF : F_STF, 1, 1, 0);
+    else
+      runtime_unary(from->is_unsigned ? "__floatunsisf" : "__floatsisf", false);
   } else if (is_double(to)) {
     runtime_unary(from->is_unsigned ? "__floatunsidf" : "__floatsidf", false);
   } else if (to->kind == TY_LLONG) {
@@ -572,7 +578,26 @@ static void gen_funcall(Node *node) {
 // Operators
 //
 
+// a is in R1 and b in R3, as for the runtime routines.
+static void gen_fpu_binary(Node *node) {
+  switch (node->kind) {
+  case ND_ADD: as_f(F_ADD, 1, 1, 3); return;
+  case ND_SUB: as_f(F_SUB, 1, 1, 3); return;
+  case ND_MUL: as_f(F_MUL, 1, 1, 3); return;
+  case ND_DIV: as_f(F_DIV, 1, 1, 3); return;
+  case ND_EQ: as_f(F_EQ, 1, 1, 3); return;
+  case ND_NE: as_f(F_EQ, 1, 1, 3); invert(); return;
+  case ND_LT: as_f(F_LT, 1, 1, 3); return;
+  case ND_LE: as_f(F_LE, 1, 1, 3); return;
+  default: error_tok(node->tok, "invalid expression");
+  }
+}
+
 static void gen_float_binary(Node *node, bool wide) {
+  if (opt_fpu && !wide) {
+    gen_fpu_binary(node);
+    return;
+  }
   char *op = NULL;
   switch (node->kind) {
   case ND_ADD: op = "add"; break;

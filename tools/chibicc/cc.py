@@ -165,11 +165,13 @@ def main(argv=None) -> int:
     parser.add_argument("sources", nargs="+", type=Path)
     parser.add_argument("-o", "--output", type=Path, required=True, help="raw image, or .a/.s with -S")
     parser.add_argument("-S", action="store_true", help="stop after writing the assembly")
+    parser.add_argument("--fpu", action="store_true", help="use Extension F instructions for float")
     parser.add_argument("-I", action="append", default=[], help="include directory")
     parser.add_argument("-D", action="append", default=[], help="macro definition")
     parser.add_argument("--stack-top", type=lambda v: int(v, 0), default=DEFAULT_STACK_TOP)
     args = parser.parse_args(argv)
     flags = [x for d in args.I for x in ("-I", d)] + [f"-D{d}" for d in args.D]
+    flags += ["--fpu"] if args.fpu else []
     try:
         text = build(args.sources, ROOT / "target" / "chibicc" / "obj", flags=flags, stack_top=args.stack_top)
         if args.S:

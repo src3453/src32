@@ -13,16 +13,17 @@
 StringArray include_paths;
 bool opt_fcommon = true;
 bool opt_fpic;
+bool opt_fpu;
 char *base_file;
 
 static StringArray opt_include;
 
 static void usage(int status) {
 #ifdef CC_FOUNDATION
-  fprintf(stderr, "usage: cc [-o OUTPUT] [-c] [-S] [-E] [-I DIR] [-D NAME[=VALUE]] [-U NAME] FILE...\n"
+  fprintf(stderr, "usage: cc [-o OUTPUT] [-c] [-S] [-E] [--fpu] [-I DIR] [-D NAME[=VALUE]] [-U NAME] FILE...\n"
                   "FILE is C (.c), assembly from cc -S (.a) or an object (.o). OUTPUT defaults to a.wax.\n");
 #else
-  fprintf(stderr, "usage: chibicc-src32 [-E|-c] [-I DIR] [-D NAME[=VALUE]] [-U NAME]\n"
+  fprintf(stderr, "usage: chibicc-src32 [-E|-c] [--fpu] [-I DIR] [-D NAME[=VALUE]] [-U NAME]\n"
                   "                     [-include FILE] [--unit NAME] [-o OUTPUT] INPUT.c\n"
                   "       chibicc-src32 --link LIBDIR [-o OUTPUT] OBJECT...\n");
 #endif
@@ -244,6 +245,10 @@ int main(int argc, char **argv) {
       assembly_only = true;
     } else if (!strcmp(arg, "-c")) {
       object_only = true;
+    } else if (!strcmp(arg, "--fpu")) {
+      opt_fpu = true;
+      define_macro("__SRC32_FPU__", "1");
+      shared = true;
     } else if (!strncmp(arg, "-o", 2) && (arg[2] || i + 1 < argc)) {
       output = arg[2] ? arg + 2 : argv[++i];
     } else if (!strncmp(arg, "-I", 2) && (arg[2] || i + 1 < argc)) {

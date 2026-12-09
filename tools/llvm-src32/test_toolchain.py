@@ -494,13 +494,13 @@ define i32 @main() {
                     self.execute(image, 42, cpu)
 
     def run_c(self, source, expected=42, opts=('-O0', '-O1', '-O2'), cpus=('scalar', 'pipeline'),
-              frames=None, name='case'):
+              frames=None, name='case', flags=()):
         """Compile C text at each optimization level and run it on each CPU."""
         path = self.work / (name + '.c')
         path.write_text(source, encoding='utf-8')
         for opt in opts:
             image = self.work / (name + opt[1:] + '.wax')
-            self.driver(path, opt, '-o', image)
+            self.driver(path, opt, *flags, '-o', image)
             for cpu in cpus:
                 with self.subTest(optimization=opt, cpu=cpu):
                     if frames is None:
@@ -645,6 +645,82 @@ define i32 @main() {
         finally:
             sys.path.pop(0)
         self.run_c(fp_vectors.program(), opts=('-O0', '-O2'), cpus=('scalar',), frames=400, name='vectors')
+
+    def test_fpu_instructions_against_ieee_vectors(self):
+        # The same vectors with --fpu: binary32 runs on Extension F, binary64
+        # still in SoftFloat, and both must agree with the host.
+        sys.path.insert(0, str(HERE))
+        try:
+            import fp_vectors
+        finally:
+            sys.path.pop(0)
+        self.run_c(fp_vectors.program(), opts=('-O0', '-O2'), cpus=('scalar', 'pipeline'), frames=400,
+                   name='fpu_vectors', flags=('--fpu',))
+
+    def test_fpu_replaces_the_runtime_calls(self):
+        source = """
+#ifndef __SRC32_FPU__
+#error __SRC32_FPU__ is not defined
+#endif
+float sqrtf(float);
+volatile float a = 9.0f, b = 0.5f;
+int main(void) {
+    float x = a, y = b;
+    float r = sqrtf(x) + __builtin_sqrtf(x) * y - x / y + __builtin_fmaf(x, y, y);
+    int i = (int)r; unsigned u = (unsigned)x; float back = (float)i + (float)u;
+    return (r == -8.5f ? 0 : 100) + (x < y) + (x > y) * 2 + (int)back + 39;
+}
+"""
+        self.run_c(source, expected=42, opts=('-O0', '-O2'), flags=('--fpu',), name='fpu_ops')
+        self.driver('fpu_ops.c', '-O2', '--fpu', '-S', '-o', 'fpu_ops.a')
+        text = (self.work / 'fpu_ops.a').read_text(encoding='utf-8')
+        for mnemonic in ('FADD', 'FSUB', 'FMUL', 'FDIV', 'FSQRT', 'FMAD', 'FFTS', 'FFTU', 'FSTF', 'FUTF', 'FLT'):
+            self.assertRegex(text, rf'(?m)^\s*{mnemonic} ')
+        for routine in ('__addsf3', '__divsf3', '__floatsisf'):
+            self.assertNotIn('llvm_' + routine.encode().hex() + ':', text)
+
+    def test_fpu_ir_intrinsics_saturate_and_ignore_one_nan(self):
+        (self.work / 'sat.ll').write_text("""
+target datalayout = "E-m:m-p:32:32-i8:8:32-i16:16:32-i64:64-n32-S64"
+target triple = "mips-unknown-none"
+declare i32 @llvm.fptosi.sat.i32.f32(float)
+declare i32 @llvm.fptoui.sat.i32.f32(float)
+declare i8 @llvm.fptosi.sat.i8.f32(float)
+declare float @llvm.minnum.f32(float, float)
+declare float @llvm.maxnum.f32(float, float)
+@nan = global i32 2143289344
+@big = global i32 1325400064
+@three = global i32 1077936128
+define i32 @main() {
+  %np = load volatile float, ptr @nan
+  %bp = load volatile float, ptr @big
+  %tp = load volatile float, ptr @three
+  %a = call i32 @llvm.fptosi.sat.i32.f32(float %np)
+  %b = call i32 @llvm.fptoui.sat.i32.f32(float %np)
+  %c = call i32 @llvm.fptosi.sat.i32.f32(float %bp)
+  %d = call i8 @llvm.fptosi.sat.i8.f32(float %bp)
+  %lo = call float @llvm.minnum.f32(float %np, float %tp)
+  %hi = call float @llvm.maxnum.f32(float %tp, float %np)
+  %e = fptosi float %lo to i32
+  %f = fptosi float %hi to i32
+  %ok0 = icmp eq i32 %a, 0
+  %ok1 = icmp eq i32 %b, 0
+  %ok2 = icmp eq i32 %c, 2147483647
+  %ok3 = icmp eq i8 %d, 127
+  %ok4 = icmp eq i32 %e, 3
+  %ok5 = icmp eq i32 %f, 3
+  %x0 = and i1 %ok0, %ok1
+  %x1 = and i1 %ok2, %ok3
+  %x2 = and i1 %ok4, %ok5
+  %x3 = and i1 %x0, %x1
+  %all = and i1 %x3, %x2
+  %r = select i1 %all, i32 42, i32 1
+  ret i32 %r
+}
+""", encoding='utf-8')
+        self.driver('sat.ll', '--fpu', '-o', 'sat.wax')
+        for cpu in ('scalar', 'pipeline'):
+            self.execute(self.work / 'sat.wax', 42, cpu)
 
     def test_float_language_features(self):
         self.run_c(r"""

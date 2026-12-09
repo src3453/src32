@@ -14,7 +14,7 @@ Foundation 上で C とアセンブリのプログラムを作るための道具
 ## 1. cc
 
 ```
-cc [-E|-S|-c] [-o OUTPUT] [-I DIR] [-D NAME[=VALUE]] [-U NAME] [-include FILE] FILE...
+cc [-E|-S|-c] [-o OUTPUT] [--fpu] [-I DIR] [-D NAME[=VALUE]] [-U NAME] [-include FILE] FILE...
 ```
 
 - `FILE` は `.c`、`cc -S` が作った形式の `.a`、`asm` が作ったオブジェクト `.o` のいずれかです。`OUTPUT` の既定は `a.wax` です。
@@ -30,7 +30,7 @@ chibicc の C11 サブセットを ILP32・big-endian にしたものです。`i
 
 次は使えません: `_Atomic` とスレッド、`_Thread_local`、インラインアセンブリ（`-S` はそのまま出力し、オブジェクトを書くときは誤りにします）、`-fcommon`（複数の翻訳単位で同じ大域変数を初期値なしで定義すると重複定義の誤り）。整列の指定は、大域変数では 4 byte、局所変数では 8 byte が上限です。
 
-浮動小数点の演算は Berkeley SoftFloat（BSD-3-Clause、`tools/llvm-src32/runtime/softfloat`）を呼びます。
+浮動小数点の演算は Berkeley SoftFloat（BSD-3-Clause、`tools/llvm-src32/runtime/softfloat`）を呼びます。`--fpu` を付けると `__SRC32_FPU__` を定義し、`float` の四則、比較、32 bit 以下の整数との変換を Extension F 命令（[spec_CPU.md](spec_CPU.md) §4.7）にします（`double` と 64 bit 整数との変換は SoftFloat のまま。呼出規約は同じです）。
 
 ### 1.2 呼び出し規約
 

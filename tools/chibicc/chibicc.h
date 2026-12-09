@@ -436,6 +436,13 @@ enum {
 // passed to the functions below must stay valid until as_close.
 void as_open(FILE *out, bool object);
 void as_close(void);
+// Extension F (doc/spec_CPU.md section 4.7): EXTR's op2, and --fpu.
+enum {
+  F_ADD = 0x00, F_SUB = 0x01, F_MUL = 0x02, F_DIV = 0x03, F_FTS = 0x07, F_STF = 0x08,
+  F_FTU = 0x09, F_UTF = 0x0A, F_EQ = 0x0B, F_LT = 0x0C, F_LE = 0x0D,
+};
+extern bool opt_fpu;
+void as_f(int op2, int rd, int rs1, int rs2); // rs2 is R0 for one operand
 void as_r(int op, int rd, int rs1, int rs2);
 void as_addi(int rd, int rs1, int imm);
 void as_mem(int op, int reg, int base, int offset); // loads and stores

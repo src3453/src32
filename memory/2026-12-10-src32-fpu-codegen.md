@@ -1,0 +1,14 @@
+# C コンパイラの Extension F 生成（`--fpu`）
+
+llvm-src32 の `driver.py --fpu` と chibicc の `--fpu`。既定は無効（SoftFloat）。
+
+- llvm-src32 で命令にするかは `fp.native(inst)` が唯一の判定。使う場所は 4 つ:
+  ランタイムのリンク（`fp.module_routines`）、到達関数の列挙（`_Module.reachable`）、
+  レジスタ割り当て（`calls_out`）、lowering。`reachable` を忘れると動くが
+  使わない SoftFloat ルーチンが出力される。
+- `llvm.fptosi.sat` は NaN が 0、`FFTS`/`FFTU` は最大値なので `FEQ x, x` でマスクする。
+- `-fno-math-errno` がないと `__builtin_sqrtf` が `sqrtf` 呼び出しになり、
+  `rt.c` の `sqrtf`（`__SRC32_FPU__` 版）が自分を呼ぶ。
+- chibicc のランタイム（`cc.py`、ゲストの `/usr/sdk/lib`）は `--fpu` なしでビルドする。
+- 検証: `cd tools/llvm-src32 && python -m unittest test_toolchain.ToolchainTests.test_fpu_replaces_the_runtime_calls`
+  （`test_fpu_*` の 3 件と `test_float_*`）、`python -m unittest discover -s tools/chibicc`。

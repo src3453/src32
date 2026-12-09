@@ -1,6 +1,6 @@
 """Software floating point for the SRC32 backend.
 
-There is no FPU. `float` and `double` values are carried as their IEEE-754
+By default there is no FPU use. `float` and `double` values are carried as their IEEE-754
 bit patterns, exactly like `i32` and `i64` (the same frame slots, argument
 words and results; a double is big-endian, high word first). Every arithmetic
 instruction becomes a call of a compiler-rt compatible routine (`__addsf3`,
@@ -8,6 +8,10 @@ instruction becomes a call of a compiler-rt compatible routine (`__addsf3`,
 This module is the single table of which routines an instruction needs, used
 by the driver (which links the runtime) and by the backend (which emits calls
 and prunes the runtime functions nothing reaches).
+
+With `--fpu` the binary32 operations `native()` accepts become Extension F
+instructions (doc/spec_CPU.md section 4.7) instead; the value representation
+and the call ABI do not change, and binary64 keeps using the runtime.
 """
 from __future__ import annotations
 
@@ -116,6 +120,32 @@ def intrinsic_routines(name, ty):
     return []
 
 
+# Binary32 intrinsics that are one Extension F instruction.
+NATIVE_INTRINSICS = {"sqrt": "FSQRT", "fma": "FMAD", "fmuladd": "FMAD", "minnum": "FMIN", "maxnum": "FMAX"}
+
+
+def native(inst):
+    """Whether `inst` lowers to Extension F instructions when the FPU is used."""
+    op = inst.opcode
+    operands = list(inst.operands)
+    if op in _ARITHMETIC:
+        return kind(inst.type) == "sf"
+    if op == "fcmp":
+        return kind(operands[0].type) == "sf"
+    if op in ("fptosi", "fptoui"):
+        return kind(operands[0].type) == "sf" and inst.type.type_width <= 32
+    if op in ("sitofp", "uitofp"):
+        return kind(inst.type) == "sf" and operands[0].type.type_width <= 32
+    if op != "call":
+        return False
+    callee = operands[-1]
+    name = callee.name if callee.value_kind == llvm.ValueKind.function else ""
+    if name.startswith(("llvm.fptosi.sat.", "llvm.fptoui.sat.")):
+        return kind(operands[0].type) == "sf" and inst.type.type_width <= 32
+    parts = name.split(".")
+    return name.startswith("llvm.") and parts[1] in NATIVE_INTRINSICS and kind(inst.type) == "sf"
+
+
 def instruction_routines(inst):
     """The runtime routines instruction `inst` calls once lowered."""
     op = inst.opcode
@@ -148,13 +178,14 @@ def instruction_routines(inst):
     return []
 
 
-def module_routines(module):
+def module_routines(module, fpu=False):
     """Every routine the instructions of all defined functions call."""
     needed = set()
     for function in module.functions:
         for block in function.blocks:
             for inst in block.instructions:
-                needed.update(instruction_routines(inst))
+                if not (fpu and native(inst)):
+                    needed.update(instruction_routines(inst))
     return needed
 
 

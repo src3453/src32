@@ -66,6 +66,8 @@ def parser() -> argparse.ArgumentParser:
                    help="ROM layout: place writable globals in RAM at this address; startup copies "
                         "their initial values from the image and clears zero-initialized data")
     p.add_argument("--entry", default="main", help="C/LLVM entry function (default: main)")
+    p.add_argument("--fpu", action="store_true",
+                   help="use Extension F instructions for float (binary32); double stays in software")
     p.add_argument("--protected", action="store_true",
                    help="emit an Extension P user-mode program as a PROTECTED .wax "
                         "(code R/X, data R/W, user stack below --stack-top)")
@@ -194,6 +196,9 @@ def compile_c(clang: str, source: Path, output: Path, args, defines=(), runtime=
         # <foundation/sys.h> passes code addresses to the OS through a trampoline.
         command.append("-D__SRC32_CALL_ABI__=2")
     command.extend(f"-D{name}" for name in defines)
+    if getattr(args, "fpu", False):
+        # Without errno, __builtin_sqrtf and friends are the FPU instructions.
+        command.extend(["-D__SRC32_FPU__=1", "-fno-math-errno"])
     if depfile is not None:
         command.extend(["-MD", "-MF", str(depfile.resolve()), "-MT", "src32_dependency_target"])
     command.extend([str(source.resolve()), "-o", str(output.resolve())])
@@ -535,12 +540,12 @@ def run(args) -> Path:
                                       entry=None if args.wal else args.entry, protected=True,
                                       info=layout_info, pic=args.wal, imports=imports.kinds,
                                       exit_syscall=V3_OSES[args.os]["exit"], page_align=args.page_align,
-                                      prunable=prunable, zero_last=True,
+                                      prunable=prunable, fpu=args.fpu, zero_last=True,
                                       probe=PIE_PROBE if args.pie else 0)
         else:
             assembly = compile_module(linked, origin=args.origin, stack_top=args.stack_top, entry=args.entry,
                                       protected=args.protected, info=layout_info, data_origin=args.data_origin,
-                                      page_align=args.page_align, prunable=prunable)
+                                      page_align=args.page_align, prunable=prunable, fpu=args.fpu)
         if args.save_temps:
             (work / "output.a").write_text(assembly, encoding="utf-8")
         if args.S:
@@ -608,7 +613,7 @@ def build_v4(args, linked, layout, prunable, output, work, emit_dependencies):
     imports = v4_module.resolve_imports(linked, layout, libraries, wax4, runtime_hook=args.wax4)
     info = {}
     assembly = compile_module(linked, entry=None if args.wal4 else args.entry, protected=True, info=info,
-                              imports=imports.kinds, exit_syscall=V3_OSES[args.os]["exit"], prunable=prunable,
+                              imports=imports.kinds, exit_syscall=V3_OSES[args.os]["exit"], prunable=prunable, fpu=args.fpu,
                               abi=2, exports=[spec.name for spec in specs])
     if args.save_temps:
         (work / "output.a").write_text(assembly, encoding="utf-8")
@@ -651,7 +656,7 @@ def link_softfloat(linked, args, clang, work, dependencies, parse_module, check_
     import fp
     defined = {f.name for f in linked.functions if not f.is_declaration}
     entries = fp.entry_points()
-    needed = (fp.module_routines(linked) | ({f.name for f in linked.functions} & entries)) - defined
+    needed = (fp.module_routines(linked, args.fpu) | ({f.name for f in linked.functions} & entries)) - defined
     if not needed:
         return set()
     clang = clang or find_clang(args.clang)

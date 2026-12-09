@@ -316,6 +316,8 @@ class _Function:
         """Whether the lowering of `inst` jumps to other code (JALR), which may
         use the caller-saved value registers: a call that is not an inline
         intrinsic, or floating point done by runtime routines."""
+        if self.owner.fpu and fp.native(inst):
+            return False
         if inst.opcode in ("fadd", "fsub", "fmul", "fdiv", "frem", "fcmp", "fpext", "fptrunc",
                            "fptosi", "fptoui", "sitofp", "uitofp"):
             return True
@@ -837,8 +839,106 @@ class _Function:
             self.narrow(1, _bits(inst.type))
             self.store(inst)
 
+    def clamp_saturated(self, bits, signed):
+        """Clamp the saturated 32-bit value in R1 to a narrower result's range."""
+        c = self.c
+        if bits >= 32:
+            return
+        bounds = (((1 << (bits - 1)) - 1, -(1 << (bits - 1))) if signed else ((1 << bits) - 1, None))
+        compare = "SLT" if signed else "SLTU"
+        for bound, above in ((bounds[0], True), (bounds[1], False)):
+            if bound is None:
+                continue
+            done = c.fresh("sat_clamp")
+            c.imm(9, bound & 0xFFFFFFFF)
+            c.emit(f"{compare} R10, R9, R1" if above else f"{compare} R10, R1, R9")
+            c.emit(f"BEQ R10, R0, {done}")
+            c.move(1, 9)
+            c.label(done)
+
+    def native_float(self, inst, args):
+        """A binary32 instruction or intrinsic `fp.native` accepts. Only the
+        scratch registers R1..R3 and R9 are used."""
+        c = self.c
+        op = inst.opcode
+        if op == "fcmp":
+            self.native_compare(inst, args)
+            return
+        if op in ("sitofp", "uitofp"):
+            bits = _bits(args[0].type)
+            self.load(args[0], 1)
+            if bits < 32:
+                self.signed(1, bits) if op == "sitofp" else self.narrow(1, bits)
+            c.emit("FSTF R1, R1" if op == "sitofp" else "FUTF R1, R1")
+            self.store(inst)
+            return
+        name = list(inst.operands)[-1].name if op == "call" else ""
+        if op in ("fptosi", "fptoui"):
+            # Out of range and NaN are poison here: the instruction's result will do.
+            self.load(args[0], 1)
+            c.emit("FFTS R1, R1" if op == "fptosi" else "FFTU R1, R1")
+            self.narrow(1, _bits(inst.type))
+        elif name.startswith(("llvm.fptosi.sat.", "llvm.fptoui.sat.")):
+            signed = name.startswith("llvm.fptosi.")
+            self.load(args[0], 1)
+            c.emit("FEQ R2, R1, R1")  # 0 only for NaN, which LLVM maps to 0
+            c.emit("FFTS R1, R1" if signed else "FFTU R1, R1")
+            c.emit("SUB R2, R0, R2")
+            c.emit("AND R1, R1, R2")
+            self.clamp_saturated(_bits(inst.type), signed)
+            self.narrow(1, _bits(inst.type))
+        else:
+            if op == "call":
+                mnemonic = fp.NATIVE_INTRINSICS[name.split(".")[1]]
+            else:
+                mnemonic = "F" + op[1:].upper()
+            count = {"FSQRT": 1, "FMAD": 3}.get(mnemonic, 2)
+            for index in range(count):
+                self.load(args[index], index + 1)
+            c.emit(f"{mnemonic} R1, " + ", ".join(f"R{index + 1}" for index in range(count)))
+        self.store(inst)
+
+    # fcmp predicate -> (instruction, swap the operands, negate the result).
+    _NATIVE_COMPARE = {
+        "oeq": ("FEQ", False, False), "une": ("FEQ", False, True),
+        "olt": ("FLT", False, False), "uge": ("FLT", False, True),
+        "ogt": ("FLT", True, False), "ule": ("FLT", True, True),
+        "ole": ("FLE", False, False), "ugt": ("FLE", False, True),
+        "oge": ("FLE", True, False), "ult": ("FLE", True, True),
+    }
+
+    def native_compare(self, inst, args):
+        c = self.c
+        predicate = fp.comparison_predicate(inst)
+        if predicate in ("true", "false"):
+            c.imm(1, 1 if predicate == "true" else 0)
+            self.store(inst)
+            return
+        self.load(args[0], 1)
+        self.load(args[1], 2)
+        if predicate in self._NATIVE_COMPARE:
+            mnemonic, swap, negate = self._NATIVE_COMPARE[predicate]
+            c.emit(f"{mnemonic} R1, " + ("R2, R1" if swap else "R1, R2"))
+        elif predicate in ("ord", "uno"):
+            c.emit("FEQ R1, R1, R1")
+            c.emit("FEQ R2, R2, R2")
+            c.emit("AND R1, R1, R2")
+            negate = predicate == "uno"
+        else:  # one, ueq: ordered and unequal is one of the two strict orders
+            c.emit("FLT R3, R1, R2")
+            c.emit("FLT R1, R2, R1")
+            c.emit("OR R1, R1, R3")
+            negate = predicate == "ueq"
+        if negate:
+            c.imm(9, 1)
+            c.emit("XOR R1, R1, R9")
+        self.store(inst)
+
     def float_op(self, inst, op, args):
         c = self.c
+        if self.owner.fpu and fp.native(inst):
+            self.native_float(inst, args)
+            return
         if op == "fneg":
             self.load(args[0], 1, 0)  # sign bit of the (high) first word
             c.imm(2, 0x80000000)
@@ -2194,23 +2294,15 @@ class _Function:
                 self.narrow(1, bits)
                 self.store(inst)
             return
+        if self.owner.fpu and fp.native(inst):
+            self.native_float(inst, values)
+            return
         if name.startswith(("llvm.fptosi.sat.", "llvm.fptoui.sat.")):
             # rt.c saturates to 32 or 64 bits; clamp narrower results to their own range.
             signed = name.startswith("llvm.fptosi.")
             bits = _bits(inst.type)
             self.runtime_call(fp.saturating_routine(name, inst.type, values[0].type), values)
-            if bits < 32:
-                bounds = (((1 << (bits - 1)) - 1, -(1 << (bits - 1))) if signed else ((1 << bits) - 1, None))
-                compare = "SLT" if signed else "SLTU"
-                for bound, above in ((bounds[0], True), (bounds[1], False)):
-                    if bound is None:
-                        continue
-                    done = c.fresh("sat_clamp")
-                    c.imm(9, bound & 0xFFFFFFFF)
-                    c.emit(f"{compare} R10, R9, R1" if above else f"{compare} R10, R1, R9")
-                    c.emit(f"BEQ R10, R0, {done}")
-                    c.move(1, 9)
-                    c.label(done)
+            self.clamp_saturated(bits, signed)
             self.store_result(inst)
             return
         if name.split(".")[1] in ("fabs", "copysign", "sqrt", "fma", "fmuladd"):
@@ -2294,8 +2386,9 @@ class _Function:
 class _Module:
     def __init__(self, module, origin, stack_top, entry, protected=False, data_origin=None,
                  pic=False, imports=None, exit_syscall=0, page_align=False, prunable=None,
-                 zero_last=False, abi=1, exports=()):
+                 zero_last=False, abi=1, exports=(), fpu=False):
         self.abi2 = abi == 2
+        self.fpu = fpu
         self.exports = list(exports)
         # Call ABI 2: what needs a descriptor or an import word, in order of use.
         self.descriptors, self.used_imports, self.weak_imports, self.weak_null = {}, {}, set(), set()
@@ -2345,7 +2438,8 @@ class _Module:
             pending.extend(reference.findall(function.full_text()))
             for block in function.blocks:
                 for inst in block.instructions:
-                    pending.extend(fp.instruction_routines(inst))
+                    if not (self.fpu and fp.native(inst)):
+                        pending.extend(fp.instruction_routines(inst))
         return {name: self.definitions[name] for name in self.definitions if name in live}
 
     def need_descriptor(self, name):
@@ -2825,7 +2919,7 @@ class _Module:
 
 def compile_module(module, *, origin=0, stack_top=0x00100000, entry="main", protected=False, info=None,
                    data_origin=None, pic=False, imports=None, exit_syscall=0, page_align=False,
-                   prunable=None, zero_last=False, probe=0, abi=1, exports=()):
+                   prunable=None, zero_last=False, probe=0, abi=1, exports=(), fpu=False):
     """Lower an official llvmlite ModuleRef into standalone SRC32 assembly.
 
     The module is verified by LLVM, keeps its big-endian 32-bit target layout,
@@ -2847,6 +2941,7 @@ def compile_module(module, *, origin=0, stack_top=0x00100000, entry="main", prot
     protected startup code uses to exit. `page_align` starts the data on a 4 KiB
     boundary (code R/X and data R/W then never share a page). `info` also receives `extents`
     (function name -> [start, end)) and `symbols` (global name -> address).
+    `fpu` lowers binary32 operations to Extension F instructions.
     `prunable` names runtime-library functions that are emitted only when
     reachable from other code (including the routines fp instructions call).
     A nonzero `probe` also stores in `info["moved_assembly"]` the assembly of
@@ -2874,7 +2969,7 @@ def compile_module(module, *, origin=0, stack_top=0x00100000, entry="main", prot
         raise CompileError(f"LLVM verification failed: {exc}") from exc
     try:
         compiled = _Module(module, origin, stack_top, entry, protected, data_origin, pic, imports,
-                           exit_syscall, page_align, prunable, zero_last, abi, exports)
+                           exit_syscall, page_align, prunable, zero_last, abi, exports, fpu=fpu)
         compiled.probe = probe
         assembly = compiled.compile()
         if abi == 2:
