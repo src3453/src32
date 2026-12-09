@@ -14,7 +14,7 @@
 #define VPU_MODEL_UPLOAD 0x1Au
 #define VPU_DRAW_MODEL 0x1Bu
 
-/* VPU v2 (doc/spec_VPU.md §11). CAPS/LIMITS は読み取り専用のレジスタ。 */
+/* VPU v2 (doc/spec_VPU_v2.md). CAPS/LIMITS は読み取り専用のレジスタ。 */
 #define VPU_CAPS 0x80030020u
 #define VPU_LIMITS 0x80030024u
 #define VPU_CAPS_SHADER 0x01u

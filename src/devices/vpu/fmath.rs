@@ -1,4 +1,4 @@
-//! VPU v2 arithmetic (doc/spec_VPU.md §11.4): binary32 with round-to-nearest-even,
+//! VPU v2 arithmetic (doc/spec_VPU_v2.md §4): binary32 with round-to-nearest-even,
 //! denormals flushed on input and output (sign kept), and RCP/RSQ/EX2/LG2 by
 //! table lookup plus linear interpolation. Every fixed-function step of the
 //! pipeline and every shader instruction goes through these helpers so the
@@ -192,7 +192,7 @@ pub fn lg2(x: f32) -> f32 {
     fixed as f32 * (1.0 / 16_777_216.0)
 }
 
-/// The FP16 precision mode (spec §11.4): round the significand to 10 bits
+/// The FP16 precision mode (spec §4): round the significand to 10 bits
 /// (nearest even), then give a signed zero below 2^-14 (no binary16 denormals)
 /// and a signed infinity above 65504. NaN stays NaN. The value stays binary32.
 pub fn round_f16(x: f32) -> f32 {

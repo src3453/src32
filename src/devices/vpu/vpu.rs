@@ -1,7 +1,7 @@
 //! FIFO command interpreter for the VPU (doc/spec_VPU.md). The color (RGBA8888,
 //! RGB555-quantized) and depth (binary32) targets live in VRAM at the addresses
 //! set by `SET_TARGET` (§5). Every triangle, v1 or v2, goes through the v2
-//! pipeline in `pipeline.rs` (§11): v1 draw commands are a built-in vertex stage
+//! pipeline in `pipeline.rs` (doc/spec_VPU_v2.md §7–9): v1 draw commands are a built-in vertex stage
 //! (the fixed T&L below) followed by built-in fragment programs.
 
 use std::cell::RefCell;
@@ -250,7 +250,7 @@ impl Target {
     }
 }
 
-/// Built-in fragment programs of the v1 draw commands (spec §11.10).
+/// Built-in fragment programs of the v1 draw commands (doc/spec_VPU_v2.md §10).
 struct BuiltinPrograms {
     /// `MOV o0, v1`
     color: Program,
@@ -357,7 +357,7 @@ impl Vpu {
         }
     }
 
-    /// SOFT_RESET also restores the drawing state (spec §8, §11.11). Uploaded
+    /// SOFT_RESET also restores the drawing state (doc/spec_VPU.md §8, doc/spec_VPU_v2.md §11). Uploaded
     /// textures, models and shader programs stay.
     pub(crate) fn reset_state(&mut self) {
         self.matrices = [identity_matrix(); 3];
@@ -1196,7 +1196,7 @@ pub(crate) fn rgb555_dither(rgb: [u8; 3], x: usize, y: usize) -> [u8; 3] {
     })
 }
 
-// ---- v1 vertex math (spec §11.10: binary32 with the v2 rounding rules) --------
+// ---- v1 vertex math (doc/spec_VPU_v2.md §10: binary32 with the v2 rounding rules) --------
 
 fn identity_matrix() -> [f32; 16] {
     [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]

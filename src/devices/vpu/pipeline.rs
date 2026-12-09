@@ -1,4 +1,4 @@
-//! The VPU v2 pipeline after the vertex stage (doc/spec_VPU.md §11.7–11.9):
+//! The VPU v2 pipeline after the vertex stage (doc/spec_VPU_v2.md §7–9):
 //! clipping, viewport, the fixed-point rasterizer (1/16 pixel, top-left rule,
 //! pixel centres), perspective-correct varyings, the FS in 2x2 quads, the depth
 //! test, blending and the RGB555 output. v1 draw commands use it too, so every

@@ -1,4 +1,4 @@
-//! VPU v2 shader programs (doc/spec_VPU.md §11): decoding, the static check of
+//! VPU v2 shader programs (doc/spec_VPU_v2.md §2–3): decoding, the static check of
 //! `SHADER_UPLOAD`, and the reference interpreter. The interpreter runs four
 //! lanes at once (a 2x2 pixel quad for the FS, up to four vertices for the VS)
 //! so texture LOD can use the differences between neighbouring lanes.
@@ -180,7 +180,7 @@ fn decode_src(word: u32) -> Option<Src> {
 
 /// Decodes and statically checks a program (`SHADER_UPLOAD`). `stage_word` is
 /// bits 3:0 stage, bits 7:4 precision, other bits zero. Any violation rejects
-/// the whole program (spec §11.3).
+/// the whole program (spec §3).
 pub fn decode(stage_word: u32, words: &[u32]) -> Result<Program, &'static str> {
     if stage_word & !0xff != 0 {
         return Err("reserved stage bits");

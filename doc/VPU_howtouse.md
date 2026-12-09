@@ -218,7 +218,7 @@ Gouraud補間とクリッピングの三角形サンプルを実行するとき�
 
 ## 8. シェーダで描く（VPU v2）
 
-VPU v2 では頂点処理とフラグメント処理を自分のプログラムで書けます。`CAPS`（`0x80030020`）の bit0 が 1 なら使えます。詳細は [VPU 仕様書 §11](spec_VPU.md) を参照してください。
+VPU v2 では頂点処理とフラグメント処理を自分のプログラムで書けます。`CAPS`（`0x80030020`）の bit0 が 1 なら使えます。詳細は [VPU v2 仕様書](spec_VPU_v2.md) を参照してください。
 
 1. シェーダを `tools/vpu/vpuasm.py` でアセンブルし（`--format c` で C の配列）、`SHADER_UPLOAD`（`0x20`）で ID を付けて登録します。
 2. `SET_SHADER`（`0x21`）で VS と FS を選び、`SET_CONST`（`0x22`）で定数（行列など）を送ります。
@@ -255,6 +255,7 @@ C から使う定数（opcode、属性形式、サンプラ・ブレンドの指
 ## 関連資料
 
 - [VPU コマンド・レジスタ仕様](spec_VPU.md)
+- [VPU v2 仕様](spec_VPU_v2.md)
 - [VDP 合成仕様](spec_VDP.md)
 - [回転キューブの sol サンプル](../3d_cube.sol)
 - [VPU T&L・クリッピング・Gouraud の sol サンプル](../vpu_tnl_triangle.sol)

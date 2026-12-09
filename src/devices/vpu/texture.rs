@@ -1,4 +1,4 @@
-//! VPU v2 textures and samplers (doc/spec_VPU.md §11.6). A texture is either a
+//! VPU v2 textures and samplers (doc/spec_VPU_v2.md §6). A texture is either a
 //! VRAM image chain (`SET_TEXTURE`) or a copy held by the VPU (v1
 //! `TEXTURE_UPLOAD`). All filtering is integer arithmetic on 8-bit channels.
 
