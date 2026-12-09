@@ -94,5 +94,5 @@ python foundation/run.py --bin-dir bin               # /bin/hello.wax を入れ�
 - `no_std` のみ（`std` はありません）。`alloc` は Foundation では `fnd` の allocator、ベアメタルでは自分で `#[global_allocator]` を用意すれば使えます。
 - アトミック: ターゲットの `max-atomic-width` は 0 です。`core::sync::atomic` の型と `alloc::sync::Arc` は使えません（`Rc`、`Cell`、`RefCell` は使えます）。
 - `i128`/`u128`、`f16`/`f128`、SIMD、インラインアセンブリ（空の `asm!("")` バリアだけは可。`core::hint::black_box` が使う）は使えません。使うとコンパイル時にエラーになります。
-- 浮動小数点は SoftFloat の呼び出しになり遅く（`driver.py` の `--fpu` を渡すと `f32` は Extension F 命令になります）、全 SSA 値を spill するバックエンドなのでコードは大きくなります（`core::fmt` を使うと数十 KB）。速度とサイズが重要なら `opt-level = "s"` か 2 を使い、`core::fmt` を避けます。
+- `f32` の演算は Extension F 命令になります（`--no-fpu` で無効）。`f64` は SoftFloat の呼び出しになり遅く、全 SSA 値を spill するバックエンドなのでコードは大きくなります（`core::fmt` を使うと数十 KB）。速度とサイズが重要なら `opt-level = "s"` か 2 を使い、`core::fmt` を避けます。
 - panic は `abort` のみ（unwind なし）。

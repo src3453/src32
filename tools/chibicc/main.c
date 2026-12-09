@@ -13,17 +13,17 @@
 StringArray include_paths;
 bool opt_fcommon = true;
 bool opt_fpic;
-bool opt_fpu;
+bool opt_fpu = true; // --no-fpu: for CPUs without Extension F
 char *base_file;
 
 static StringArray opt_include;
 
 static void usage(int status) {
 #ifdef CC_FOUNDATION
-  fprintf(stderr, "usage: cc [-o OUTPUT] [-c] [-S] [-E] [--fpu] [-I DIR] [-D NAME[=VALUE]] [-U NAME] FILE...\n"
+  fprintf(stderr, "usage: cc [-o OUTPUT] [-c] [-S] [-E] [--no-fpu] [-I DIR] [-D NAME[=VALUE]] [-U NAME] FILE...\n"
                   "FILE is C (.c), assembly from cc -S (.a) or an object (.o). OUTPUT defaults to a.wax.\n");
 #else
-  fprintf(stderr, "usage: chibicc-src32 [-E|-c] [--fpu] [-I DIR] [-D NAME[=VALUE]] [-U NAME]\n"
+  fprintf(stderr, "usage: chibicc-src32 [-E|-c] [--no-fpu] [-I DIR] [-D NAME[=VALUE]] [-U NAME]\n"
                   "                     [-include FILE] [--unit NAME] [-o OUTPUT] INPUT.c\n"
                   "       chibicc-src32 --link LIBDIR [-o OUTPUT] OBJECT...\n");
 #endif
@@ -232,6 +232,7 @@ int main(int argc, char **argv) {
   bool object_only = false;
 
   init_macros();
+  define_macro("__SRC32_FPU__", "1");
 
   for (int i = 1; i < argc; i++) {
     char *arg = argv[i];
@@ -248,6 +249,10 @@ int main(int argc, char **argv) {
     } else if (!strcmp(arg, "--fpu")) {
       opt_fpu = true;
       define_macro("__SRC32_FPU__", "1");
+      shared = true;
+    } else if (!strcmp(arg, "--no-fpu")) {
+      opt_fpu = false;
+      undef_macro("__SRC32_FPU__");
       shared = true;
     } else if (!strncmp(arg, "-o", 2) && (arg[2] || i + 1 < argc)) {
       output = arg[2] ? arg + 2 : argv[++i];

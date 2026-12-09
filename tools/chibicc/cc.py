@@ -28,7 +28,9 @@ ROOT = HERE.parents[1]
 SOURCES = ("codegen.c", "emit.c", "hashmap.c", "link.c", "main.c", "parse.c", "preprocess.c",
            "strings.c", "tokenize.c", "type.c", "unicode.c")
 SOFTFLOAT = ROOT / "tools" / "llvm-src32" / "runtime" / "softfloat"
-SOFTFLOAT_FLAGS = ["-I", str(SOFTFLOAT / "port"), "-I", str(SOFTFLOAT / "source" / "8086"),
+# The runtime library is linked into --no-fpu programs too, so it must not
+# contain Extension F instructions.
+SOFTFLOAT_FLAGS = ["--no-fpu", "-I", str(SOFTFLOAT / "port"), "-I", str(SOFTFLOAT / "source" / "8086"),
                    "-I", str(SOFTFLOAT / "source" / "include"),
                    "-DINLINE_LEVEL=0", "-DSOFTFLOAT_ROUND_ODD"]
 DEFINITION = re.compile(r"^(_\w+):", re.MULTILINE)
@@ -98,7 +100,7 @@ def unit_name(index: int, source: Path) -> str:
 def runtime_sources() -> list[tuple[str, Path, list[str]]]:
     """(unit name, source, extra flags). rt.c is one unit per routine, so that a
     program links only the ones it calls: its SRC32_HAVE_ guards drop the rest."""
-    sources = [("int64", HERE / "rt" / "int64.c", [])]
+    sources = [("int64", HERE / "rt" / "int64.c", ["--no-fpu"])]
     rt = SOFTFLOAT / "rt.c"
     routines = re.findall(r"^#ifndef SRC32_HAVE_(\w+)", rt.read_text(encoding="utf-8"), re.MULTILINE)
     for routine in routines:
@@ -165,13 +167,14 @@ def main(argv=None) -> int:
     parser.add_argument("sources", nargs="+", type=Path)
     parser.add_argument("-o", "--output", type=Path, required=True, help="raw image, or .a/.s with -S")
     parser.add_argument("-S", action="store_true", help="stop after writing the assembly")
-    parser.add_argument("--fpu", action="store_true", help="use Extension F instructions for float")
+    parser.add_argument("--fpu", action=argparse.BooleanOptionalAction, default=True,
+                        help="use Extension F instructions for float (--no-fpu: SoftFloat)")
     parser.add_argument("-I", action="append", default=[], help="include directory")
     parser.add_argument("-D", action="append", default=[], help="macro definition")
     parser.add_argument("--stack-top", type=lambda v: int(v, 0), default=DEFAULT_STACK_TOP)
     args = parser.parse_args(argv)
     flags = [x for d in args.I for x in ("-I", d)] + [f"-D{d}" for d in args.D]
-    flags += ["--fpu"] if args.fpu else []
+    flags += [] if args.fpu else ["--no-fpu"]
     try:
         text = build(args.sources, ROOT / "target" / "chibicc" / "obj", flags=flags, stack_top=args.stack_top)
         if args.S:

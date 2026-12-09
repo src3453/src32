@@ -220,14 +220,14 @@ C++ の起動関数は `extern "C" int main()` とし、C SDK ヘッダーも `e
 | 浮動小数点 | `float`/`double` を IEEE-754 のビット列として整数と同じスロット・引数 word・戻り値で運ぶ（double は上位 word が先）。算術・比較・変換・`fneg`/`fabs`/`copysign`/`sqrt`/`fma`/`fmuladd` は FPU を使わず、compiler-rt 互換ルーチン（`__addsf3` など）の呼出に変換する。実体は Berkeley SoftFloat（`runtime/softfloat`）で、必要なときだけリンクし、到達できる関数だけを出力 |
 | LLVM intrinsic | メモリ操作、整数 min/max/abs/bswap/ctpop/ctlz/cttz、符号なし飽和減算 `llvm.usub.sat`（i1–i32/i64）、`llvm.{s,u}{add,sub,mul}.with.overflow`（i1–i32、i64 は add/sub と umul）、三方向比較 scmp/ucmp（i1–i32/i64、結果は任意幅）、飽和変換 `llvm.fpto{s,u}i.sat`、trap/debugtrap、is.constant、noalias.scope.decl、expect/assume、lifetime/debug 等の対応部分 |
 
-### FPU（`--fpu`）
+### FPU（既定で有効、`--no-fpu` で無効）
 
-`--fpu` を付けると、`float`（binary32）の四則、比較、32 bit 以下の整数との変換（飽和変換を含む）、`__builtin_sqrtf`、`__builtin_fmaf`、`llvm.minnum`/`llvm.maxnum` を Extension F 命令（[`doc/spec_CPU.md`](../../doc/spec_CPU.md) §4.7）にします。Clang には `__SRC32_FPU__` を定義し、`-fno-math-errno` を渡します。`sqrtf()` の呼び出しは、ランタイムの `sqrtf` が `FSQRT` 1 命令になるだけで呼び出し自体は残ります。
+既定では、`float`（binary32）の四則、比較、32 bit 以下の整数との変換（飽和変換を含む）、`__builtin_sqrtf`、`__builtin_fmaf`、`llvm.minnum`/`llvm.maxnum` を Extension F 命令（[`doc/spec_CPU.md`](../../doc/spec_CPU.md) §4.7）にします。Clang には `__SRC32_FPU__` を定義し、`-fno-math-errno` を渡します。`sqrtf()` の呼び出しは、ランタイムの `sqrtf` が `FSQRT` 1 命令になるだけで呼び出し自体は残ります。
 
 - `double`、64 bit 整数との変換、`float` と `double` の変換、`frem` は引き続き SoftFloat です。
-- 値の持ち方と呼出規約は変わりません。`--fpu` の有無が違うコードやライブラリは混ぜてリンクできます。
-- 既定は無効です。Extension F のない CPU では不正命令になります。CPUID の `CPU_FEATURES` bit 6（`CPT32_FEATURE_F`）で確かめられます。
-- テストは `test_fpu_*`（SoftFloat と同じ IEEE ベクトルを `--fpu` でも実行します）。
+- 値の持ち方と呼出規約は変わりません。`--fpu` と `--no-fpu` のコードやライブラリは混ぜてリンクできます。
+- Extension F のない CPU では不正命令になるので、そのときは全体（ライブラリを含む）を `--no-fpu` でビルドします。CPU の対応は CPUID の `CPU_FEATURES` bit 6（`CPT32_FEATURE_F`）で確かめられます。
+- テストは `test_fpu_*`。同じ IEEE ベクトルを `test_float_instructions_against_ieee_vectors` が `--no-fpu` で実行します。
 
 ### 浮動小数点ランタイム
 

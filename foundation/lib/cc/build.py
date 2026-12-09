@@ -62,7 +62,7 @@ def build_sdk(sdk: Path, jobs: int = 8) -> None:
     install_headers(include)
     directory = sdk / "lib"
     directory.mkdir()
-    flags = ["-I", str(include), "-I", str(FOUNDATION / "lib/fnd")]
+    flags = ["--no-fpu", "-I", str(include), "-I", str(FOUNDATION / "lib/fnd")]  # see cc.SOFTFLOAT_FLAGS
     sources = [(source.stem if source.parent.name == "libc" else f"fnd_{source.stem}", source, flags)
                for source in (*LIBFND, *LIBC)]
     sources += cc.runtime_sources()

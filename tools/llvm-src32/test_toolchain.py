@@ -644,10 +644,11 @@ define i32 @main() {
             import fp_vectors
         finally:
             sys.path.pop(0)
-        self.run_c(fp_vectors.program(), opts=('-O0', '-O2'), cpus=('scalar',), frames=400, name='vectors')
+        self.run_c(fp_vectors.program(), opts=('-O0', '-O2'), cpus=('scalar',), frames=400, name='vectors',
+                   flags=('--no-fpu',))
 
     def test_fpu_instructions_against_ieee_vectors(self):
-        # The same vectors with --fpu: binary32 runs on Extension F, binary64
+        # The same vectors on the FPU (the default): binary32 runs on Extension F, binary64
         # still in SoftFloat, and both must agree with the host.
         sys.path.insert(0, str(HERE))
         try:
@@ -655,7 +656,7 @@ define i32 @main() {
         finally:
             sys.path.pop(0)
         self.run_c(fp_vectors.program(), opts=('-O0', '-O2'), cpus=('scalar', 'pipeline'), frames=400,
-                   name='fpu_vectors', flags=('--fpu',))
+                   name='fpu_vectors')
 
     def test_fpu_replaces_the_runtime_calls(self):
         source = """
@@ -671,8 +672,8 @@ int main(void) {
     return (r == -8.5f ? 0 : 100) + (x < y) + (x > y) * 2 + (int)back + 39;
 }
 """
-        self.run_c(source, expected=42, opts=('-O0', '-O2'), flags=('--fpu',), name='fpu_ops')
-        self.driver('fpu_ops.c', '-O2', '--fpu', '-S', '-o', 'fpu_ops.a')
+        self.run_c(source, expected=42, opts=('-O0', '-O2'), name='fpu_ops')
+        self.driver('fpu_ops.c', '-O2', '-S', '-o', 'fpu_ops.a')
         text = (self.work / 'fpu_ops.a').read_text(encoding='utf-8')
         for mnemonic in ('FADD', 'FSUB', 'FMUL', 'FDIV', 'FSQRT', 'FMAD', 'FFTS', 'FFTU', 'FSTF', 'FUTF', 'FLT'):
             self.assertRegex(text, rf'(?m)^\s*{mnemonic} ')
@@ -718,7 +719,7 @@ define i32 @main() {
   ret i32 %r
 }
 """, encoding='utf-8')
-        self.driver('sat.ll', '--fpu', '-o', 'sat.wax')
+        self.driver('sat.ll', '-o', 'sat.wax')
         for cpu in ('scalar', 'pipeline'):
             self.execute(self.work / 'sat.wax', 42, cpu)
 
@@ -778,7 +779,7 @@ int main(void) {
         (self.work / 'one.c').write_text(
             'volatile float a = 1.0f, b = 2.0f;\nint main(void) { return a + b == 3.0f ? 42 : 1; }\n',
             encoding='utf-8')
-        self.driver('one.c', '-S', '-O1', '-o', 'one.a')
+        self.driver('one.c', '--no-fpu', '-S', '-O1', '-o', 'one.a')
         text = (self.work / 'one.a').read_text(encoding='utf-8')
         # Only the routines the program reaches are emitted.
         for name in ('__addsf3', '__eqsf2', 'f32_add'):
@@ -790,7 +791,7 @@ int main(void) {
             'unsigned __addsf3(unsigned a, unsigned b) { return 0x40E00000u; }\n'
             'volatile float a = 1.0f, b = 2.0f;\nint main(void) { return a + b == 7.0f ? 42 : 1; }\n',
             encoding='utf-8')
-        self.driver('own.c', '-O1', '-o', 'own.wax')
+        self.driver('own.c', '--no-fpu', '-O1', '-o', 'own.wax')
         self.execute(self.work / 'own.wax', 42)
 
     def test_float_ir_intrinsics_and_diagnostics(self):

@@ -66,8 +66,9 @@ def parser() -> argparse.ArgumentParser:
                    help="ROM layout: place writable globals in RAM at this address; startup copies "
                         "their initial values from the image and clears zero-initialized data")
     p.add_argument("--entry", default="main", help="C/LLVM entry function (default: main)")
-    p.add_argument("--fpu", action="store_true",
-                   help="use Extension F instructions for float (binary32); double stays in software")
+    p.add_argument("--fpu", action=argparse.BooleanOptionalAction, default=True,
+                   help="use Extension F instructions for float (binary32); double stays in software. "
+                        "--no-fpu is for CPUs without Extension F")
     p.add_argument("--protected", action="store_true",
                    help="emit an Extension P user-mode program as a PROTECTED .wax "
                         "(code R/X, data R/W, user stack below --stack-top)")

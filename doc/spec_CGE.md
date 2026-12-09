@@ -17,7 +17,7 @@ CPT32 と Foundation の上で動く 2D/3D ゲームエンジン「CGE」（名�
 
 | 項目 | 値 | エンジンへの影響 |
 |---|---|---|
-| CPU | SRC32、48 MHz、FPU なし（Extension F は未実装） | 浮動小数点は SoftFloat の呼び出しで遅い。エンジンの計算は固定小数点（§6）で行う |
+| CPU | SRC32、48 MHz、単精度 FPU（Extension F。FPGA 実装には仮定しない） | `f64` は SoftFloat の呼び出しで遅く、`f32` も FPU がなければ同じ。エンジンの計算は固定小数点（§6）で行う |
 | フレーム予算 | 60 Hz で 800,000 サイクル/フレーム | §5.3 の配分を守る |
 | Main RAM | 既定 16 MiB（16〜256 MiB） | Foundation のプロセスのヒープは既定 128 KiB。`--heap-hint` で増やす（§11.3） |
 | 実行イメージ | `FND_EXEC_IMAGE_MAX` = 3 MiB | アセットは WAX に埋め込まず、パック（§11）から読む |

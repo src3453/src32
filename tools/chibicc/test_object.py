@@ -127,10 +127,14 @@ class ObjectTests(unittest.TestCase):
         self.check("symbols", self.write("symbols", SYMBOLS))
 
     def test_fpu_instructions(self):
-        text, _ = self.check("fpu", self.write("fpu", FPU), ("--fpu",))
+        text, _ = self.check("fpu", self.write("fpu", FPU))
         for mnemonic in ("FADD", "FSUB", "FMUL", "FDIV", "FEQ", "FLT", "FLE", "FFTS", "FFTU", "FSTF", "FUTF"):
             self.assertRegex(text, rf"(?m)^    {mnemonic} R")
         self.assertNotIn("sf3", text)
+        software = self.write("soft", "float f(float a, float b) { return a + b; }\n")
+        text, _ = self.check("soft", software, ("--no-fpu",))
+        self.assertNotIn("FADD", text)
+        self.assertIn("__addsf3", text)
 
     def test_empty_unit(self):
         self.check("empty", self.write("empty", "extern int x;\n"))
@@ -146,7 +150,7 @@ class ObjectTests(unittest.TestCase):
     def test_sdk_units(self):
         include = self.work / "include"
         sdk.install_headers(include)
-        flags = ["-I", str(include), "-I", str(sdk.FOUNDATION / "lib/fnd")]
+        flags = ["--no-fpu", "-I", str(include), "-I", str(sdk.FOUNDATION / "lib/fnd")]
         units = [(source.stem if source.parent.name == "libc" else f"fnd_{source.stem}", source, flags)
                  for source in (*sdk.LIBFND, *sdk.LIBC)]
         units += cc.runtime_sources()

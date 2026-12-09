@@ -520,7 +520,7 @@ Wavefront OBJ／MTL の読み込みライブラリです。ヘッダーは `<fou
 - stdio とコールバックはありません。ファイルは fnd で読み、`*_from_memory`／`*_to_mem` を使います。画像の書き出しは `stbi_write_png_to_mem` と `cpt_stbi_write_{bmp,tga,jpg,hdr}_to_mem` です。`stbi_io_callbacks`、`*_to_func`、`stbsp_vsprintfcb`、stbir の拡張 API（`STBIR_RESIZE`）は export しません。
 - 戻されたメモリはライブラリのヒープ（fnd のヒープに独自のヘッダーを付けたもの）なので、`stbi_image_free`／`stbtt_FreeBitmap`／`cpt_stb_free` で解放します（`fnd_mem_free` は使えません）。`STBI_MALLOC` などの差し替えはできません。
 - `float`／`char` の引数や `float`／構造体の戻り値を持つ関数は、call ABI 1 を越えられないため `cpt_<名前>` で export し、ヘッダーが上流の名前を inline 関数に割り当てます。関数ポインタは取れません。
-- FPU がないので浮動小数点は SoftFloat です。フォント描画・拡大縮小・Vorbis デコードは遅く、Vorbis の実時間再生は期待できません。
+- `float` は Extension F の命令になりますが、`double` は SoftFloat です。フォント描画・拡大縮小・Vorbis デコードは遅く、Vorbis の実時間再生は期待できません。
 - 利用側の stack は大きめにします（テストは `--user-stack-size 0x10000`）。WAL は約 1.9 MiB あり、起動のたびに読み込まれます（exec の上限は 3 MiB）。
 
 `stb_image_resize2` は静的な関数ポインタ表を持ち、WAL には置けないため、`gen_resize.py` がビルド時に「実行時に代入する」コピーを作ります。`stb.exports`、`wrappers.c`、`<foundation/libstb_abi.h>` は `gen_abi.py` の生成物です（手で直さない）。テストは `python3 -m unittest discover -s foundation/tests/stb`。

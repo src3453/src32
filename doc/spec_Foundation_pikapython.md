@@ -68,7 +68,7 @@ ABI 1.0 の契約です。WAL を import するゲストは `fnd_init` 後に使
   読む箇所があり、ホストの新しいページが 0 であることに依存しています。
 - `pika_platform_printf` / `snprintf` / `vsnprintf` と `FILE` は
   `pika_libc.c`・`pika_hal.c` にあります。浮動小数点は `PIKA_FLOAT_TYPE_DOUBLE=0`
-  の binary32 で、ツールチェーンの SoftFloat を使います。
+  の binary32 で、Extension F の命令を使います。
 
 ### ビッグエンディアン
 
