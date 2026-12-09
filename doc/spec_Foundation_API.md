@@ -17,7 +17,7 @@ Revision 0.1、2026-10-24。Status: **ドラフト（主要な設計判断は確
 |---|---|
 | プロトコル | [Foundation §8](spec_Foundation.md) の IPC（`fnd_msg`、`ipc_call`、ハンドル転送）の上に載る、サービスとクライアントの約束 |
 | サービス | fs（`svc_lookup("fs")`）、console（`svc_lookup("console")`）、デバイスサービス |
-| ライブラリ | libfnd（`foundation/lib/fnd`、C11、WAL `fnd` 1.4 または静的リンク） |
+| ライブラリ | libfnd（`foundation/lib/fnd`、C11、WAL `fnd` 1.5 または静的リンク） |
 | ヘッダ | `foundation/include/foundation/{fnd.h,api.h}`。`api.h` は本書の番号と構造体、`fnd.h` は libfnd の関数 |
 
 本書が定めないもの：
@@ -812,6 +812,7 @@ fnd_status fnd_cwd_get(char *buf, uint32_t cap, uint32_t *len);
 - `fnd_dirent_t` は `fnd_stat_t stat`、`name_bytes`、`name_chars`、`char name[1025]`（NUL 終端）を持ちます。`fnd_dir_next` は `DIR_NEXT` の応答を内部にためて、1 件ずつ返します。
 - C ABIでは長さ2欄はu32です。配置はstat=0、name_bytes=64、name_chars=68、name=72、全体1100 bytesです（§10.2のwire recordとは異なります）。`fnd_dir_rewind` は応答キャッシュも破棄し、`fnd_close` は確保したキャッシュを解放します。`FND_END` とエラー時には出力エントリを変更しません。これらと `fnd_file_rename` はWAL `fnd` 1.1の追加APIです。1.0の既存exportのシグネチャは変わりません。
 - `fnd_cwd_get` の `cap` が足りなければ `FND_E_LIMIT` で、`*len` に必要な byte 数（NUL を含む）を入れます。
+- `fnd_volume_info` は WAL `fnd` 1.5 の追加 API です。パスを含むボリュームの `fnd_volinfo_t`（§10.3）を返します。仮想ボリュームでは容量が 0、`slot` が `0xFFFFFFFF` です。`FS_VOLUME_INFO` の失敗（パスがない、容量が足りないなど）はそのまま返します。
 
 ### 11.5 コンソール
 

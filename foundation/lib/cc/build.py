@@ -28,7 +28,7 @@ import cc  # noqa: E402
 from asm import Assembler  # noqa: E402  (cc puts tools/asm on the path)
 
 LIBFND = [FOUNDATION / "lib/fnd" / name
-          for name in ("start.c", "mem.c", "strerror.c", "proc.c", "rename.c", "name.c", "name_api.c")]
+          for name in ("start.c", "mem.c", "strerror.c", "proc.c", "rename.c", "volume.c", "name.c", "name_api.c")]
 LIBC = sorted((HERE / "libc").glob("*.c"))
 FOUNDATION_HEADERS = ("abi.h", "api.h", "errors.h", "fnd.h", "ipc.h", "sys.h")
 HEAP_BYTES = 0x400000

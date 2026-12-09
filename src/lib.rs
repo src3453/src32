@@ -48,7 +48,12 @@ pub mod devices {
     }
     pub mod vpu {
         pub mod vpu;
-        pub mod plane_raster;
+        pub mod fmath;
+        pub mod pipeline;
+        pub mod shader;
+        pub mod shader_tables;
+        pub mod texture;
+        pub mod wgsl;
     }
     pub mod pec {
         pub mod pec;

@@ -1,15 +1,26 @@
-//! FIFO command interpreter and rasterizer for the VPU. The color (RGBA8888,
+//! FIFO command interpreter for the VPU (doc/spec_VPU.md). The color (RGBA8888,
 //! RGB555-quantized) and depth (binary32) targets live in VRAM at the addresses
-//! set by `SET_TARGET` (spec_VPU §5).
+//! set by `SET_TARGET` (§5). Every triangle, v1 or v2, goes through the v2
+//! pipeline in `pipeline.rs` (§11): v1 draw commands are a built-in vertex stage
+//! (the fixed T&L below) followed by built-in fragment programs.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use crate::devices::vpu::plane_raster;
 use crate::devices::gpu_timing::{
-    CommandTimer, PixelShader, vpu_command_cycles, vpu_geometry_cycles, vpu_raster_cycles,
+    CommandTimer, PixelShader, vpu_command_cycles, vpu_geometry_cycles, vpu_raster_cycles, vpu_v2_draw_cycles,
 };
+use crate::devices::vpu::fmath;
+use crate::devices::vpu::pipeline::{
+    self, Blend, BlendEquation, ClipVertex, Coverage, DrawState, RasterStats, RopState,
+};
+use crate::devices::vpu::shader::{
+    self, ATTRIBUTES, Bank, CONSTANTS, LANES, Machine, Op, Program, SAMPLERS, Stage, VARYINGS,
+};
+use crate::devices::vpu::texture::{SamplerMode, Texture};
+use crate::devices::vpu::wgsl;
 
 pub(crate) const VPU_MMIO_BASE: u32 = 0x80030000;
 pub(crate) const VPU_MMIO_SIZE: u32 = 0x10000;
@@ -20,18 +31,24 @@ pub const VPU_HD_HEIGHT: usize = 480;
 /// Reset-time targets as VRAM byte offsets (spec_VPU §5), valid for both resolutions.
 pub const VPU_DEFAULT_COLOR_BASE: u32 = 0x40_0000;
 pub const VPU_DEFAULT_Z_BASE: u32 = 0x52_C000;
+/// CAPS (spec_VPU §7): shaders, blending, FP16 FS, filtering and mipmaps,
+/// cube maps, VRAM textures with RGBA8888.
+pub const VPU_CAPS: u32 = 0x3f;
+/// LIMITS: VS instructions / 4, FS instructions / 4, constants / 8, samplers.
+pub const VPU_LIMITS: u32 = ((shader::VS_MAX_INSTRUCTIONS as u32 / 4) << 24)
+    | ((shader::FS_MAX_INSTRUCTIONS as u32 / 4) << 16)
+    | ((CONSTANTS as u32 / 8) << 8)
+    | SAMPLERS as u32;
 const FAR_DEPTH: f32 = 1.0;
 const FIFO_CAPACITY: usize = 4096;
+/// Largest payload (a 1024x1024 v1 TEXTURE_UPLOAD).
 const MAX_COMMAND_WORDS: usize = 3 + 1024 * 1024 / 2;
+const MAX_DRAW_VERTICES: u32 = 65536;
+const MAX_DRAW_INDICES: u32 = 1 << 20;
+const NO_ID: u32 = 0xffff_ffff;
 
-#[derive(Clone, Copy)]
-struct ClipVertex {
-    position: [f32; 4],
-    view_position: [f32; 3],
-    normal: [f32; 3],
-    color: [f32; 4],
-    uv: [f32; 2],
-}
+const COMMAND_ERROR: u32 = 1 << 3;
+const TARGET_ERROR: u32 = 1 << 4;
 
 #[derive(Clone, Copy)]
 struct Light {
@@ -54,14 +71,58 @@ impl Light {
     };
 }
 
+/// One attribute of `SET_ATTR_LAYOUT`.
+#[derive(Clone, Copy, Debug)]
+struct Attribute {
+    slot: usize,
+    kind: u32,
+    components: usize,
+    offset: usize,
+}
+
+#[derive(Clone, Debug)]
+struct AttrLayout {
+    stride: usize,
+    attributes: Vec<Attribute>,
+}
+
+/// v1 vertex before clipping: clip position, colour and UV.
+#[derive(Clone, Copy)]
+struct V1Vertex {
+    position: [f32; 4],
+    view_position: [f32; 3],
+    normal: [f32; 3],
+    color: [f32; 4],
+    uv: [f32; 2],
+}
+
+impl V1Vertex {
+    const ZERO: Self = Self { position: [0.0; 4], view_position: [0.0; 3], normal: [0.0; 3], color: [0.0; 4], uv: [0.0; 2] };
+
+    fn clip(&self) -> ClipVertex {
+        let mut varyings = [[0.0; 4]; VARYINGS];
+        varyings[0] = self.color;
+        varyings[1] = [self.uv[0], self.uv[1], 0.0, 1.0];
+        ClipVertex { position: self.position, varyings }
+    }
+}
+
 pub struct Vpu {
     vram: Rc<RefCell<Vec<u8>>>,
     matrices: [[f32; 16]; 3],
     shading_mode: u32,
     lighting_enabled: bool,
     lights: [Light; 8],
-    textures: std::collections::HashMap<u32, (usize, usize, Arc<[u8]>)>,
-    models: std::collections::HashMap<u32, Arc<[u32]>>,
+    textures: HashMap<u32, Texture>,
+    models: HashMap<u32, Arc<[u32]>>,
+    rop: RopState,
+    shaders: HashMap<u32, Arc<Program>>,
+    vs_id: u32,
+    fs_id: u32,
+    constants: [Box<[[f32; 4]; CONSTANTS]>; 2],
+    layout: Option<AttrLayout>,
+    /// Texture ID and mode per sampler unit.
+    samplers: [(u32, SamplerMode); SAMPLERS],
     pub(crate) fifo: Vec<u32>,
     pub(crate) command: Vec<u32>,
     pub(crate) expected: Option<usize>,
@@ -78,17 +139,55 @@ pub struct Vpu {
     timer: Option<CommandTimer>,
     /// Cycles the current command has been charged so far (geometry and rasterizer).
     work_cycles: u64,
+    /// Approximate GPU path for v2 draws (`doc/plan_VPU_wgsl_recompiler.md`).
+    gpu: bool,
+}
+
+fn gpu_requested() -> bool {
+    std::env::var_os("CPT32_VPU_GPU").is_some_and(|value| value != "0" && value != "off")
+}
+
+/// `vpu.gpu` in config.yaml: enables the approximate WGSL path for v2 draws.
+/// `None` when the key is absent, so the environment default applies.
+pub fn gpu_from_config(path: &std::path::Path) -> Result<Option<bool>, String> {
+    let contents = match std::fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    gpu_from_yaml(&contents)
+}
+
+pub fn gpu_from_yaml(contents: &str) -> Result<Option<bool>, String> {
+    if contents.trim().is_empty() {
+        return Ok(None);
+    }
+    let root: yaml_serde::Value =
+        yaml_serde::from_str(contents).map_err(|error| format!("invalid YAML: {error}"))?;
+    let Some(vpu) = root.get("vpu") else {
+        return Ok(None);
+    };
+    match vpu.get("gpu") {
+        None | Some(yaml_serde::Value::Null) => Ok(None),
+        Some(yaml_serde::Value::Bool(value)) => Ok(Some(*value)),
+        Some(yaml_serde::Value::String(text)) => match text.as_str() {
+            "gpu" | "wgsl" | "on" => Ok(Some(true)),
+            "cpu" | "off" => Ok(Some(false)),
+            _ => Err(format!("`vpu.gpu` must be true or false (got `{text}`)")),
+        },
+        Some(_) => Err("`vpu.gpu` must be true or false".into()),
+    }
 }
 
 /// Color and depth targets, validated to lie inside VRAM without overlapping.
-#[derive(Clone, Copy)]
-struct Target {
-    color_base: u32,
-    z_base: u32,
-    width: u32,
-    height: u32,
-    color_stride: u32,
-    z_stride: u32,
+#[derive(Clone, Copy, Debug)]
+pub struct Target {
+    pub color_base: u32,
+    pub z_base: u32,
+    pub width: u32,
+    pub height: u32,
+    pub color_stride: u32,
+    pub z_stride: u32,
 }
 
 impl Target {
@@ -112,7 +211,7 @@ impl Target {
         (self.width as usize, self.height as usize)
     }
 
-    fn color_offset(&self, x: usize, y: usize) -> usize {
+    pub(crate) fn color_offset(&self, x: usize, y: usize) -> usize {
         self.color_base as usize + y * self.color_stride as usize + x * 4
     }
 
@@ -121,32 +220,18 @@ impl Target {
     }
 
     fn write_pixel(&self, vram: &mut [u8], x: usize, y: usize, rgba: [u8; 4]) {
-        let (width, height) = self.size();
-        if x >= width || y >= height {
-            return;
-        }
         let index = self.color_offset(x, y);
         let rgb555 = rgb555_dither(rgba[..3].try_into().unwrap(), x, y);
         vram[index..index + 3].copy_from_slice(&rgb555);
         vram[index + 3] = rgba[3];
     }
 
-    /// Stores a pixel the shader already quantized to RGB555 (no second dither).
-    fn write_quantized_pixel(&self, vram: &mut [u8], x: usize, y: usize, rgba: [u8; 4]) {
-        let (width, height) = self.size();
-        if x >= width || y >= height {
-            return;
-        }
-        let index = self.color_offset(x, y);
-        vram[index..index + 4].copy_from_slice(&rgba);
-    }
-
-    fn depth_bits(&self, vram: &[u8], x: usize, y: usize) -> u32 {
+    pub(crate) fn depth_bits(&self, vram: &[u8], x: usize, y: usize) -> u32 {
         let index = self.z_offset(x, y);
         u32::from_be_bytes(vram[index..index + 4].try_into().unwrap())
     }
 
-    fn set_depth_bits(&self, vram: &mut [u8], x: usize, y: usize, bits: u32) {
+    pub(crate) fn set_depth_bits(&self, vram: &mut [u8], x: usize, y: usize, bits: u32) {
         let index = self.z_offset(x, y);
         vram[index..index + 4].copy_from_slice(&bits.to_be_bytes());
     }
@@ -165,6 +250,40 @@ impl Target {
     }
 }
 
+/// Built-in fragment programs of the v1 draw commands (spec §11.10).
+struct BuiltinPrograms {
+    /// `MOV o0, v1`
+    color: Program,
+    /// `TEX o0, v2, s0`
+    texture: Program,
+    /// `TEX r0, v2, s0; MUL o0, r0, v1`
+    modulate: Program,
+}
+
+fn builtins() -> &'static BuiltinPrograms {
+    static PROGRAMS: OnceLock<BuiltinPrograms> = OnceLock::new();
+    PROGRAMS.get_or_init(|| {
+        let o0 = (Bank::Output, 0, 0xf);
+        let v = |i| shader::src(Bank::Input, i);
+        let fs = |code: &[[u32; 4]]| {
+            shader::decode(1, &code.iter().flatten().copied().collect::<Vec<_>>()).expect("built-in FS")
+        };
+        BuiltinPrograms {
+            color: fs(&[shader::encode(Op::Mov, o0, false, 0, &[v(1)])]),
+            texture: fs(&[shader::encode(Op::Tex, o0, false, 0, &[v(2)])]),
+            modulate: fs(&[
+                shader::encode(Op::Tex, (Bank::Temp, 0, 0xf), false, 0, &[v(2)]),
+                shader::encode(Op::Mul, o0, false, 0, &[shader::src(Bank::Temp, 0), v(1)]),
+            ]),
+        }
+    })
+}
+
+fn zero_constants() -> &'static [[f32; 4]; CONSTANTS] {
+    static ZERO: [[f32; 4]; CONSTANTS] = [[0.0; 4]; CONSTANTS];
+    &ZERO
+}
+
 impl Vpu {
     /// `vram` is the VDP's VRAM, which must hold the default targets (8 MiB or more).
     pub fn new(vram: Rc<RefCell<Vec<u8>>>) -> Self {
@@ -176,8 +295,15 @@ impl Vpu {
             shading_mode: 0,
             lighting_enabled: false,
             lights: [Light::DISABLED; 8],
-            textures: std::collections::HashMap::new(),
-            models: std::collections::HashMap::new(),
+            textures: HashMap::new(),
+            models: HashMap::new(),
+            rop: RopState::RESET,
+            shaders: HashMap::new(),
+            vs_id: NO_ID,
+            fs_id: NO_ID,
+            constants: [Box::new([[0.0; 4]; CONSTANTS]), Box::new([[0.0; 4]; CONSTANTS])],
+            layout: None,
+            samplers: [(NO_ID, SamplerMode::NEAREST_CLAMP); SAMPLERS],
             fifo: Vec::new(),
             command: Vec::new(),
             expected: None,
@@ -191,7 +317,18 @@ impl Vpu {
             display_latch: VPU_DEFAULT_COLOR_BASE,
             timer: None,
             work_cycles: 0,
+            gpu: gpu_requested(),
         }
+    }
+
+    /// Selects the approximate WGSL path for v2 draws. It falls back to the
+    /// reference pipeline whenever no GPU device or no compiled program works.
+    pub fn set_gpu(&mut self, enabled: bool) {
+        self.gpu = enabled;
+    }
+
+    pub fn gpu_enabled(&self) -> bool {
+        self.gpu
     }
 
     /// Charge every command the cycles the RTL needs, on the bus clock.
@@ -220,36 +357,27 @@ impl Vpu {
         }
     }
 
-    /// Clips a triangle against the six frustum planes and charges the T&L microprogram.
-    /// `lit` is `Some(gouraud)` when lighting runs.
-    fn clip_triangle(&mut self, vertices: [ClipVertex; 3], lit: Option<bool>) -> Option<Vec<ClipVertex>> {
-        let mut polygon = vertices.to_vec();
-        for plane in 0..6 {
-            polygon = clip_polygon(polygon, plane);
-            if polygon.len() < 3 {
-                self.work_cycles += vpu_geometry_cycles(lit, 0, 0);
-                return None;
-            }
-        }
-        let lights = self.lights.iter().filter(|light| light.enabled).count() as u32;
-        self.work_cycles += vpu_geometry_cycles(lit, lights, polygon.len());
-        Some(polygon)
+    /// SOFT_RESET also restores the drawing state (spec §8, §11.11). Uploaded
+    /// textures, models and shader programs stay.
+    pub(crate) fn reset_state(&mut self) {
+        self.matrices = [identity_matrix(); 3];
+        self.shading_mode = 0;
+        self.lighting_enabled = false;
+        self.lights = [Light::DISABLED; 8];
+        self.rop = RopState::RESET;
+        self.vs_id = NO_ID;
+        self.fs_id = NO_ID;
+        self.constants = [Box::new([[0.0; 4]; CONSTANTS]), Box::new([[0.0; 4]; CONSTANTS])];
+        self.layout = None;
+        self.samplers = [(NO_ID, SamplerMode::NEAREST_CLAMP); SAMPLERS];
     }
 
     pub fn width(&self) -> usize {
-        if self.hi_res {
-            VPU_HD_WIDTH
-        } else {
-            VPU_WIDTH
-        }
+        if self.hi_res { VPU_HD_WIDTH } else { VPU_WIDTH }
     }
 
     pub fn height(&self) -> usize {
-        if self.hi_res {
-            VPU_HD_HEIGHT
-        } else {
-            VPU_HEIGHT
-        }
+        if self.hi_res { VPU_HD_HEIGHT } else { VPU_HEIGHT }
     }
 
     pub fn resolution(&self) -> (usize, usize) {
@@ -302,7 +430,7 @@ impl Vpu {
         if base % 4 == 0 && u64::from(base) + bytes <= self.vram.borrow().len() as u64 {
             self.display_base = base;
         } else {
-            self.status |= 1 << 4;
+            self.status |= TARGET_ERROR;
             self.display_latch = self.display_base;
         }
     }
@@ -339,7 +467,7 @@ impl Vpu {
                     continue;
                 }
                 if count > MAX_COMMAND_WORDS {
-                    self.status |= 1 << 3;
+                    self.status |= COMMAND_ERROR;
                     continue;
                 }
                 self.command.clear();
@@ -364,90 +492,53 @@ impl Vpu {
         let vram = Rc::clone(&self.vram);
         let mem: &mut [u8] = &mut vram.borrow_mut();
         let opcode = self.command[0] as u8;
-        let p = self.command[1..].to_vec();
+        let p = std::mem::take(&mut self.command).split_off(1);
         self.work_cycles = 0;
-        match opcode {
-            0x04 if p.len() == 3 => {
-                let flags = p[0];
-                if flags & 1 != 0 {
-                    let rgba = p[1].to_be_bytes();
-                    let (width, height) = self.target.size();
-                    for y in 0..height {
-                        for x in 0..width {
-                            self.target.write_pixel(mem, x, y, rgba);
-                        }
-                    }
+        let ok = match opcode {
+            0x01 if p.len() == 2 => self.set_state(p[0], p[1]),
+            0x02 if p.len() == 17 && p[0] <= 2 => {
+                let matrix: [f32; 16] = std::array::from_fn(|i| f32::from_bits(p[1 + i]));
+                let finite = matrix.iter().all(|v| v.is_finite());
+                if finite {
+                    self.matrices[p[0] as usize] = matrix;
                 }
-                if flags & 2 != 0 {
-                    let (width, height) = self.target.size();
-                    for y in 0..height {
-                        for x in 0..width {
-                            self.target.set_depth_bits(mem, x, y, FAR_DEPTH.to_bits());
-                        }
-                    }
-                }
-                if flags & !3 != 0 {
-                    self.status |= 1 << 3;
-                }
-            }
-            0x01 if p.len() == 2 && p[0] == 0 && p[1] <= 1 => {
-                self.shading_mode = p[1];
-            }
-            0x01 if p.len() == 2 && p[0] == 1 && p[1] <= 1 => {
-                self.lighting_enabled = p[1] != 0;
+                finite
             }
             // SET_TARGET: color base, Z base, width, height, color stride, Z stride.
-            0x03 if p.len() == 6 => self.set_target(&p, mem.len()),
-            0x02 if p.len() == 17 && p[0] <= 2 => {
-                let mut matrix = [0.0; 16];
-                for (dst, bits) in matrix.iter_mut().zip(&p[1..]) {
-                    *dst = f32::from_bits(*bits);
-                }
-                if matrix.iter().all(|value| value.is_finite()) {
-                    self.matrices[p[0] as usize] = matrix;
-                } else {
-                    self.status |= 1 << 3;
-                }
+            0x03 if p.len() == 6 => {
+                self.set_target(&p, mem.len());
+                true
             }
-            0x15 if p.len() == 17 && p[0] < 8 && p[1] <= 1 => {
-                let values: Vec<f32> = p[2..].iter().map(|bits| f32::from_bits(*bits)).collect();
-                if values.iter().all(|value| value.is_finite()) {
-                    let light = Light {
-                        enabled: p[1] != 0,
-                        ambient: [values[0], values[1], values[2]],
-                        diffuse: [values[3], values[4], values[5]],
-                        specular: [values[6], values[7], values[8]],
-                        emission: [values[9], values[10], values[11]],
-                        position: [values[12], values[13], values[14]],
-                    };
-                    self.lights[p[0] as usize] = light;
-                } else {
-                    self.status |= 1 << 3;
-                }
+            0x04 if p.len() == 3 => {
+                self.clear(mem, &p);
+                p[0] & !3 == 0
             }
-            // DRAW_FLAT_TRIANGLE: three (x, y, depth) integer vertices,
-            // packed RGB, and an 8-bit diffuse intensity. Color is constant
-            // across the face (flat shading); no texture or interpolation.
-            0x12 if p.len() == 11 => self.draw_flat_triangle(mem, &p),
-            // DRAW_TL_TRIANGLE: three POSITION(float3)+COLOR(RGBA8) vertices.
-            0x14 if p.len() == 12 => self.draw_transformed_triangle(mem, &p),
-            // DRAW_TL_LIT_TRIANGLE: three POSITION(float3)+NORMAL(float3)+COLOR(RGBA8).
-            0x16 if p.len() == 21 => self.draw_transformed_triangle_with_normals(mem, &p),
-            // TEXTURE_UPLOAD: id, width, height, then two RGBA4444 texels per word.
+            0x12 if p.len() == 11 => {
+                self.draw_flat_triangle(mem, &p);
+                true
+            }
+            0x14 if p.len() == 12 => self.draw_tl_triangle(mem, &p, false),
+            0x15 if p.len() == 17 && p[0] < 8 && p[1] <= 1 => self.set_light(&p),
+            0x16 if p.len() == 21 => self.draw_tl_triangle(mem, &p, true),
             0x17 if p.len() >= 3 => self.upload_texture(&p),
-            // DRAW_TEXTURED_TRIANGLE: texture id, then 3x position(float3), uv(float2), rgba8.
-            0x18 if p.len() == 20 => self.draw_textured_triangle(mem, &p),
-            // DRAW_TEXTURED_LIT_TRIANGLE: texture id, then 3x position(float3), normal(float3), uv(float2), rgba8.
-            0x19 if p.len() == 29 => self.draw_textured_lit_triangle(mem, &p),
-            // MODEL_UPLOAD: model ID, triangle count, then texture ID + 27 vertex words per triangle.
+            0x18 if p.len() == 20 => self.draw_textured_triangle(mem, &p, false),
+            0x19 if p.len() == 29 => self.draw_textured_triangle(mem, &p, true),
             0x1a if p.len() >= 2 => self.upload_model(&p),
-            // DRAW_MODEL: model ID and shading mode.
             0x1b if p.len() == 2 => self.draw_model(mem, &p),
+            0x20 if p.len() >= 3 => self.upload_shader(&p),
+            0x21 if p.len() == 2 => self.set_shader(p[0], p[1]),
+            0x22 if p.len() >= 3 => self.set_constants(&p),
+            0x23 if p.len() >= 2 => self.set_attr_layout(&p),
+            0x24 if p.len() == 3 => self.set_sampler(&p, mem.len()),
+            0x25 if p.len() == 5 => self.draw_v2(mem, &p),
+            0x26 if p.len() == 6 => self.set_texture(&p, mem.len()),
+            0x27 if p.len() == 4 => self.set_blend(&p),
             // NOP: consume the payload and do nothing.
-            0x7f => {}
-            // The interpreter deliberately rejects commands it cannot safely consume.
-            0x01 | 0x02 | 0x03 | 0x10 | 0x11 | 0x13 | 0x15 => self.status |= 1 << 3,
-            _ => self.status |= 1 << 3,
+            0x7f => true,
+            _ => false,
+        };
+        if !ok {
+            self.status |= COMMAND_ERROR;
         }
         if let Some(timer) = &self.timer {
             let clear_pixels = if opcode == 0x04 && p.len() == 3 {
@@ -468,82 +559,96 @@ impl Vpu {
         self.command.clear();
     }
 
-    fn draw_flat_triangle(&mut self, mem: &mut [u8], p: &[u32]) {
-        let x = [p[0] as i32, p[3] as i32, p[6] as i32];
-        let y = [p[1] as i32, p[4] as i32, p[7] as i32];
-        let z = [p[2] as i32, p[5] as i32, p[8] as i32];
-        let rgb = p[9].to_be_bytes();
-        let shade = p[10].min(255) as u16;
-        let color = [
-            (rgb[1] as u16 * shade / 255) as u8,
-            (rgb[2] as u16 * shade / 255) as u8,
-            (rgb[3] as u16 * shade / 255) as u8,
-            255,
-        ];
-        let edge = |a: usize, b: usize, px: i32, py: i32| {
-            (px - x[a]) as i64 * (y[b] - y[a]) as i64 - (py - y[a]) as i64 * (x[b] - x[a]) as i64
+    /// SET_STATE (spec §6.3). An unknown ID or value is a command error.
+    fn set_state(&mut self, id: u32, value: u32) -> bool {
+        let flag = value <= 1;
+        match id {
+            0 if flag => self.shading_mode = value,
+            1 if flag => self.lighting_enabled = value != 0,
+            2 if flag => self.rop.cull_back = value != 0,
+            3 if flag => self.rop.depth_test = value != 0,
+            4 if value <= 6 => self.rop.depth_func = value,
+            5 if flag => self.rop.depth_write = value != 0,
+            6 if value <= 0xf => self.rop.write_mask = value as u8,
+            _ => return false,
+        }
+        true
+    }
+
+    fn set_light(&mut self, p: &[u32]) -> bool {
+        let v: Vec<f32> = p[2..].iter().map(|bits| f32::from_bits(*bits)).collect();
+        if !v.iter().all(|value| value.is_finite()) {
+            return false;
+        }
+        self.lights[p[0] as usize] = Light {
+            enabled: p[1] != 0,
+            ambient: [v[0], v[1], v[2]],
+            diffuse: [v[3], v[4], v[5]],
+            specular: [v[6], v[7], v[8]],
+            emission: [v[9], v[10], v[11]],
+            position: [v[12], v[13], v[14]],
         };
-        let area = edge(0, 1, x[2], y[2]);
-        if area == 0 {
-            return;
-        }
-        let target = self.target;
-        let (width, height) = target.size();
-        let min_x = x.iter().copied().min().unwrap().max(0) as usize;
-        let max_x = x.iter().copied().max().unwrap().min(width as i32 - 1);
-        let min_y = y.iter().copied().min().unwrap().max(0) as usize;
-        let max_y = y.iter().copied().max().unwrap().min(height as i32 - 1);
-        if max_x < min_x as i32 || max_y < min_y as i32 {
-            return;
-        }
-        let bbox = (max_x as u64 - min_x as u64 + 1) * (max_y as u64 - min_y as u64 + 1);
-        let mut covered = 0u64;
-        for py in min_y..=max_y as usize {
-            for px in min_x..=max_x as usize {
-                let px_i = px as i32;
-                let py_i = py as i32;
-                let w0 = edge(1, 2, px_i, py_i);
-                let w1 = edge(2, 0, px_i, py_i);
-                let w2 = edge(0, 1, px_i, py_i);
-                let inside = if area > 0 {
-                    w0 >= 0 && w1 >= 0 && w2 >= 0
-                } else {
-                    w0 <= 0 && w1 <= 0 && w2 <= 0
-                };
-                if !inside {
-                    continue;
-                }
-                covered += 1;
-                let d = ((w0 * z[0] as i64 + w1 * z[1] as i64 + w2 * z[2] as i64) / area) as i32;
-                // The Z word is compared and written as a signed integer.
-                if d < target.depth_bits(mem, px, py) as i32 {
-                    target.set_depth_bits(mem, px, py, d as u32);
-                    target.write_pixel(mem, px, py, color);
+        true
+    }
+
+    fn clear(&mut self, mem: &mut [u8], p: &[u32]) {
+        let (width, height) = self.target.size();
+        if p[0] & 1 != 0 {
+            let rgba = p[1].to_be_bytes();
+            for y in 0..height {
+                for x in 0..width {
+                    self.target.write_pixel(mem, x, y, rgba);
                 }
             }
         }
-        self.work_cycles += vpu_raster_cycles(PixelShader::Flat, bbox, covered);
+        if p[0] & 2 != 0 {
+            for y in 0..height {
+                for x in 0..width {
+                    self.target.set_depth_bits(mem, x, y, FAR_DEPTH.to_bits());
+                }
+            }
+        }
     }
 
-    fn draw_transformed_triangle(&mut self, mem: &mut [u8], p: &[u32]) {
-        self.draw_transformed_triangle_impl(mem, p, false);
+    /// DRAW_FLAT_TRIANGLE: integer screen vertices and an integer depth compared
+    /// as a signed word (spec §6.4), rasterized by the v2 coverage rules.
+    fn draw_flat_triangle(&mut self, mem: &mut [u8], p: &[u32]) {
+        let xy = [0, 1, 2].map(|i| (i64::from(p[i * 3] as i32) * 16, i64::from(p[i * 3 + 1] as i32) * 16));
+        let z = [0, 1, 2].map(|i| i128::from(p[i * 3 + 2] as i32));
+        let rgb = p[9].to_be_bytes();
+        let shade = p[10].min(255);
+        let color = [1, 2, 3].map(|c| u32::from(rgb[c]) * shade / 255);
+        let target = self.target;
+        let Some(cov) = Coverage::new(xy, false, target.width, target.height) else {
+            self.work_cycles += vpu_raster_cycles(PixelShader::Flat, 0, 0);
+            return;
+        };
+        let z = cov.order.map(|k| z[k]);
+        let mut covered = 0u64;
+        for y in cov.y0..=cov.y1 {
+            for x in cov.x0..=cov.x1 {
+                let e = cov.edges(x, y);
+                if !cov.covers(&e) {
+                    continue;
+                }
+                covered += 1;
+                let sum = i128::from(e[0]) * z[0] + i128::from(e[1]) * z[1] + i128::from(e[2]) * z[2];
+                let d = (sum / i128::from(cov.area)) as i32;
+                let (x, y) = (x as usize, y as usize);
+                if d < target.depth_bits(mem, x, y) as i32 {
+                    target.set_depth_bits(mem, x, y, d as u32);
+                    pipeline::write_color(mem, &target, &self.rop, x, y, [color[0], color[1], color[2], 255]);
+                }
+            }
+        }
+        self.work_cycles += vpu_raster_cycles(PixelShader::Flat, cov.bbox_pixels(), covered);
     }
 
-    fn draw_transformed_triangle_with_normals(&mut self, mem: &mut [u8], p: &[u32]) {
-        self.draw_transformed_triangle_impl(mem, p, true);
-    }
-
-    fn upload_texture(&mut self, p: &[u32]) {
+    fn upload_texture(&mut self, p: &[u32]) -> bool {
         let (id, width, height) = (p[0], p[1] as usize, p[2] as usize);
         let pixels = width.saturating_mul(height);
-        if width == 0
-            || height == 0
-            || width > 1024
-            || height > 1024
-            || p.len() != 3 + (pixels + 1) / 2
-        {
-            self.status |= 1 << 3;
-            return;
+        if width == 0 || height == 0 || width > 1024 || height > 1024 || p.len() != 3 + (pixels + 1) / 2 {
+            return false;
         }
         let mut rgba = Vec::with_capacity(pixels * 4);
         for word in &p[3..] {
@@ -551,235 +656,30 @@ impl Vpu {
                 if rgba.len() / 4 == pixels {
                     break;
                 }
-                for nibble in [
-                    (texel >> 12) as u8,
-                    (texel >> 8) as u8 & 15,
-                    (texel >> 4) as u8 & 15,
-                    texel as u8 & 15,
-                ] {
+                for nibble in [(texel >> 12) as u8, (texel >> 8) as u8 & 15, (texel >> 4) as u8 & 15, texel as u8 & 15] {
                     rgba.push(nibble * 17);
                 }
             }
         }
-        self.textures.insert(id, (width, height, Arc::from(rgba)));
+        self.textures.insert(id, Texture::internal(width as u32, height as u32, Arc::from(rgba)));
+        true
     }
 
-    fn draw_textured_triangle(&mut self, mem: &mut [u8], p: &[u32]) {
-        let mode = p[1];
-        if mode > 2 {
-            self.status |= 1 << 3;
-            return;
-        }
-        let Some((width, height, data)) = self.textures.get(&p[0]) else {
-            self.status |= 1 << 3;
-            return;
-        };
-        let (width, height, data) = (*width, *height, Arc::clone(data));
-        let mut vertices = [ClipVertex {
-            position: [0.0; 4],
-            view_position: [0.0; 3],
-            normal: [0.0; 3],
-            color: [0.0; 4],
-            uv: [0.0; 2],
-        }; 3];
-        for i in 0..3 {
-            let o = 2 + i * 6;
-            let pos = [
-                f32::from_bits(p[o]),
-                f32::from_bits(p[o + 1]),
-                f32::from_bits(p[o + 2]),
-                1.0,
-            ];
-            let model = transform_matrix(&self.matrices[0], pos);
-            let view = transform_matrix(&self.matrices[1], model);
-            vertices[i].position = transform_matrix(&self.matrices[2], view);
-            vertices[i].view_position = [view[0], view[1], view[2]];
-            vertices[i].uv = [f32::from_bits(p[o + 3]), f32::from_bits(p[o + 4])];
-            vertices[i].color = p[o + 5].to_be_bytes().map(|c| c as f32 / 255.0);
-            if !vertices[i]
-                .position
-                .iter()
-                .chain(vertices[i].uv.iter())
-                .all(|v| v.is_finite())
-            {
-                self.status |= 1 << 3;
-                return;
-            }
-        }
-        let edge_a: [f32; 3] = std::array::from_fn(|axis| {
-            vertices[1].view_position[axis] - vertices[0].view_position[axis]
-        });
-        let edge_b: [f32; 3] = std::array::from_fn(|axis| {
-            vertices[2].view_position[axis] - vertices[0].view_position[axis]
-        });
-        let face_normal = normalize([
-            edge_a[1] * edge_b[2] - edge_a[2] * edge_b[1],
-            edge_a[2] * edge_b[0] - edge_a[0] * edge_b[2],
-            edge_a[0] * edge_b[1] - edge_a[1] * edge_b[0],
-        ]);
-        if self.lighting_enabled && mode == 1 {
-            vertices[0].color = shade_vertex(
-                vertices[0].color,
-                vertices[0].view_position,
-                face_normal,
-                &self.lights,
-            );
-        } else if self.lighting_enabled && mode == 2 {
-            for vertex in &mut vertices {
-                vertex.color = shade_vertex(
-                    vertex.color,
-                    vertex.view_position,
-                    face_normal,
-                    &self.lights,
-                );
-            }
-        }
-        let lit = match (self.lighting_enabled, mode) {
-            (true, 1) => Some(false),
-            (true, 2) => Some(true),
-            _ => None,
-        };
-        let Some(polygon) = self.clip_triangle(vertices, lit) else {
-            return;
-        };
-        let flat_color = vertices[0].color;
-        for i in 1..polygon.len() - 1 {
-            self.rasterize_textured_triangle(
-                mem,
-                [polygon[0], polygon[i], polygon[i + 1]],
-                width,
-                height,
-                &data,
-                mode,
-                flat_color,
-            );
-        }
-    }
-
-    fn draw_textured_lit_triangle(&mut self, mem: &mut [u8], p: &[u32]) {
-        let mode = p[1];
-        if mode > 2 {
-            self.status |= 1 << 3;
-            return;
-        }
-        let Some((width, height, data)) = self.textures.get(&p[0]) else {
-            self.status |= 1 << 3;
-            return;
-        };
-        let (width, height, data) = (*width, *height, Arc::clone(data));
-        let model_view = multiply_matrix(&self.matrices[1], &self.matrices[0]);
-        let Some(normal_matrix) = inverse_transpose_3x3(&model_view) else {
-            self.status |= 1 << 3;
-            return;
-        };
-        let mut vertices = [ClipVertex {
-            position: [0.0; 4],
-            view_position: [0.0; 3],
-            normal: [0.0; 3],
-            color: [0.0; 4],
-            uv: [0.0; 2],
-        }; 3];
-        for (i, vertex) in vertices.iter_mut().enumerate() {
-            let o = 2 + i * 9;
-            let pos = [
-                f32::from_bits(p[o]),
-                f32::from_bits(p[o + 1]),
-                f32::from_bits(p[o + 2]),
-                1.0,
-            ];
-            let normal = [
-                f32::from_bits(p[o + 3]),
-                f32::from_bits(p[o + 4]),
-                f32::from_bits(p[o + 5]),
-            ];
-            let uv = [f32::from_bits(p[o + 6]), f32::from_bits(p[o + 7])];
-            if !pos[..3]
-                .iter()
-                .chain(normal.iter())
-                .chain(uv.iter())
-                .all(|value| value.is_finite())
-            {
-                self.status |= 1 << 3;
-                return;
-            }
-            let model_position = transform_matrix(&self.matrices[0], pos);
-            let view = transform_matrix(&self.matrices[1], model_position);
-            vertex.position = transform_matrix(&self.matrices[2], view);
-            vertex.view_position = [view[0], view[1], view[2]];
-            vertex.normal = normalize(apply_normal_matrix(&normal_matrix, normal));
-            vertex.uv = uv;
-            vertex.color = p[o + 8].to_be_bytes().map(|c| c as f32 / 255.0);
-        }
-        let edge_a: [f32; 3] = std::array::from_fn(|axis| {
-            vertices[1].view_position[axis] - vertices[0].view_position[axis]
-        });
-        let edge_b: [f32; 3] = std::array::from_fn(|axis| {
-            vertices[2].view_position[axis] - vertices[0].view_position[axis]
-        });
-        let face_normal = normalize([
-            edge_a[1] * edge_b[2] - edge_a[2] * edge_b[1],
-            edge_a[2] * edge_b[0] - edge_a[0] * edge_b[2],
-            edge_a[0] * edge_b[1] - edge_a[1] * edge_b[0],
-        ]);
-        if self.lighting_enabled && mode == 1 {
-            vertices[0].color = shade_vertex(
-                vertices[0].color,
-                vertices[0].view_position,
-                face_normal,
-                &self.lights,
-            );
-        } else if self.lighting_enabled && mode == 2 {
-            for vertex in &mut vertices {
-                vertex.color = shade_vertex(
-                    vertex.color,
-                    vertex.view_position,
-                    vertex.normal,
-                    &self.lights,
-                );
-            }
-        }
-        let lit = match (self.lighting_enabled, mode) {
-            (true, 1) => Some(false),
-            (true, 2) => Some(true),
-            _ => None,
-        };
-        let Some(polygon) = self.clip_triangle(vertices, lit) else {
-            return;
-        };
-        let flat_color = vertices[0].color;
-        for i in 1..polygon.len() - 1 {
-            self.rasterize_textured_triangle(
-                mem,
-                [polygon[0], polygon[i], polygon[i + 1]],
-                width,
-                height,
-                &data,
-                mode,
-                flat_color,
-            );
-        }
-    }
-
-    fn upload_model(&mut self, p: &[u32]) {
-        let Some(expected_words) = (p[1] as usize)
-            .checked_mul(28)
-            .and_then(|words| words.checked_add(2))
-        else {
-            self.status |= 1 << 3;
-            return;
+    fn upload_model(&mut self, p: &[u32]) -> bool {
+        let Some(expected_words) = (p[1] as usize).checked_mul(28).and_then(|words| words.checked_add(2)) else {
+            return false;
         };
         if p[1] == 0 || p.len() != expected_words {
-            self.status |= 1 << 3;
-            return;
+            return false;
         }
         self.models.insert(p[0], Arc::from(p[2..].to_vec()));
+        true
     }
 
     /// SET_TARGET: an invalid setting raises TARGET_ERROR and keeps the previous
     /// targets (spec_VPU §5).
     fn set_target(&mut self, p: &[u32], vram_size: usize) {
-        let (color_base, z_base, width, height, color_stride, z_stride) =
-            (p[0], p[1], p[2], p[3], p[4], p[5]);
+        let (color_base, z_base, width, height, color_stride, z_stride) = (p[0], p[1], p[2], p[3], p[4], p[5]);
         let row = u64::from(width) * 4;
         if width == 0
             || height == 0
@@ -790,264 +690,492 @@ impl Vpu {
             || color_base % 4 != 0
             || z_base % 4 != 0
         {
-            self.status |= 1 << 4;
+            self.status |= TARGET_ERROR;
             return;
         }
-        let end = |base: u32, stride: u32| {
-            u64::from(base) + u64::from(height - 1) * u64::from(stride) + row
-        };
+        let end = |base: u32, stride: u32| u64::from(base) + u64::from(height - 1) * u64::from(stride) + row;
         let color_end = end(color_base, color_stride);
         let z_end = end(z_base, z_stride);
         if color_end > vram_size as u64
             || z_end > vram_size as u64
             || (u64::from(color_base) < z_end && u64::from(z_base) < color_end)
         {
-            self.status |= 1 << 4;
+            self.status |= TARGET_ERROR;
             return;
         }
-        self.target = Target {
-            color_base,
-            z_base,
-            width,
-            height,
-            color_stride,
-            z_stride,
-        };
+        self.target = Target { color_base, z_base, width, height, color_stride, z_stride };
     }
 
-    fn draw_model(&mut self, mem: &mut [u8], p: &[u32]) {
+    fn draw_model(&mut self, mem: &mut [u8], p: &[u32]) -> bool {
         if p[1] > 2 {
-            self.status |= 1 << 3;
-            return;
+            return false;
         }
         let Some(model) = self.models.get(&p[0]).cloned() else {
-            self.status |= 1 << 3;
-            return;
+            return false;
         };
+        let mut ok = true;
         for record in model.chunks_exact(28) {
             let mut triangle = [0; 29];
             triangle[0] = record[0];
             triangle[1] = p[1];
             triangle[2..].copy_from_slice(&record[1..]);
-            self.draw_textured_lit_triangle(mem, &triangle);
+            ok &= self.draw_textured_triangle(mem, &triangle, true);
         }
+        ok
     }
 
-    fn rasterize_textured_triangle(
-        &mut self,
-        mem: &mut [u8],
-        tri: [ClipVertex; 3],
-        width: usize,
-        height: usize,
-        data: &[u8],
-        mode: u32,
-        flat_color: [f32; 4],
-    ) {
-        let mut tri = tri;
-        if mode == 1 {
-            for vertex in &mut tri {
-                vertex.color = flat_color;
-            }
-        }
-        let texel = |x: u32, y: u32| -> u16 {
-            let i = (y as usize * width + x as usize) * 4;
-            (0..4).fold(0u16, |acc, c| acc << 4 | (data[i + c] / 17) as u16)
-        };
-        let config = plane_raster::Config {
-            shading_mode: mode,
-            textured: true,
-            tex_width: width as u32,
-            tex_height: height as u32,
-            screen_width: 0,
-            screen_height: 0,
-        };
-        let shader = if mode == 2 {
-            PixelShader::TexturedGouraud
-        } else {
-            PixelShader::Textured
-        };
-        self.shade_triangle(mem, tri, config, &texel, shader);
+    // ---- v1 built-in vertex stage -------------------------------------------
+
+    /// Model, view and clip position of a model-space point.
+    fn transform(&self, position: [f32; 3]) -> ([f32; 3], [f32; 4]) {
+        let p = [position[0], position[1], position[2], 1.0];
+        let model = transform_matrix(&self.matrices[0], p);
+        let view = transform_matrix(&self.matrices[1], model);
+        ([view[0], view[1], view[2]], transform_matrix(&self.matrices[2], view))
     }
 
-    /// Runs the RTL integer shader model (`plane_raster`) on a clipped triangle
-    /// and writes its pixels through the depth test.
-    fn shade_triangle(
+    fn normal_matrix(&self) -> Option<[[f32; 3]; 3]> {
+        inverse_transpose_3x3(&multiply_matrix(&self.matrices[1], &self.matrices[0]))
+    }
+
+    /// Rasterizes a v1 triangle with a built-in FS and charges the RTL model.
+    fn draw_v1(
         &mut self,
         mem: &mut [u8],
-        tri: [ClipVertex; 3],
-        mut config: plane_raster::Config,
-        texel: &dyn Fn(u32, u32) -> u16,
+        vertices: [V1Vertex; 3],
+        fs: &Program,
+        texture: Option<Texture>,
+        lit: Option<bool>,
         shader: PixelShader,
     ) {
-        let target = self.target;
-        let (vp_width, vp_height) = target.size();
-        config.screen_width = vp_width as i64;
-        config.screen_height = vp_height as i64;
-        let q16 = |value: f32| (value * 65536.0).round() as i32;
-        let mut words = [0i32; 30];
-        for (i, vertex) in tri.iter().enumerate() {
-            let w = vertex.position[3];
-            if w <= f32::EPSILON {
-                return;
-            }
-            let inv_w = 1.0 / w;
-            let o = i * 10;
-            words[o] = q16((vertex.position[0] * inv_w + 1.0) * (vp_width as f32 * 0.5));
-            words[o + 1] = q16((1.0 - vertex.position[1] * inv_w) * (vp_height as f32 * 0.5));
-            words[o + 2] = q16(vertex.position[2] * inv_w);
-            words[o + 3] = q16(inv_w);
-            for c in 0..4 {
-                words[o + 4 + c] = q16(vertex.color[c]);
-            }
-            words[o + 8] = q16(vertex.uv[0]);
-            words[o + 9] = q16(vertex.uv[1]);
-        }
-        let raster = plane_raster::rasterize(&words, &config, texel);
-        if raster.error {
-            self.status |= 1 << 3;
-        }
-        for pixel in &raster.pixels {
-            let (x, y) = (pixel.x as usize, pixel.y as usize);
-            let z = pixel.depth as f32 / 65536.0;
-            if z < 0.0 || z > 1.0 || z >= f32::from_bits(target.depth_bits(mem, x, y)) {
-                continue;
-            }
-            target.set_depth_bits(mem, x, y, z.to_bits());
-            target.write_quantized_pixel(mem, x, y, pixel.rgba);
-        }
-        if raster.bbox > 0 {
-            self.work_cycles += vpu_raster_cycles(shader, raster.bbox, raster.pixels.len() as u64);
+        let mut samplers: [Option<(Texture, SamplerMode)>; SAMPLERS] = Default::default();
+        samplers[0] = texture.map(|t| (t, SamplerMode::NEAREST_CLAMP));
+        let state = DrawState {
+            target: self.target,
+            rop: self.rop,
+            fs,
+            fs_constants: zero_constants(),
+            samplers,
+        };
+        let polygon = pipeline::clip(vertices.map(|v| v.clip()));
+        let stats = if polygon.len() < 3 {
+            RasterStats::default()
+        } else {
+            pipeline::draw_triangle(mem, &state, vertices.map(|v| v.clip()))
+        };
+        let lights = self.lights.iter().filter(|light| light.enabled).count() as u32;
+        self.work_cycles += vpu_geometry_cycles(lit, lights, polygon.len());
+        if stats.triangles > 0 {
+            self.work_cycles += vpu_raster_cycles(shader, stats.bbox, stats.covered)
+                + (stats.triangles - 1) * vpu_raster_cycles(shader, 0, 0);
         }
     }
 
-    fn draw_transformed_triangle_impl(&mut self, mem: &mut [u8], p: &[u32], has_normal: bool) {
+    /// DRAW_TL_TRIANGLE (0x14) and DRAW_TL_LIT_TRIANGLE (0x16).
+    fn draw_tl_triangle(&mut self, mem: &mut [u8], p: &[u32], has_normal: bool) -> bool {
         let stride = if has_normal { 7 } else { 4 };
-        let model_view = multiply_matrix(&self.matrices[1], &self.matrices[0]);
         let normal_matrix = if has_normal {
-            let Some(matrix) = inverse_transpose_3x3(&model_view) else {
-                self.status |= 1 << 3;
-                return;
-            };
-            matrix
-        } else {
-            [[0.0, 0.0, 0.0]; 3]
-        };
-        let mut vertices = [ClipVertex {
-            position: [0.0; 4],
-            view_position: [0.0; 3],
-            normal: [0.0; 3],
-            color: [0.0; 4],
-            uv: [0.0; 2],
-        }; 3];
-        for (i, vertex) in vertices.iter_mut().enumerate() {
-            let offset = i * stride;
-            let position = [
-                f32::from_bits(p[offset]),
-                f32::from_bits(p[offset + 1]),
-                f32::from_bits(p[offset + 2]),
-                1.0,
-            ];
-            if !position[..3].iter().all(|value| value.is_finite()) {
-                self.status |= 1 << 3;
-                return;
+            match self.normal_matrix() {
+                Some(m) => m,
+                None => return false,
             }
-            let model_position = transform_matrix(&self.matrices[0], position);
-            let view_position = transform_matrix(&self.matrices[1], model_position);
-            vertex.position = transform_matrix(&self.matrices[2], view_position);
-            vertex.view_position = [view_position[0], view_position[1], view_position[2]];
+        } else {
+            [[0.0; 3]; 3]
+        };
+        let mut vertices = [V1Vertex::ZERO; 3];
+        for (i, vertex) in vertices.iter_mut().enumerate() {
+            let o = i * stride;
+            let position = [0, 1, 2].map(|k| f32::from_bits(p[o + k]));
+            if !position.iter().all(|v| v.is_finite()) {
+                return false;
+            }
+            (vertex.view_position, vertex.position) = self.transform(position);
             if has_normal {
-                let normal = [
-                    f32::from_bits(p[offset + 3]),
-                    f32::from_bits(p[offset + 4]),
-                    f32::from_bits(p[offset + 5]),
-                ];
-                if !normal.iter().all(|value| value.is_finite()) {
-                    self.status |= 1 << 3;
-                    return;
+                let normal = [3, 4, 5].map(|k| f32::from_bits(p[o + k]));
+                if !normal.iter().all(|v| v.is_finite()) {
+                    return false;
                 }
                 vertex.normal = normalize(apply_normal_matrix(&normal_matrix, normal));
             }
-            let rgba = p[offset + if has_normal { 6 } else { 3 }].to_be_bytes();
-            vertex.color = rgba.map(|channel| channel as f32 / 255.0);
+            vertex.color = unpack_rgba(p[o + if has_normal { 6 } else { 3 }]);
         }
-        if vertices
-            .iter()
-            .any(|vertex| !vertex.position.iter().all(|value| value.is_finite()))
-        {
-            self.status |= 1 << 3;
-            return;
+        if vertices.iter().any(|v| !v.position.iter().all(|x| x.is_finite())) {
+            return false;
         }
-
         if has_normal && self.lighting_enabled {
             if self.shading_mode == 0 {
-                let normal = normalize(std::array::from_fn(|axis| {
-                    vertices
-                        .iter()
-                        .map(|vertex| vertex.normal[axis])
-                        .sum::<f32>()
-                }));
-                // Use the first vertex as the flat-shading sample point. The two
-                // triangles of a quad share this anchor, so point-light terms
-                // remain identical across their common face.
-                let position = vertices[0].view_position;
-                let color = shade_vertex(vertices[0].color, position, normal, &self.lights);
+                let sum = std::array::from_fn(|a| fmath::add(fmath::add(vertices[0].normal[a], vertices[1].normal[a]), vertices[2].normal[a]));
+                let color = shade_vertex(vertices[0].color, vertices[0].view_position, normalize(sum), &self.lights);
                 for vertex in &mut vertices {
                     vertex.color = color;
                 }
             } else {
                 for vertex in &mut vertices {
-                    vertex.color = shade_vertex(
-                        vertex.color,
-                        vertex.view_position,
-                        vertex.normal,
-                        &self.lights,
-                    );
+                    vertex.color = shade_vertex(vertex.color, vertex.view_position, vertex.normal, &self.lights);
                 }
             }
         }
-        let flat_color = vertices[0].color;
-        let lit = (has_normal && self.lighting_enabled).then_some(self.shading_mode != 0);
-        let Some(polygon) = self.clip_triangle(vertices, lit) else {
-            return;
-        };
-        for i in 1..polygon.len() - 1 {
-            let tri = [polygon[0], polygon[i], polygon[i + 1]];
-            let color = if self.shading_mode == 0 {
-                Some(flat_color)
-            } else {
-                None
-            };
-            self.rasterize_transformed_triangle(mem, tri, color);
-        }
-    }
-
-    fn rasterize_transformed_triangle(
-        &mut self,
-        mem: &mut [u8],
-        tri: [ClipVertex; 3],
-        flat: Option<[f32; 4]>,
-    ) {
-        let mut tri = tri;
-        if let Some(color) = flat {
-            for vertex in &mut tri {
+        let flat = self.shading_mode == 0;
+        if flat {
+            let color = vertices[0].color;
+            for vertex in &mut vertices {
                 vertex.color = color;
             }
         }
-        let config = plane_raster::Config {
-            shading_mode: u32::from(flat.is_none()),
-            textured: false,
-            tex_width: 0,
-            tex_height: 0,
-            screen_width: 0,
-            screen_height: 0,
-        };
-        let shader = if flat.is_some() {
-            PixelShader::Flat
-        } else {
-            PixelShader::Gouraud
-        };
-        self.shade_triangle(mem, tri, config, &|_, _| 0, shader);
+        let lit = (has_normal && self.lighting_enabled).then_some(!flat);
+        let shader = if flat { PixelShader::Flat } else { PixelShader::Gouraud };
+        self.draw_v1(mem, vertices, &builtins().color, None, lit, shader);
+        true
     }
+
+    /// DRAW_TEXTURED_TRIANGLE (0x18) and DRAW_TEXTURED_LIT_TRIANGLE (0x19).
+    fn draw_textured_triangle(&mut self, mem: &mut [u8], p: &[u32], has_normal: bool) -> bool {
+        let mode = p[1];
+        if mode > 2 {
+            return false;
+        }
+        let Some(texture) = self.textures.get(&p[0]).cloned() else {
+            return false;
+        };
+        let normal_matrix = if has_normal {
+            match self.normal_matrix() {
+                Some(m) => m,
+                None => return false,
+            }
+        } else {
+            [[0.0; 3]; 3]
+        };
+        let stride = if has_normal { 9 } else { 6 };
+        let mut vertices = [V1Vertex::ZERO; 3];
+        for (i, vertex) in vertices.iter_mut().enumerate() {
+            let o = 2 + i * stride;
+            let position = [0, 1, 2].map(|k| f32::from_bits(p[o + k]));
+            let uv_at = if has_normal { 6 } else { 3 };
+            let uv = [f32::from_bits(p[o + uv_at]), f32::from_bits(p[o + uv_at + 1])];
+            if !position.iter().chain(uv.iter()).all(|v| v.is_finite()) {
+                return false;
+            }
+            if has_normal {
+                let normal = [3, 4, 5].map(|k| f32::from_bits(p[o + k]));
+                if !normal.iter().all(|v| v.is_finite()) {
+                    return false;
+                }
+                vertex.normal = normalize(apply_normal_matrix(&normal_matrix, normal));
+            }
+            (vertex.view_position, vertex.position) = self.transform(position);
+            if !vertex.position.iter().all(|v| v.is_finite()) {
+                return false;
+            }
+            vertex.uv = uv;
+            vertex.color = unpack_rgba(p[o + stride - 1]);
+        }
+        let e1: [f32; 3] = std::array::from_fn(|a| fmath::sub(vertices[1].view_position[a], vertices[0].view_position[a]));
+        let e2: [f32; 3] = std::array::from_fn(|a| fmath::sub(vertices[2].view_position[a], vertices[0].view_position[a]));
+        let face_normal = normalize(cross(e1, e2));
+        if self.lighting_enabled && mode == 1 {
+            vertices[0].color = shade_vertex(vertices[0].color, vertices[0].view_position, face_normal, &self.lights);
+        } else if self.lighting_enabled && mode == 2 {
+            for vertex in &mut vertices {
+                let normal = if has_normal { vertex.normal } else { face_normal };
+                vertex.color = shade_vertex(vertex.color, vertex.view_position, normal, &self.lights);
+            }
+        }
+        if mode == 1 {
+            let color = vertices[0].color;
+            for vertex in &mut vertices {
+                vertex.color = color;
+            }
+        }
+        let lit = match (self.lighting_enabled, mode) {
+            (true, 1) => Some(false),
+            (true, 2) => Some(true),
+            _ => None,
+        };
+        let programs = builtins();
+        let fs = if mode == 0 { &programs.texture } else { &programs.modulate };
+        let shader = if mode == 2 { PixelShader::TexturedGouraud } else { PixelShader::Textured };
+        self.draw_v1(mem, vertices, fs, Some(texture), lit, shader);
+        true
+    }
+
+    // ---- v2 commands ----------------------------------------------------------
+
+    /// SHADER_UPLOAD: id, stage word, instruction count, 4 words per instruction.
+    fn upload_shader(&mut self, p: &[u32]) -> bool {
+        let count = p[2] as usize;
+        if p.len() != 3 + count * 4 {
+            return false;
+        }
+        match shader::decode(p[1], &p[3..]) {
+            Ok(program) => {
+                self.shaders.insert(p[0], Arc::new(program));
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn program(&self, id: u32, stage: Stage) -> Option<Arc<Program>> {
+        self.shaders.get(&id).filter(|p| p.stage == stage).cloned()
+    }
+
+    fn set_shader(&mut self, vs: u32, fs: u32) -> bool {
+        let ok = |id: u32, stage| id == NO_ID || self.program(id, stage).is_some();
+        if !ok(vs, Stage::Vertex) || !ok(fs, Stage::Fragment) {
+            return false;
+        }
+        self.vs_id = vs;
+        self.fs_id = fs;
+        true
+    }
+
+    /// SET_CONST: stage, first, count, then count vec4s of binary32.
+    fn set_constants(&mut self, p: &[u32]) -> bool {
+        let (stage, first, count) = (p[0], p[1] as usize, p[2] as usize);
+        if stage > 1 || first + count > CONSTANTS || p.len() != 3 + count * 4 {
+            return false;
+        }
+        let bank = &mut self.constants[stage as usize];
+        for k in 0..count {
+            bank[first + k] = std::array::from_fn(|c| f32::from_bits(p[3 + k * 4 + c]));
+        }
+        true
+    }
+
+    /// SET_ATTR_LAYOUT: stride, n, then (slot, format, offset) per attribute.
+    fn set_attr_layout(&mut self, p: &[u32]) -> bool {
+        let (stride, n) = (p[0] as usize, p[1] as usize);
+        if p.len() != 2 + n * 3 || n > ATTRIBUTES || stride == 0 || stride > 256 || stride % 4 != 0 {
+            return false;
+        }
+        let mut attributes = Vec::with_capacity(n);
+        let mut slots = 0u32;
+        for a in p[2..].chunks_exact(3) {
+            let (slot, format, offset) = (a[0] as usize, a[1], a[2] as usize);
+            let kind = format & 0xf;
+            let components = (format >> 4 & 0xf) as usize;
+            let size = match kind {
+                0 => 4,
+                1 => 1,
+                2 | 3 => 2,
+                _ => return false,
+            };
+            if format & !0xff != 0
+                || slot >= ATTRIBUTES
+                || slots & (1 << slot) != 0
+                || !(1..=4).contains(&components)
+                || offset % size != 0
+                || offset + components * size > stride
+            {
+                return false;
+            }
+            slots |= 1 << slot;
+            attributes.push(Attribute { slot, kind, components, offset });
+        }
+        self.layout = Some(AttrLayout { stride, attributes });
+        true
+    }
+
+    /// SET_SAMPLER: unit, texture ID (0xFFFFFFFF unbinds), mode.
+    fn set_sampler(&mut self, p: &[u32], _vram: usize) -> bool {
+        let Some(mode) = SamplerMode::decode(p[2]) else {
+            return false;
+        };
+        if p[0] as usize >= SAMPLERS {
+            return false;
+        }
+        self.samplers[p[0] as usize] = (p[1], mode);
+        true
+    }
+
+    /// SET_TEXTURE: id, VRAM offset, format, width, height, levels.
+    fn set_texture(&mut self, p: &[u32], vram: usize) -> bool {
+        match Texture::in_vram(p[1], p[2], p[3], p[4], p[5], vram) {
+            Some(texture) if p[0] != NO_ID => {
+                self.textures.insert(p[0], texture);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// SET_BLEND: enable, RGB equation, alpha equation, constant RGBA8.
+    fn set_blend(&mut self, p: &[u32]) -> bool {
+        match (p[0] <= 1, BlendEquation::decode(p[1]), BlendEquation::decode(p[2])) {
+            (true, Some(rgb), Some(alpha)) => {
+                self.rop.blend = Blend { enabled: p[0] != 0, rgb, alpha, constant: p[3].to_be_bytes().map(u32::from) };
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// DRAW_V2: vertex base, vertex count, index base (0xFFFFFFFF = none),
+    /// index count, topology. Everything is checked before anything is drawn.
+    fn draw_v2(&mut self, mem: &mut [u8], p: &[u32]) -> bool {
+        let (vbase, vcount, ibase, icount, topology) = (p[0], p[1], p[2], p[3], p[4]);
+        let (Some(vs), Some(fs)) = (self.program(self.vs_id, Stage::Vertex), self.program(self.fs_id, Stage::Fragment)) else {
+            return false;
+        };
+        let Some(layout) = self.layout.clone() else {
+            return false;
+        };
+        if topology & !0x103 != 0 || topology & 3 == 3 || vcount == 0 || vcount > MAX_DRAW_VERTICES || vbase % 4 != 0 {
+            return false;
+        }
+        if u64::from(vbase) + u64::from(vcount) * layout.stride as u64 > mem.len() as u64 {
+            return false;
+        }
+        let indexed = ibase != NO_ID;
+        let index_size = if topology & 0x100 != 0 { 4u64 } else { 2 };
+        let indices: Vec<u32> = if indexed {
+            if icount > MAX_DRAW_INDICES
+                || u64::from(ibase) % index_size != 0
+                || u64::from(ibase) + u64::from(icount) * index_size > mem.len() as u64
+            {
+                return false;
+            }
+            let read = |k: usize| {
+                let at = ibase as usize + k * index_size as usize;
+                if index_size == 4 {
+                    u32::from_be_bytes(mem[at..at + 4].try_into().unwrap())
+                } else {
+                    u32::from(u16::from_be_bytes(mem[at..at + 2].try_into().unwrap()))
+                }
+            };
+            let indices: Vec<u32> = (0..icount as usize).map(read).collect();
+            if indices.iter().any(|&i| i >= vcount) {
+                return false;
+            }
+            indices
+        } else {
+            if icount != 0 {
+                return false;
+            }
+            (0..vcount).collect()
+        };
+        let n = indices.len();
+        let valid = match topology & 3 {
+            0 => n >= 3 && n % 3 == 0,
+            _ => n >= 3,
+        };
+        if !valid {
+            return false;
+        }
+        let mut samplers: [Option<(Texture, SamplerMode)>; SAMPLERS] = Default::default();
+        for unit in 0..SAMPLERS {
+            if fs.samplers_used & (1 << unit) == 0 {
+                continue;
+            }
+            let (id, mode) = self.samplers[unit];
+            match self.textures.get(&id) {
+                Some(t) => samplers[unit] = Some((t.clone(), mode)),
+                None => return false,
+            }
+        }
+        // Approximate GPU path: VS, rasterizer and FS as compute shaders. It
+        // returns `None` (before touching VRAM) when it cannot run, and the
+        // reference pipeline below then draws the command as usual.
+        if self.gpu {
+            let state = DrawState {
+                target: self.target,
+                rop: self.rop,
+                fs: &fs,
+                fs_constants: &self.constants[1],
+                samplers: samplers.clone(),
+            };
+            let mut attributes = vec![[0.0f32, 0.0, 0.0, 1.0]; vcount as usize * ATTRIBUTES];
+            for (v, vertex) in attributes.chunks_exact_mut(ATTRIBUTES).enumerate() {
+                let at = vbase as usize + v * layout.stride;
+                for a in &layout.attributes {
+                    vertex[a.slot] = fetch_attribute(mem, at + a.offset, a.kind, a.components);
+                }
+            }
+            if let Some(stats) = wgsl::draw_target(mem, &state, &vs, &self.constants[0], &attributes, &indices, topology) {
+                self.work_cycles += vpu_v2_draw_cycles(
+                    u64::from(vcount),
+                    vs.code.len() as u64,
+                    fs.code.len() as u64,
+                    stats.triangles,
+                    stats.bbox,
+                    stats.covered,
+                );
+                return true;
+            }
+        }
+
+        // Vertex stage: every vertex of the range, four at a time.
+        let mut clip = Vec::with_capacity(vcount as usize);
+        for first in (0..vcount as usize).step_by(LANES) {
+            let mut machine = Machine::new(&vs, &self.constants[0]);
+            for slot in 0..ATTRIBUTES {
+                for lane in 0..LANES {
+                    machine.inputs[slot][3][lane] = 1.0;
+                }
+            }
+            let lanes = (vcount as usize - first).min(LANES);
+            for lane in 0..lanes {
+                let at = vbase as usize + (first + lane) * layout.stride;
+                for a in &layout.attributes {
+                    let v = fetch_attribute(mem, at + a.offset, a.kind, a.components);
+                    for c in 0..4 {
+                        machine.inputs[a.slot][c][lane] = v[c];
+                    }
+                }
+            }
+            machine.run(None);
+            for lane in 0..lanes {
+                let o = |k: usize| -> [f32; 4] { std::array::from_fn(|c| machine.outputs[k][c][lane]) };
+                clip.push(ClipVertex { position: o(0), varyings: std::array::from_fn(|k| o(k + 1)) });
+            }
+        }
+        let state = DrawState { target: self.target, rop: self.rop, fs: &fs, fs_constants: &self.constants[1], samplers };
+        let mut stats = RasterStats::default();
+        let triangles = match topology & 3 {
+            0 => n / 3,
+            _ => n - 2,
+        };
+        for k in 0..triangles {
+            let [a, b, c] = match topology & 3 {
+                0 => [3 * k, 3 * k + 1, 3 * k + 2],
+                1 if k % 2 == 1 => [k + 1, k, k + 2],
+                1 => [k, k + 1, k + 2],
+                _ => [0, k + 1, k + 2],
+            };
+            let tri = [a, b, c].map(|i| clip[indices[i] as usize]);
+            let s = pipeline::draw_triangle(mem, &state, tri);
+            stats.triangles += s.triangles;
+            stats.bbox += s.bbox;
+            stats.covered += s.covered;
+        }
+        self.work_cycles += vpu_v2_draw_cycles(
+            u64::from(vcount),
+            vs.code.len() as u64,
+            fs.code.len() as u64,
+            stats.triangles,
+            stats.bbox,
+            stats.covered,
+        );
+        true
+    }
+}
+
+/// One attribute from VRAM (big-endian), missing components from (0, 0, 0, 1).
+fn fetch_attribute(mem: &[u8], at: usize, kind: u32, components: usize) -> [f32; 4] {
+    let mut v = [0.0, 0.0, 0.0, 1.0];
+    for c in 0..components {
+        v[c] = match kind {
+            0 => fmath::ftz(f32::from_bits(u32::from_be_bytes(mem[at + c * 4..at + c * 4 + 4].try_into().unwrap()))),
+            1 => f32::from(mem[at + c]) / 255.0,
+            2 => (f32::from(i16::from_be_bytes([mem[at + c * 2], mem[at + c * 2 + 1]])) / 32767.0).max(-1.0),
+            _ => f32::from(u16::from_be_bytes([mem[at + c * 2], mem[at + c * 2 + 1]])),
+        };
+    }
+    v
+}
+
+fn unpack_rgba(word: u32) -> [f32; 4] {
+    word.to_be_bytes().map(|c| f32::from(c) / 255.0)
 }
 
 /// Quantizes RGB888 to RGB555 with a screen-anchored 4x4 Bayer pattern, then
@@ -1068,165 +1196,102 @@ pub(crate) fn rgb555_dither(rgb: [u8; 3], x: usize, y: usize) -> [u8; 3] {
     })
 }
 
+// ---- v1 vertex math (spec §11.10: binary32 with the v2 rounding rules) --------
+
 fn identity_matrix() -> [f32; 16] {
-    [
-        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-    ]
+    [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
 }
 
-fn transform_matrix(matrix: &[f32; 16], position: [f32; 4]) -> [f32; 4] {
-    std::array::from_fn(|row| {
-        (0..4)
-            .map(|col| matrix[row * 4 + col] * position[col])
-            .sum()
-    })
+fn transform_matrix(m: &[f32; 16], v: [f32; 4]) -> [f32; 4] {
+    std::array::from_fn(|row| fmath::dot4([m[row * 4], m[row * 4 + 1], m[row * 4 + 2], m[row * 4 + 3]], v))
 }
 
 fn multiply_matrix(a: &[f32; 16], b: &[f32; 16]) -> [f32; 16] {
     std::array::from_fn(|index| {
-        let row = index / 4;
-        let col = index % 4;
-        (0..4).map(|k| a[row * 4 + k] * b[k * 4 + col]).sum()
+        let (row, col) = (index / 4, index % 4);
+        fmath::dot4(
+            [a[row * 4], a[row * 4 + 1], a[row * 4 + 2], a[row * 4 + 3]],
+            [b[col], b[4 + col], b[8 + col], b[12 + col]],
+        )
     })
 }
 
-fn inverse_transpose_3x3(matrix: &[f32; 16]) -> Option<[[f32; 3]; 3]> {
-    let a = matrix[0];
-    let b = matrix[1];
-    let c = matrix[2];
-    let d = matrix[4];
-    let e = matrix[5];
-    let f = matrix[6];
-    let g = matrix[8];
-    let h = matrix[9];
-    let i = matrix[10];
-    let det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    use fmath::{mul, sub};
+    [
+        sub(mul(a[1], b[2]), mul(a[2], b[1])),
+        sub(mul(a[2], b[0]), mul(a[0], b[2])),
+        sub(mul(a[0], b[1]), mul(a[1], b[0])),
+    ]
+}
+
+/// Inverse transpose of the upper 3x3 (columns of the inverse are the cross
+/// products of the rows, scaled by RCP(det)).
+fn inverse_transpose_3x3(m: &[f32; 16]) -> Option<[[f32; 3]; 3]> {
+    let r0 = [m[0], m[1], m[2]];
+    let r1 = [m[4], m[5], m[6]];
+    let r2 = [m[8], m[9], m[10]];
+    let c0 = cross(r1, r2);
+    let c1 = cross(r2, r0);
+    let c2 = cross(r0, r1);
+    let det = fmath::dot3(r0, c0);
     if !det.is_finite() || det.abs() <= f32::EPSILON {
         return None;
     }
-    let inv_det = 1.0 / det;
-    let inverse = [
-        [
-            (e * i - f * h) * inv_det,
-            (c * h - b * i) * inv_det,
-            (b * f - c * e) * inv_det,
-        ],
-        [
-            (f * g - d * i) * inv_det,
-            (a * i - c * g) * inv_det,
-            (c * d - a * f) * inv_det,
-        ],
-        [
-            (d * h - e * g) * inv_det,
-            (b * g - a * h) * inv_det,
-            (a * e - b * d) * inv_det,
-        ],
-    ];
-    Some(std::array::from_fn(|row| {
-        std::array::from_fn(|col| inverse[col][row])
-    }))
+    let inv = fmath::rcp(det);
+    // (M^-1)^T row i = c_i / det
+    Some([c0, c1, c2].map(|c| c.map(|v| fmath::mul(v, inv))))
 }
 
-fn apply_normal_matrix(matrix: &[[f32; 3]; 3], normal: [f32; 3]) -> [f32; 3] {
-    std::array::from_fn(|row| (0..3).map(|col| matrix[row][col] * normal[col]).sum())
+fn apply_normal_matrix(m: &[[f32; 3]; 3], n: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|row| fmath::dot3(m[row], n))
 }
 
-fn normalize(vector: [f32; 3]) -> [f32; 3] {
-    let length = vector.iter().map(|value| value * value).sum::<f32>().sqrt();
-    if length.is_finite() && length > f32::EPSILON {
-        vector.map(|value| value / length)
+fn normalize(v: [f32; 3]) -> [f32; 3] {
+    let len2 = fmath::dot3(v, v);
+    if len2.is_finite() && len2 > f32::EPSILON * f32::EPSILON {
+        let r = fmath::rsq(len2);
+        v.map(|c| fmath::mul(c, r))
     } else {
         [0.0, 0.0, 1.0]
     }
 }
 
-fn shade_vertex(
-    albedo: [f32; 4],
-    position: [f32; 3],
-    normal: [f32; 3],
-    lights: &[Light; 8],
-) -> [f32; 4] {
-    let view = normalize([-position[0], -position[1], -position[2]]);
+fn shade_vertex(albedo: [f32; 4], position: [f32; 3], normal: [f32; 3], lights: &[Light; 8]) -> [f32; 4] {
+    use fmath::{add, mul, sub};
+    let view = normalize(position.map(|c| -c));
     let mut rgb = [0.0; 3];
     for light in lights.iter().filter(|light| light.enabled) {
-        let to_light = normalize([
-            light.position[0] - position[0],
-            light.position[1] - position[1],
-            light.position[2] - position[2],
-        ]);
-        let ndotl = (0..3)
-            .map(|i| normal[i] * to_light[i])
-            .sum::<f32>()
-            .max(0.0);
-        let half_vector = normalize(std::array::from_fn(|i| to_light[i] + view[i]));
-        let ndoth = (0..3)
-            .map(|i| normal[i] * half_vector[i])
-            .sum::<f32>()
-            .max(0.0);
-        let specular = if ndotl > 0.0 { ndoth.powi(16) } else { 0.0 };
-        for channel in 0..3 {
-            rgb[channel] += albedo[channel] * light.ambient[channel]
-                + albedo[channel] * light.diffuse[channel] * ndotl
-                + light.specular[channel] * specular
-                + light.emission[channel];
+        let to_light = normalize(std::array::from_fn(|i| sub(light.position[i], position[i])));
+        let ndotl = fmath::max(fmath::dot3(normal, to_light), 0.0);
+        let half = normalize(std::array::from_fn(|i| add(to_light[i], view[i])));
+        let ndoth = fmath::max(fmath::dot3(normal, half), 0.0);
+        let specular = if ndotl > 0.0 {
+            let p2 = mul(ndoth, ndoth);
+            let p4 = mul(p2, p2);
+            let p8 = mul(p4, p4);
+            mul(p8, p8)
+        } else {
+            0.0
+        };
+        for c in 0..3 {
+            let ambient = mul(albedo[c], light.ambient[c]);
+            let diffuse = mul(mul(albedo[c], light.diffuse[c]), ndotl);
+            let term = add(add(add(ambient, diffuse), mul(light.specular[c], specular)), light.emission[c]);
+            rgb[c] = add(rgb[c], term);
         }
     }
     [rgb[0], rgb[1], rgb[2], albedo[3]]
 }
 
-fn clip_distance(vertex: ClipVertex, plane: usize) -> f32 {
-    let [x, y, z, w] = vertex.position;
-    match plane {
-        0 => x + w,
-        1 => w - x,
-        2 => y + w,
-        3 => w - y,
-        4 => z,
-        _ => w - z,
-    }
-}
-
-fn clip_polygon(polygon: Vec<ClipVertex>, plane: usize) -> Vec<ClipVertex> {
-    let Some(mut previous) = polygon.last().copied() else {
-        return polygon;
-    };
-    let mut previous_distance = clip_distance(previous, plane);
-    let mut output = Vec::with_capacity(polygon.len() + 1);
-    for current in polygon {
-        let current_distance = clip_distance(current, plane);
-        let previous_inside = previous_distance >= 0.0;
-        let current_inside = current_distance >= 0.0;
-        if previous_inside != current_inside {
-            let t = previous_distance / (previous_distance - current_distance);
-            output.push(ClipVertex {
-                position: std::array::from_fn(|i| {
-                    previous.position[i] + t * (current.position[i] - previous.position[i])
-                }),
-                view_position: std::array::from_fn(|i| {
-                    previous.view_position[i]
-                        + t * (current.view_position[i] - previous.view_position[i])
-                }),
-                normal: normalize(std::array::from_fn(|i| {
-                    previous.normal[i] + t * (current.normal[i] - previous.normal[i])
-                })),
-                color: std::array::from_fn(|i| {
-                    previous.color[i] + t * (current.color[i] - previous.color[i])
-                }),
-                uv: std::array::from_fn(|i| previous.uv[i] + t * (current.uv[i] - previous.uv[i])),
-            });
-        }
-        if current_inside {
-            output.push(current);
-        }
-        previous = current;
-        previous_distance = current_distance;
-    }
-    output
-}
-
 #[cfg(test)]
-mod texture_tests {
+mod tests {
     use super::*;
+    use crate::devices::vpu::shader::{encode, src, src_swizzle};
+
+    /// GPU tests share one process-wide device; serialize them so the draw
+    /// counter delta proves this test's own draw used the GPU.
+    static GPU_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn new_vpu() -> Vpu {
         Vpu::new(Rc::new(RefCell::new(vec![0; 8 * 1024 * 1024])))
@@ -1239,12 +1304,18 @@ mod texture_tests {
         }
     }
 
+    fn command_error(vpu: &mut Vpu) -> bool {
+        let e = vpu.status & COMMAND_ERROR != 0;
+        vpu.status &= !COMMAND_ERROR;
+        e
+    }
+
     #[test]
     fn set_target_draws_color_and_depth_into_vram() {
         let mut vpu = new_vpu();
         // 16x8 target with padded rows.
         send(&mut vpu, 0x03, &[0x60_0000, 0x61_0000, 16, 8, 80, 96]);
-        assert_eq!(vpu.status & (1 << 4), 0);
+        assert_eq!(vpu.status & TARGET_ERROR, 0);
         send(&mut vpu, 0x04, &[3, 0xff00_00ff, 0]);
         {
             let vram = vpu.vram.borrow();
@@ -1255,11 +1326,7 @@ mod texture_tests {
             assert_eq!(&vram[z..z + 4], &1.0f32.to_be_bytes());
         }
         // A flat triangle writes its depth word at the Z address.
-        send(
-            &mut vpu,
-            0x12,
-            &[0, 0, 100, 8, 0, 100, 0, 8, 100, 0x0000_ff00, 255],
-        );
+        send(&mut vpu, 0x12, &[0, 0, 100, 8, 0, 100, 0, 8, 100, 0x0000_ff00, 255]);
         let z = 0x61_0000 + 96 + 4;
         assert_eq!(&vpu.vram.borrow()[z..z + 4], &100u32.to_be_bytes());
         let color = 0x60_0000 + 80 + 4;
@@ -1287,7 +1354,7 @@ mod texture_tests {
         for bad in [0x70_0002, 0x7f_0000] {
             vpu.status = 0;
             set_display(&mut vpu, bad);
-            assert_ne!(vpu.status & (1 << 4), 0);
+            assert_ne!(vpu.status & TARGET_ERROR, 0);
             assert_eq!(vpu.display_base(), 0x70_0000);
         }
 
@@ -1306,7 +1373,7 @@ mod texture_tests {
         ] {
             vpu.status = 0;
             send(&mut vpu, 0x03, &bad);
-            assert_ne!(vpu.status & (1 << 4), 0, "{bad:x?}");
+            assert_ne!(vpu.status & TARGET_ERROR, 0, "{bad:x?}");
             assert_eq!(vpu.target.color_base, VPU_DEFAULT_COLOR_BASE);
         }
     }
@@ -1315,11 +1382,7 @@ mod texture_tests {
     fn reset_restores_and_initializes_only_the_default_target() {
         let mut vpu = new_vpu();
         send(&mut vpu, 0x04, &[1, 0xff00_00ff, 0]);
-        send(
-            &mut vpu,
-            0x03,
-            &[0x60_0000, 0x66_0000, 320, 240, 1280, 1280],
-        );
+        send(&mut vpu, 0x03, &[0x60_0000, 0x66_0000, 320, 240, 1280, 1280]);
         send(&mut vpu, 0x04, &[1, 0xff00_00ff, 0]);
         vpu.reset_display();
         assert_eq!(vpu.target.color_base, VPU_DEFAULT_COLOR_BASE);
@@ -1331,7 +1394,7 @@ mod texture_tests {
     fn nop_is_consumed_without_a_command_error() {
         let mut vpu = new_vpu();
         send(&mut vpu, 0x7f, &[1, 2, 3]);
-        assert_eq!(vpu.status & (1 << 3), 0);
+        assert!(!command_error(&mut vpu));
     }
 
     #[test]
@@ -1344,23 +1407,7 @@ mod texture_tests {
 
         let mut vpu = new_vpu();
         vpu.set_high_resolution(true);
-        send(
-            &mut vpu,
-            0x12,
-            &[
-                400,
-                300,
-                100,
-                600,
-                300,
-                100,
-                400,
-                500,
-                100,
-                0x0000_ff00,
-                255,
-            ],
-        );
+        send(&mut vpu, 0x12, &[400, 300, 100, 600, 300, 100, 400, 500, 100, 0x0000_ff00, 255]);
         assert_eq!(vpu.pixel(450, 350), (0, 255, 0, 255));
 
         let mut vpu = new_vpu();
@@ -1381,13 +1428,13 @@ mod texture_tests {
     fn upload_unpacks_rgba4444_and_expands_nibbles() {
         let mut vpu = new_vpu();
         send(&mut vpu, 0x17, &[7, 2, 1, 0x1234_abcd]);
-        assert_eq!(vpu.textures[&7].0, 2);
-        assert_eq!(vpu.textures[&7].1, 1);
+        let t = &vpu.textures[&7];
+        assert_eq!((t.width, t.height), (2, 1));
         assert_eq!(
-            vpu.textures[&7].2.as_ref(),
-            &[0x11, 0x22, 0x33, 0x44, 0xaa, 0xbb, 0xcc, 0xdd]
+            t.storage,
+            crate::devices::vpu::texture::Storage::Internal(Arc::from(vec![0x11, 0x22, 0x33, 0x44, 0xaa, 0xbb, 0xcc, 0xdd]))
         );
-        assert_eq!(vpu.status & (1 << 3), 0);
+        assert!(!command_error(&mut vpu));
     }
 
     #[test]
@@ -1397,116 +1444,62 @@ mod texture_tests {
         let old = vpu.textures[&1].clone();
         send(&mut vpu, 0x17, &[1, 1025, 1, 0]);
         assert_eq!(vpu.textures[&1], old);
-        assert_ne!(vpu.status & (1 << 3), 0);
+        assert!(command_error(&mut vpu));
+    }
+
+    /// v1 textured triangle on screen pixels (20,20)-(100,20)-(20,100).
+    fn textured_payload(texture: u32, mode: u32, colors: [u32; 3], uv: [f32; 2]) -> Vec<u32> {
+        let mut payload = vec![texture, mode];
+        for (i, [x, y]) in [[20.0f32, 20.0f32], [100.0, 20.0], [20.0, 100.0]].into_iter().enumerate() {
+            payload.extend([
+                (x / 160.0 - 1.0).to_bits(),
+                (1.0 - y / 120.0).to_bits(),
+                0.5f32.to_bits(),
+                uv[0].to_bits(),
+                uv[1].to_bits(),
+                colors[i],
+            ]);
+        }
+        payload
     }
 
     #[test]
     fn textured_triangle_samples_rgba_and_unknown_id_errors() {
         let mut vpu = new_vpu();
-        vpu.textures
-            .insert(4, (1, 1, Arc::from(vec![204, 102, 51, 255])));
-        let screen = [[20.0, 20.0], [100.0, 20.0], [20.0, 100.0]];
-        let tri = std::array::from_fn(|i| ClipVertex {
-            position: [
-                screen[i][0] / 160.0 - 1.0,
-                1.0 - screen[i][1] / 120.0,
-                0.5,
-                1.0,
-            ],
-            view_position: [0.0; 3],
-            normal: [0.0; 3],
-            color: [1.0; 4],
-            uv: [0.5; 2],
-        });
-        let texture_data = vpu.textures[&4].2.clone();
-        let vram = Rc::clone(&vpu.vram);
-        vpu.rasterize_textured_triangle(
-            &mut vram.borrow_mut(),
-            tri,
-            1,
-            1,
-            &texture_data,
-            0,
-            [1.0; 4],
-        );
-        // Uploaded texels are RGBA4444 nibbles expanded to bytes (204 = 12 * 17, ...).
+        send(&mut vpu, 0x17, &[4, 1, 1, 0xc63f_0000]); // 204, 102, 51, 255
+        send(&mut vpu, 0x18, &textured_payload(4, 0, [0xffff_ffff; 3], [0.5, 0.5]));
+        assert!(!command_error(&mut vpu));
         let [r, g, b] = rgb555_dither([204, 102, 51], 30, 30);
         assert_eq!(vpu.pixel(30, 30), (r, g, b, 255));
-        let mut command = vec![99, 0];
-        command.extend([0, 0, 0, 0, 0, 0xffff_ffff].repeat(3));
-        send(&mut vpu, 0x18, &command);
-        assert_ne!(vpu.status & (1 << 3), 0);
+        send(&mut vpu, 0x18, &textured_payload(99, 0, [0xffff_ffff; 3], [0.5, 0.5]));
+        assert!(command_error(&mut vpu));
     }
 
     #[test]
     fn gouraud_modulates_rgba_and_clamps_uv_to_edge() {
         let mut vpu = new_vpu();
-        let screen = [[20.0, 20.0], [100.0, 20.0], [20.0, 100.0]];
-        let tri = std::array::from_fn(|i| ClipVertex {
-            position: [
-                screen[i][0] / 160.0 - 1.0,
-                1.0 - screen[i][1] / 120.0,
-                0.5,
-                1.0,
-            ],
-            view_position: [0.0; 3],
-            normal: [0.0; 3],
-            color: [0.5; 4],
-            uv: [2.0, -1.0],
-        });
-        let vram = Rc::clone(&vpu.vram);
-        vpu.rasterize_textured_triangle(
-            &mut vram.borrow_mut(),
-            tri,
-            1,
-            1,
-            &[204, 102, 51, 255],
-            2,
-            [1.0; 4],
-        );
-        // Texel 204,102,51 modulated by 0.5 (alpha 255 * 0.5 rounds to 128).
-        let [r, g, b] = rgb555_dither([102, 51, 26], 30, 30);
-        assert_eq!(vpu.pixel(30, 30), (r, g, b, 128));
+        send(&mut vpu, 0x17, &[4, 1, 1, 0xc63f_0000]);
+        send(&mut vpu, 0x01, &[0, 1]);
+        send(&mut vpu, 0x18, &textured_payload(4, 2, [0x8080_8080; 3], [2.0, -1.0]));
+        // Texel 204,102,51,255 times 128/255.
+        let m = |t: u32| pipeline::unorm8((t as f32 / 255.0) * (128.0 / 255.0));
+        let [r, g, b] = rgb555_dither([m(204) as u8, m(102) as u8, m(51) as u8], 30, 30);
+        assert_eq!(vpu.pixel(30, 30), (r, g, b, m(255) as u8));
     }
 
     #[test]
     fn flat_uses_vertex_zero_color_for_entire_triangle() {
         let mut vpu = new_vpu();
-        let screen = [[20.0, 20.0], [100.0, 20.0], [20.0, 100.0]];
-        let colors = [
-            [1.0, 0.0, 0.0, 1.0],
-            [0.0, 1.0, 0.0, 1.0],
-            [0.0, 0.0, 1.0, 1.0],
-        ];
-        let tri = std::array::from_fn(|i| ClipVertex {
-            position: [
-                screen[i][0] / 160.0 - 1.0,
-                1.0 - screen[i][1] / 120.0,
-                0.5,
-                1.0,
-            ],
-            view_position: [0.0; 3],
-            normal: [0.0; 3],
-            color: colors[i],
-            uv: [0.5; 2],
-        });
-        let vram = Rc::clone(&vpu.vram);
-        vpu.rasterize_textured_triangle(
-            &mut vram.borrow_mut(),
-            tri,
-            1,
-            1,
-            &[255; 4],
-            1,
-            tri[0].color,
-        );
+        send(&mut vpu, 0x17, &[4, 1, 1, 0xffff_0000]);
+        send(&mut vpu, 0x18, &textured_payload(4, 1, [0xff00_00ff, 0x00ff_00ff, 0x0000_ffff], [0.5, 0.5]));
         assert_eq!(vpu.pixel(30, 30), (255, 0, 0, 255));
+        assert_eq!(vpu.pixel(80, 30), (255, 0, 0, 255));
     }
 
     #[test]
     fn textured_flat_triangle_uses_enabled_vpu_light() {
         let mut vpu = new_vpu();
-        vpu.textures.insert(3, (1, 1, Arc::from(vec![255; 4])));
+        send(&mut vpu, 0x17, &[3, 1, 1, 0xffff_0000]);
         vpu.lighting_enabled = true;
         vpu.lights[0] = Light {
             enabled: true,
@@ -1518,22 +1511,326 @@ mod texture_tests {
         };
         let mut payload = vec![3, 1];
         for [x, y] in [[-0.8f32, -0.8f32], [0.8, -0.8], [-0.8, 0.8]] {
-            payload.extend([
-                x.to_bits(),
-                y.to_bits(),
-                0.5f32.to_bits(),
-                0.5f32.to_bits(),
-                0.5f32.to_bits(),
-                0xffff_ffff,
-            ]);
+            payload.extend([x.to_bits(), y.to_bits(), 0.5f32.to_bits(), 0.5f32.to_bits(), 0.5f32.to_bits(), 0xffff_ffff]);
         }
         send(&mut vpu, 0x18, &payload);
         let lit = vpu.pixel(80, 100);
-        assert!(
-            lit.0 > 40 && lit.0 < 100,
-            "expected diffuse illumination, got {lit:?}"
-        );
+        assert!(lit.0 > 40 && lit.0 < 100, "expected diffuse illumination, got {lit:?}");
         assert_eq!(lit.0, lit.1);
         assert_eq!(lit.1, lit.2);
+    }
+
+    #[test]
+    fn set_state_controls_depth_cull_and_write_mask() {
+        let mut vpu = new_vpu();
+        let tri = |z: f32, rgba: u32, ccw: bool| {
+            let pts = if ccw { [[-0.5f32, -0.5f32], [0.5, -0.5], [-0.5, 0.5]] } else { [[-0.5f32, -0.5f32], [-0.5, 0.5], [0.5, -0.5]] };
+            let mut p = Vec::new();
+            for [x, y] in pts {
+                p.extend([x.to_bits(), y.to_bits(), z.to_bits(), rgba]);
+            }
+            p
+        };
+        send(&mut vpu, 0x14, &tri(0.5, 0xff00_00ff, true));
+        send(&mut vpu, 0x14, &tri(0.7, 0x00ff_00ff, true)); // behind: LESS fails
+        assert_eq!(vpu.pixel(120, 150), (255, 0, 0, 255));
+        send(&mut vpu, 0x01, &[4, 6]); // ALWAYS
+        send(&mut vpu, 0x01, &[6, 0b1010]); // G and A only
+        send(&mut vpu, 0x14, &tri(0.7, 0x00ff_0080, true));
+        assert_eq!(vpu.pixel(120, 150), (255, 255, 0, 128));
+        send(&mut vpu, 0x01, &[6, 0xf]);
+        send(&mut vpu, 0x01, &[2, 1]); // cull back faces (clockwise in NDC)
+        send(&mut vpu, 0x14, &tri(0.1, 0x0000_ffff, false));
+        assert_eq!(vpu.pixel(120, 150), (255, 255, 0, 128));
+        send(&mut vpu, 0x14, &tri(0.1, 0x0000_ffff, true));
+        assert_eq!(vpu.pixel(120, 150), (0, 0, 255, 255));
+        assert!(!command_error(&mut vpu));
+        send(&mut vpu, 0x01, &[4, 7]);
+        assert!(command_error(&mut vpu));
+    }
+
+    // ---- v2 ------------------------------------------------------------------
+
+    fn upload(vpu: &mut Vpu, id: u32, stage: u32, code: &[[u32; 4]]) {
+        let mut p = vec![id, stage, code.len() as u32];
+        p.extend(code.iter().flatten());
+        send(vpu, 0x20, &p);
+    }
+
+    const O0: (Bank, u8, u8) = (Bank::Output, 0, 0xf);
+
+    /// VS: o0 = v0 (clip position), o1 = v1. FS: o0 = v1.
+    fn passthrough(vpu: &mut Vpu) {
+        upload(vpu, 1, 0, &[
+            encode(Op::Mov, O0, false, 0, &[src(Bank::Input, 0)]),
+            encode(Op::Mov, (Bank::Output, 1, 0xf), false, 0, &[src(Bank::Input, 1)]),
+        ]);
+        upload(vpu, 2, 1, &[encode(Op::Mov, O0, false, 0, &[src(Bank::Input, 1)])]);
+        send(vpu, 0x21, &[1, 2]);
+        // stride 32: position F32x4 at 0, colour F32x4 at 16
+        send(vpu, 0x23, &[32, 2, 0, 0x40, 0, 1, 0x40, 16]);
+        assert!(!command_error(vpu));
+    }
+
+    fn put_vertices(vpu: &Vpu, base: usize, vertices: &[[f32; 8]]) {
+        let mut vram = vpu.vram.borrow_mut();
+        for (i, v) in vertices.iter().enumerate() {
+            for (k, f) in v.iter().enumerate() {
+                let at = base + i * 32 + k * 4;
+                vram[at..at + 4].copy_from_slice(&f.to_be_bytes());
+            }
+        }
+    }
+
+    #[test]
+    fn draw_v2_runs_the_programs() {
+        let mut vpu = new_vpu();
+        passthrough(&mut vpu);
+        put_vertices(&vpu, 0x70_0000, &[
+            [-1.0, 1.0, 0.5, 1.0, 1.0, 0.0, 0.0, 1.0],
+            [1.0, 1.0, 0.5, 1.0, 1.0, 0.0, 0.0, 1.0],
+            [-1.0, -1.0, 0.5, 1.0, 1.0, 0.0, 0.0, 1.0],
+            [1.0, -1.0, 0.5, 1.0, 1.0, 0.0, 0.0, 1.0],
+        ]);
+        send(&mut vpu, 0x25, &[0x70_0000, 4, NO_ID, 0, 1]); // strip: full screen
+        assert!(!command_error(&mut vpu));
+        for (x, y) in [(0, 0), (319, 0), (0, 239), (319, 239), (160, 120)] {
+            assert_eq!(vpu.pixel(x, y), (255, 0, 0, 255), "({x},{y})");
+        }
+        assert_eq!(f32::from_bits(vpu.target.depth_bits(&vpu.vram.borrow(), 5, 5)), 0.5);
+    }
+
+    #[test]
+    fn draw_v2_rejects_bad_draws_without_drawing() {
+        let mut vpu = new_vpu();
+        send(&mut vpu, 0x25, &[0x70_0000, 3, NO_ID, 0, 0]);
+        assert!(command_error(&mut vpu)); // no programs
+        passthrough(&mut vpu);
+        // index out of range
+        vpu.vram.borrow_mut()[0x71_0000..0x71_0006].copy_from_slice(&[0, 0, 0, 1, 0, 3]);
+        send(&mut vpu, 0x25, &[0x70_0000, 3, 0x71_0000, 3, 0]);
+        assert!(command_error(&mut vpu));
+        send(&mut vpu, 0x25, &[0x70_0000, 4, NO_ID, 0, 0]); // 4 is not a list
+        assert!(command_error(&mut vpu));
+        send(&mut vpu, 0x25, &[0x7f_fff0, 3, NO_ID, 0, 0]); // past VRAM
+        assert!(command_error(&mut vpu));
+        send(&mut vpu, 0x21, &[2, 1]); // stages swapped
+        assert!(command_error(&mut vpu));
+        assert_eq!(vpu.pixel(160, 120), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn indexed_fan_with_perspective_correct_varyings() {
+        let mut vpu = new_vpu();
+        passthrough(&mut vpu);
+        // A quad whose right edge is 3x farther: colour red at w=1, blue at w=3.
+        put_vertices(&vpu, 0x70_0000, &[
+            [-1.0, -1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0],
+            [3.0, -3.0, 0.0, 3.0, 0.0, 0.0, 1.0, 1.0],
+            [3.0, 3.0, 0.0, 3.0, 0.0, 0.0, 1.0, 1.0],
+            [-1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0],
+        ]);
+        let idx: [u8; 8] = [0, 0, 0, 1, 0, 2, 0, 3];
+        vpu.vram.borrow_mut()[0x71_0000..0x71_0008].copy_from_slice(&idx);
+        send(&mut vpu, 0x25, &[0x70_0000, 4, 0x71_0000, 4, 2]);
+        assert!(!command_error(&mut vpu));
+        // Screen-space middle (x=160) is at 1/w = (1 + 1/3)/2 = 2/3, so the
+        // perspective-correct red weight is (1/2) / (2/3) = 0.75.
+        let (r, _, b, _) = vpu.pixel(160, 120);
+        assert!((180..=200).contains(&r) && (55..=75).contains(&b), "{r} {b}");
+    }
+
+    #[test]
+    fn blending_and_texture_sampler_in_v2() {
+        let mut vpu = new_vpu();
+        // 1x1 RGBA8888 texture in VRAM.
+        vpu.vram.borrow_mut()[0x72_0000..0x72_0004].copy_from_slice(&[0, 0, 255, 128]);
+        send(&mut vpu, 0x26, &[9, 0x72_0000, 1, 1, 1, 1]);
+        send(&mut vpu, 0x24, &[2, 9, 0]);
+        upload(&mut vpu, 1, 0, &[
+            encode(Op::Mov, O0, false, 0, &[src(Bank::Input, 0)]),
+            encode(Op::Mov, (Bank::Output, 1, 0xf), false, 0, &[src(Bank::Input, 1)]),
+        ]);
+        upload(&mut vpu, 3, 1, &[encode(Op::Tex, O0, false, 2, &[src(Bank::Input, 1)])]);
+        send(&mut vpu, 0x21, &[1, 3]);
+        send(&mut vpu, 0x23, &[32, 2, 0, 0x40, 0, 1, 0x40, 16]);
+        assert!(!command_error(&mut vpu));
+        put_vertices(&vpu, 0x70_0000, &[
+            [-1.0, 1.0, 0.5, 1.0, 0.5, 0.5, 0.0, 1.0],
+            [3.0, 1.0, 0.5, 1.0, 0.5, 0.5, 0.0, 1.0],
+            [-1.0, -3.0, 0.5, 1.0, 0.5, 0.5, 0.0, 1.0],
+        ]);
+        send(&mut vpu, 0x04, &[1, 0xff00_00ff, 0]);
+        send(&mut vpu, 0x27, &[1, 0x076, 0x001, 0]); // src alpha / 1 - src alpha; alpha = ONE*src + ZERO
+        send(&mut vpu, 0x25, &[0x70_0000, 3, NO_ID, 0, 0]);
+        assert!(!command_error(&mut vpu));
+        let (r, g, b, a) = vpu.pixel(10, 10);
+        let [er, _, eb] = rgb555_dither([127, 0, 128], 10, 10);
+        assert_eq!((r, g, b, a), (er, 0, eb, 128));
+        // An unbound sampler makes the draw an error.
+        send(&mut vpu, 0x24, &[2, NO_ID, 0]);
+        send(&mut vpu, 0x25, &[0x70_0000, 3, NO_ID, 0, 0]);
+        assert!(command_error(&mut vpu));
+    }
+
+    #[test]
+    fn fs_depth_output_and_kill() {
+        let mut vpu = new_vpu();
+        upload(&mut vpu, 1, 0, &[
+            encode(Op::Mov, O0, false, 0, &[src(Bank::Input, 0)]),
+            encode(Op::Mov, (Bank::Output, 1, 0xf), false, 0, &[src(Bank::Input, 1)]),
+        ]);
+        // o0 = v1; o1.x = 0.25; KIL when v0.x - 100 < 0 (left part of the screen)
+        let mut consts = vec![1, 0, 2];
+        for v in [[0.25f32, 0.0, 0.0, 0.0], [-100.0, 0.0, 0.0, 0.0]] {
+            consts.extend(v.map(f32::to_bits));
+        }
+        send(&mut vpu, 0x22, &consts);
+        upload(&mut vpu, 2, 1, &[
+            encode(Op::Add, (Bank::Temp, 0, 0xf), false, 0, &[src_swizzle(Bank::Input, 0, [0, 0, 0, 0]), src_swizzle(Bank::Const, 1, [0, 0, 0, 0])]),
+            encode(Op::Kil, (Bank::Input, 0, 0), false, 0, &[src(Bank::Temp, 0)]),
+            encode(Op::Mov, O0, false, 0, &[src(Bank::Input, 1)]),
+            encode(Op::Mov, (Bank::Output, 1, 1), false, 0, &[src(Bank::Const, 0)]),
+        ]);
+        send(&mut vpu, 0x21, &[1, 2]);
+        send(&mut vpu, 0x23, &[32, 2, 0, 0x40, 0, 1, 0x40, 16]);
+        put_vertices(&vpu, 0x70_0000, &[
+            [-1.0, 1.0, 0.9, 1.0, 0.0, 1.0, 0.0, 1.0],
+            [3.0, 1.0, 0.9, 1.0, 0.0, 1.0, 0.0, 1.0],
+            [-1.0, -3.0, 0.9, 1.0, 0.0, 1.0, 0.0, 1.0],
+        ]);
+        send(&mut vpu, 0x25, &[0x70_0000, 3, NO_ID, 0, 0]);
+        assert!(!command_error(&mut vpu));
+        assert_eq!(vpu.pixel(50, 10), (0, 0, 0, 0));
+        assert_eq!(vpu.pixel(150, 10), (0, 255, 0, 255));
+        assert_eq!(f32::from_bits(vpu.target.depth_bits(&vpu.vram.borrow(), 150, 10)), 0.25);
+    }
+
+    #[test]
+    fn vpu_gpu_config_option() {
+        assert_eq!(gpu_from_yaml("").unwrap(), None);
+        assert_eq!(gpu_from_yaml("vpu:\n  gpu: true\n").unwrap(), Some(true));
+        assert_eq!(gpu_from_yaml("vpu:\n  gpu: false\n").unwrap(), Some(false));
+        assert_eq!(gpu_from_yaml("vpu:\n  gpu: wgsl\n").unwrap(), Some(true));
+        assert_eq!(gpu_from_yaml("vpu:\n  gpu: cpu\n").unwrap(), Some(false));
+        assert!(gpu_from_yaml("vpu:\n  gpu: 1\n").is_err());
+        assert!(gpu_from_yaml("vpu: [\n").is_err());
+    }
+
+    #[test]
+    fn soft_reset_state_and_limits() {
+        let mut vpu = new_vpu();
+        passthrough(&mut vpu);
+        send(&mut vpu, 0x01, &[6, 1]);
+        vpu.reset_state();
+        assert_eq!(vpu.rop.write_mask, 0xf);
+        assert_eq!((vpu.vs_id, vpu.fs_id), (NO_ID, NO_ID));
+        assert!(vpu.shaders.contains_key(&1));
+        assert_eq!(VPU_LIMITS, 0x2010_2004);
+    }
+
+    /// The approximate GPU path must render the same scene as the reference
+    /// pipeline (a few ULP of colour difference are allowed). Skipped when no
+    /// GPU adapter is available; a skip is not a pass.
+    #[test]
+    fn gpu_path_draws_the_v2_scene() {
+        if !wgsl::available() {
+            eprintln!("skipping GPU path test: no adapter");
+            return;
+        }
+        let _gpu = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let vertices = [
+            [-1.0, 1.0, 0.5, 1.0, 1.0, 0.0, 0.0, 1.0],
+            [1.0, 1.0, 0.5, 1.0, 1.0, 0.0, 0.0, 1.0],
+            [-1.0, -1.0, 0.5, 1.0, 1.0, 0.0, 0.0, 1.0],
+            [1.0, -1.0, 0.5, 1.0, 1.0, 0.0, 0.0, 1.0],
+        ];
+        let mut cpu = new_vpu();
+        passthrough(&mut cpu);
+        put_vertices(&cpu, 0x70_0000, &vertices);
+        send(&mut cpu, 0x25, &[0x70_0000, 4, NO_ID, 0, 1]);
+        assert!(!command_error(&mut cpu));
+
+        let mut gpu = new_vpu();
+        gpu.set_gpu(true);
+        passthrough(&mut gpu);
+        put_vertices(&gpu, 0x70_0000, &vertices);
+        let before = wgsl::draws();
+        send(&mut gpu, 0x25, &[0x70_0000, 4, NO_ID, 0, 1]);
+        assert!(!command_error(&mut gpu));
+        assert!(wgsl::draws() > before, "GPU path was not used");
+
+        for y in [0, 119, 239] {
+            for x in [0, 159, 319] {
+                let (r, g, b, a) = cpu.pixel(x, y);
+                let (gr, gg, gb, ga) = gpu.pixel(x, y);
+                assert_eq!(a, ga, "({x},{y})");
+                for (want, got) in [(r, gr), (g, gg), (b, gb)] {
+                    assert!((i32::from(want) - i32::from(got)).abs() <= 1, "({x},{y}) {want} vs {got}");
+                }
+            }
+        }
+        let depth = |v: &Vpu| f32::from_bits(v.target.depth_bits(&v.vram.borrow(), 5, 5));
+        assert!((depth(&cpu) - depth(&gpu)).abs() < 1.0e-6);
+    }
+
+    fn textured_scene(vpu: &mut Vpu, vertices: &[[f32; 8]]) {
+        upload(vpu, 1, 0, &[
+            encode(Op::Mov, O0, false, 0, &[src(Bank::Input, 0)]),
+            encode(Op::Mov, (Bank::Output, 2, 0xf), false, 0, &[src(Bank::Input, 2)]),
+        ]);
+        upload(vpu, 2, 1, &[encode(Op::Tex, O0, false, 0, &[src(Bank::Input, 2)])]);
+        send(vpu, 0x21, &[1, 2]);
+        send(vpu, 0x23, &[32, 2, 0, 0x40, 0, 2, 0x40, 16]);
+        send(vpu, 0x03, &[0x60_0000, 0x61_0000, 16, 16, 64, 64]);
+        send(vpu, 0x26, &[5, 0x70_8000, 1, 2, 2, 1]);
+        send(vpu, 0x24, &[0, 5, 0x05]); // CLAMP, nearest
+        put_vertices(vpu, 0x70_0000, vertices);
+        {
+            let texels: [[u8; 4]; 4] = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 0, 255]];
+            let mut vram = vpu.vram.borrow_mut();
+            for (i, texel) in texels.iter().enumerate() {
+                vram[0x70_8000 + i * 4..0x70_8000 + i * 4 + 4].copy_from_slice(texel);
+            }
+        }
+        send(vpu, 0x25, &[0x70_0000, 4, NO_ID, 0, 1]);
+        assert!(!command_error(vpu));
+    }
+
+    #[test]
+    fn gpu_path_samples_textures() {
+        if !wgsl::available() {
+            eprintln!("skipping GPU path test: no adapter");
+            return;
+        }
+        let _gpu = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let vertices = [
+            [-1.0, 1.0, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0],
+            [1.0, 1.0, 0.5, 1.0, 1.0, 0.0, 0.0, 0.0],
+            [-1.0, -1.0, 0.5, 1.0, 0.0, 1.0, 0.0, 0.0],
+            [1.0, -1.0, 0.5, 1.0, 1.0, 1.0, 0.0, 0.0],
+        ];
+        let mut cpu = new_vpu();
+        textured_scene(&mut cpu, &vertices);
+        let mut gpu = new_vpu();
+        gpu.set_gpu(true);
+        let before = wgsl::draws();
+        textured_scene(&mut gpu, &vertices);
+        assert!(wgsl::draws() > before, "GPU path was not used");
+        let read = |v: &Vpu, x: usize, y: usize| {
+            let i = v.target.color_offset(x, y);
+            let vram = v.vram.borrow();
+            (vram[i], vram[i + 1], vram[i + 2], vram[i + 3])
+        };
+        for y in 0..16 {
+            for x in 0..16 {
+                let (r, g, b, a) = read(&cpu, x, y);
+                let (gr, gg, gb, ga) = read(&gpu, x, y);
+                assert_eq!(a, ga, "({x},{y})");
+                for (want, got) in [(r, gr), (g, gg), (b, gb)] {
+                    assert!((i32::from(want) - i32::from(got)).abs() <= 1, "({x},{y}) {want} vs {got}");
+                }
+            }
+        }
     }
 }

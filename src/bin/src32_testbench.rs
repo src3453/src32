@@ -372,6 +372,11 @@ fn main() {
     let gpu_timing = cpt32::devices::gpu_timing::gpu_timing_from_config(Path::new("config.yaml"))
         .expect("Invalid gpu_timing configuration");
     let vdp = cpt32::devices::vdp::vdp::connect_vdp_with_timing(&mut bus, vram_size, gpu_timing);
+    if let Some(gpu) = cpt32::devices::vpu::vpu::gpu_from_config(Path::new("config.yaml"))
+        .expect("Invalid VPU configuration")
+    {
+        vdp.borrow().set_vpu_gpu(gpu);
+    }
     connect_idc_from_config(&mut bus).expect("Invalid disk configuration");
     cpt32::devices::expansion::load_expansion_cards(Path::new("config.yaml"), &mut bus)
         .expect("Invalid expansion-card configuration");

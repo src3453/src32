@@ -1,0 +1,734 @@
+//! VPU v2 shader programs (doc/spec_VPU.md §11): decoding, the static check of
+//! `SHADER_UPLOAD`, and the reference interpreter. The interpreter runs four
+//! lanes at once (a 2x2 pixel quad for the FS, up to four vertices for the VS)
+//! so texture LOD can use the differences between neighbouring lanes.
+
+use super::fmath;
+
+pub const LANES: usize = 4;
+/// Four components, each holding every lane.
+pub type Reg = [[f32; LANES]; 4];
+
+pub const VS_MAX_INSTRUCTIONS: usize = 128;
+pub const FS_MAX_INSTRUCTIONS: usize = 64;
+pub const FS_MAX_TEX: usize = 8;
+pub const CONSTANTS: usize = 256;
+pub const SAMPLERS: usize = 4;
+pub const VARYINGS: usize = 8;
+pub const ATTRIBUTES: usize = 16;
+const TEMPS: usize = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Vertex,
+    Fragment,
+}
+
+/// FS arithmetic precision (`SHADER_UPLOAD` stage word bits 7:4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Precision {
+    Fp32,
+    Fp16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Op {
+    Nop = 0x00,
+    Mov = 0x01,
+    Add = 0x02,
+    Mul = 0x03,
+    Mad = 0x04,
+    Dp3 = 0x05,
+    Dp4 = 0x06,
+    Min = 0x07,
+    Max = 0x08,
+    Slt = 0x09,
+    Sge = 0x0a,
+    Cmp = 0x0b,
+    Frc = 0x0c,
+    Flr = 0x0d,
+    Rcp = 0x0e,
+    Rsq = 0x0f,
+    Ex2 = 0x10,
+    Lg2 = 0x11,
+    Tex = 0x20,
+    Kil = 0x21,
+    Txb = 0x22,
+    Txl = 0x23,
+    End = 0x3f,
+}
+
+impl Op {
+    fn decode(byte: u8) -> Option<Self> {
+        use Op::*;
+        Some(match byte {
+            0x00 => Nop,
+            0x01 => Mov,
+            0x02 => Add,
+            0x03 => Mul,
+            0x04 => Mad,
+            0x05 => Dp3,
+            0x06 => Dp4,
+            0x07 => Min,
+            0x08 => Max,
+            0x09 => Slt,
+            0x0a => Sge,
+            0x0b => Cmp,
+            0x0c => Frc,
+            0x0d => Flr,
+            0x0e => Rcp,
+            0x0f => Rsq,
+            0x10 => Ex2,
+            0x11 => Lg2,
+            0x20 => Tex,
+            0x21 => Kil,
+            0x22 => Txb,
+            0x23 => Txl,
+            0x3f => End,
+            _ => return None,
+        })
+    }
+
+    /// Number of source operands.
+    pub(crate) fn sources(self) -> usize {
+        use Op::*;
+        match self {
+            Nop | End => 0,
+            Mov | Frc | Flr | Rcp | Rsq | Ex2 | Lg2 | Tex | Kil | Txb | Txl => 1,
+            Mad | Cmp => 3,
+            _ => 2,
+        }
+    }
+
+    fn has_dst(self) -> bool {
+        !matches!(self, Op::Nop | Op::End | Op::Kil)
+    }
+
+    pub fn is_texture(self) -> bool {
+        matches!(self, Op::Tex | Op::Txb | Op::Txl)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bank {
+    Input = 0,
+    Const = 1,
+    Temp = 2,
+    Output = 3,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Src {
+    pub bank: Bank,
+    pub index: u8,
+    pub swizzle: [u8; 4],
+    pub negate: bool,
+    pub abs: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Instr {
+    pub op: Op,
+    pub dst_bank: Bank,
+    pub dst_index: u8,
+    /// bit 0 = x ... bit 3 = w (the encoding stores x in bit 3).
+    pub mask: u8,
+    pub saturate: bool,
+    pub sampler: u8,
+    pub src: [Src; 3],
+}
+
+#[derive(Clone, Debug)]
+pub struct Program {
+    pub stage: Stage,
+    pub precision: Precision,
+    pub code: Vec<Instr>,
+    /// FS writes `o1` (depth).
+    pub writes_depth: bool,
+    pub kills: bool,
+    /// Input registers the program reads (bit n = `vn`).
+    pub inputs_read: u16,
+    /// Output registers the program writes (bit n = `on`).
+    pub outputs_written: u16,
+    /// Sampler units the program uses (bit n = unit n).
+    pub samplers_used: u8,
+}
+
+fn bank(bits: u32) -> Bank {
+    match bits & 3 {
+        0 => Bank::Input,
+        1 => Bank::Const,
+        2 => Bank::Temp,
+        _ => Bank::Output,
+    }
+}
+
+fn decode_src(word: u32) -> Option<Src> {
+    if word & 0xfff != 0 {
+        return None;
+    }
+    let sw = (word >> 14) & 0xff;
+    Some(Src {
+        bank: bank(word >> 30),
+        index: ((word >> 22) & 0xff) as u8,
+        swizzle: [(sw >> 6) as u8 & 3, (sw >> 4) as u8 & 3, (sw >> 2) as u8 & 3, sw as u8 & 3],
+        negate: word & (1 << 13) != 0,
+        abs: word & (1 << 12) != 0,
+    })
+}
+
+/// Decodes and statically checks a program (`SHADER_UPLOAD`). `stage_word` is
+/// bits 3:0 stage, bits 7:4 precision, other bits zero. Any violation rejects
+/// the whole program (spec §11.3).
+pub fn decode(stage_word: u32, words: &[u32]) -> Result<Program, &'static str> {
+    if stage_word & !0xff != 0 {
+        return Err("reserved stage bits");
+    }
+    let stage = match stage_word & 0xf {
+        0 => Stage::Vertex,
+        1 => Stage::Fragment,
+        _ => return Err("stage"),
+    };
+    let precision = match (stage_word >> 4) & 0xf {
+        0 => Precision::Fp32,
+        1 if stage == Stage::Fragment => Precision::Fp16,
+        _ => return Err("precision"),
+    };
+    if words.is_empty() || words.len() % 4 != 0 {
+        return Err("length");
+    }
+    let count = words.len() / 4;
+    let (limit, inputs, outputs) = match stage {
+        Stage::Vertex => (VS_MAX_INSTRUCTIONS, ATTRIBUTES, 1 + VARYINGS),
+        Stage::Fragment => (FS_MAX_INSTRUCTIONS, 1 + VARYINGS, 2),
+    };
+    if count > limit {
+        return Err("too many instructions");
+    }
+    let mut program = Program {
+        stage,
+        precision,
+        code: Vec::with_capacity(count),
+        writes_depth: false,
+        kills: false,
+        inputs_read: 0,
+        outputs_written: 0,
+        samplers_used: 0,
+    };
+    let mut o0_mask = 0u8;
+    let mut tex = 0;
+    for (n, w) in words.chunks_exact(4).enumerate() {
+        let op = Op::decode((w[0] >> 24) as u8).ok_or("opcode")?;
+        if op == Op::End && n != count - 1 {
+            return Err("END must be last");
+        }
+        if w[0] & 0x1f != 0 {
+            return Err("reserved bits");
+        }
+        let fragment_only = op.is_texture() || op == Op::Kil;
+        if fragment_only && stage != Stage::Fragment {
+            return Err("FS-only instruction");
+        }
+        let sampler = ((w[0] >> 5) & 0xf) as u8;
+        if op.is_texture() {
+            if sampler as usize >= SAMPLERS {
+                return Err("sampler");
+            }
+            tex += 1;
+            program.samplers_used |= 1 << sampler;
+        } else if sampler != 0 {
+            return Err("sampler field");
+        }
+        let dst_bank = bank(w[0] >> 22);
+        let dst_index = ((w[0] >> 14) & 0xff) as u8;
+        let enc_mask = ((w[0] >> 10) & 0xf) as u8;
+        let mask = (enc_mask >> 3 & 1) | (enc_mask >> 1 & 2) | (enc_mask << 1 & 4) | (enc_mask << 3 & 8);
+        let saturate = w[0] & (1 << 9) != 0;
+        if op.has_dst() {
+            match dst_bank {
+                Bank::Temp if (dst_index as usize) < TEMPS => {}
+                Bank::Output if (dst_index as usize) < outputs => {
+                    program.outputs_written |= 1 << dst_index;
+                    if dst_index == 0 {
+                        o0_mask |= mask;
+                    }
+                    if stage == Stage::Fragment && dst_index == 1 {
+                        program.writes_depth = true;
+                    }
+                }
+                _ => return Err("destination"),
+            }
+        } else if w[0] & 0x00ff_ffe0 != 0 {
+            return Err("destination of a no-destination op");
+        }
+        let mut src = [Src { bank: Bank::Input, index: 0, swizzle: [0; 4], negate: false, abs: false }; 3];
+        for k in 0..3 {
+            if k >= op.sources() {
+                if w[1 + k] != 0 {
+                    return Err("unused source");
+                }
+                continue;
+            }
+            let s = decode_src(w[1 + k]).ok_or("source reserved bits")?;
+            let ok = match s.bank {
+                Bank::Input => (s.index as usize) < inputs,
+                Bank::Const => true,
+                Bank::Temp => (s.index as usize) < TEMPS,
+                Bank::Output => false,
+            };
+            if !ok {
+                return Err("source register");
+            }
+            if s.bank == Bank::Input {
+                program.inputs_read |= 1 << s.index;
+            }
+            src[k] = s;
+        }
+        if op == Op::Kil {
+            program.kills = true;
+        }
+        program.code.push(Instr { op, dst_bank, dst_index, mask, saturate, sampler, src });
+    }
+    if tex > FS_MAX_TEX {
+        return Err("too many texture instructions");
+    }
+    if o0_mask != 0xf {
+        return Err("o0 not fully written");
+    }
+    Ok(program)
+}
+
+/// How a texture instruction picks its level of detail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LodMode {
+    /// From the quad's coordinate differences (TEX), plus `bias` per lane (TXB).
+    Auto,
+    Bias,
+    /// `s0.w` per lane (TXL).
+    Explicit,
+}
+
+/// Texture sampling for the FS (implemented by the pipeline).
+pub trait Sampling {
+    /// Sample unit `unit` at `coords` (component x lane) for the lanes in `live`.
+    fn sample(&self, unit: usize, coords: &Reg, lod: LodMode) -> Reg;
+}
+
+/// Lane state of one invocation group.
+pub struct Machine<'a> {
+    pub program: &'a Program,
+    pub constants: &'a [[f32; 4]; CONSTANTS],
+    pub inputs: [Reg; ATTRIBUTES],
+    pub outputs: [Reg; 1 + VARYINGS],
+    temps: [Reg; TEMPS],
+    /// Lanes discarded by KIL.
+    pub killed: [bool; LANES],
+}
+
+const ZERO: Reg = [[0.0; LANES]; 4];
+
+impl<'a> Machine<'a> {
+    pub fn new(program: &'a Program, constants: &'a [[f32; 4]; CONSTANTS]) -> Self {
+        Self {
+            program,
+            constants,
+            inputs: [ZERO; ATTRIBUTES],
+            outputs: [ZERO; 1 + VARYINGS],
+            temps: [ZERO; TEMPS],
+            killed: [false; LANES],
+        }
+    }
+
+    fn fp16(&self) -> bool {
+        self.program.precision == Precision::Fp16
+    }
+
+    fn read(&self, s: &Src) -> Reg {
+        let mut out = ZERO;
+        for c in 0..4 {
+            let from = s.swizzle[c] as usize;
+            for lane in 0..LANES {
+                let mut v = match s.bank {
+                    Bank::Input => self.inputs[s.index as usize][from][lane],
+                    Bank::Const => self.constants[s.index as usize][from],
+                    Bank::Temp => self.temps[s.index as usize][from][lane],
+                    Bank::Output => 0.0,
+                };
+                v = fmath::ftz(v);
+                if self.fp16() && s.bank != Bank::Temp {
+                    v = fmath::round_f16(v);
+                }
+                if s.abs {
+                    v = v.abs();
+                }
+                if s.negate {
+                    v = -v;
+                }
+                out[c][lane] = v;
+            }
+        }
+        out
+    }
+
+    fn write(&mut self, i: &Instr, value: Reg) {
+        let fp16 = self.fp16();
+        let dst = match i.dst_bank {
+            Bank::Temp => &mut self.temps[i.dst_index as usize],
+            _ => &mut self.outputs[i.dst_index as usize],
+        };
+        for c in 0..4 {
+            if i.mask & (1 << c) == 0 {
+                continue;
+            }
+            for lane in 0..LANES {
+                let mut v = fmath::ftz(value[c][lane]);
+                if i.saturate {
+                    v = fmath::saturate(v);
+                }
+                if fp16 {
+                    v = fmath::round_f16(v);
+                }
+                dst[c][lane] = v;
+            }
+        }
+    }
+
+    /// Run the program to completion. `sampling` is used by FS texture instructions.
+    pub fn run(&mut self, sampling: Option<&dyn Sampling>) {
+        let program = self.program;
+        for i in &program.code {
+            let a = |m: &Self| m.read(&i.src[0]);
+            let map1 = |m: &Self, f: &dyn Fn(f32) -> f32| {
+                let s = a(m);
+                let mut r = ZERO;
+                for c in 0..4 {
+                    for l in 0..LANES {
+                        r[c][l] = f(s[c][l]);
+                    }
+                }
+                r
+            };
+            let map2 = |m: &Self, f: &dyn Fn(f32, f32) -> f32| {
+                let (s, t) = (m.read(&i.src[0]), m.read(&i.src[1]));
+                let mut r = ZERO;
+                for c in 0..4 {
+                    for l in 0..LANES {
+                        r[c][l] = f(s[c][l], t[c][l]);
+                    }
+                }
+                r
+            };
+            let scalar = |m: &Self, f: &dyn Fn(f32) -> f32| {
+                let s = a(m);
+                let mut r = ZERO;
+                for l in 0..LANES {
+                    let v = f(s[0][l]);
+                    for c in 0..4 {
+                        r[c][l] = v;
+                    }
+                }
+                r
+            };
+            let value = match i.op {
+                Op::Nop => continue,
+                Op::End => break,
+                Op::Mov => a(self),
+                Op::Add => map2(self, &fmath::add),
+                Op::Mul => map2(self, &fmath::mul),
+                Op::Mad => {
+                    let (s, t, u) = (self.read(&i.src[0]), self.read(&i.src[1]), self.read(&i.src[2]));
+                    let mut r = ZERO;
+                    for c in 0..4 {
+                        for l in 0..LANES {
+                            r[c][l] = fmath::mad(s[c][l], t[c][l], u[c][l]);
+                        }
+                    }
+                    r
+                }
+                Op::Dp3 | Op::Dp4 => {
+                    let (s, t) = (self.read(&i.src[0]), self.read(&i.src[1]));
+                    let mut r = ZERO;
+                    for l in 0..LANES {
+                        let v = if i.op == Op::Dp3 {
+                            fmath::dot3([s[0][l], s[1][l], s[2][l]], [t[0][l], t[1][l], t[2][l]])
+                        } else {
+                            fmath::dot4(
+                                [s[0][l], s[1][l], s[2][l], s[3][l]],
+                                [t[0][l], t[1][l], t[2][l], t[3][l]],
+                            )
+                        };
+                        for c in 0..4 {
+                            r[c][l] = v;
+                        }
+                    }
+                    r
+                }
+                Op::Min => map2(self, &fmath::min),
+                Op::Max => map2(self, &fmath::max),
+                Op::Slt => map2(self, &|x, y| if x < y { 1.0 } else { 0.0 }),
+                Op::Sge => map2(self, &|x, y| if x >= y { 1.0 } else { 0.0 }),
+                Op::Cmp => {
+                    let (s, t, u) = (self.read(&i.src[0]), self.read(&i.src[1]), self.read(&i.src[2]));
+                    let mut r = ZERO;
+                    for c in 0..4 {
+                        for l in 0..LANES {
+                            r[c][l] = if s[c][l] < 0.0 { t[c][l] } else { u[c][l] };
+                        }
+                    }
+                    r
+                }
+                Op::Frc => map1(self, &|x| fmath::sub(x, x.floor())),
+                Op::Flr => map1(self, &|x| x.floor()),
+                Op::Rcp => scalar(self, &fmath::rcp),
+                Op::Rsq => scalar(self, &fmath::rsq),
+                Op::Ex2 => scalar(self, &fmath::ex2),
+                Op::Lg2 => scalar(self, &fmath::lg2),
+                Op::Kil => {
+                    let s = a(self);
+                    for l in 0..LANES {
+                        if (0..4).any(|c| s[c][l] < 0.0) {
+                            self.killed[l] = true;
+                        }
+                    }
+                    continue;
+                }
+                Op::Tex | Op::Txb | Op::Txl => {
+                    let coords = a(self);
+                    let lod = match i.op {
+                        Op::Tex => LodMode::Auto,
+                        Op::Txb => LodMode::Bias,
+                        _ => LodMode::Explicit,
+                    };
+                    match sampling {
+                        Some(s) => s.sample(i.sampler as usize, &coords, lod),
+                        None => ZERO,
+                    }
+                }
+            };
+            self.write(i, value);
+        }
+    }
+}
+
+// ---- Encoding helpers (tests, built-in programs) ---------------------------
+
+/// Encodes one instruction. `dst` = (bank, index, xyzw mask with x = bit 0).
+pub fn encode(op: Op, dst: (Bank, u8, u8), saturate: bool, sampler: u8, src: &[u32]) -> [u32; 4] {
+    let m = dst.2;
+    let enc_mask = (m & 1) << 3 | (m & 2) << 1 | (m & 4) >> 1 | (m & 8) >> 3;
+    let mut w = [0u32; 4];
+    w[0] = (op as u32) << 24 | (u32::from(sampler) << 5) | (u32::from(saturate) << 9);
+    if op.has_dst() {
+        w[0] |= (dst.0 as u32) << 22 | u32::from(dst.1) << 14 | u32::from(enc_mask) << 10;
+    }
+    for (k, s) in src.iter().enumerate() {
+        w[1 + k] = *s;
+    }
+    w
+}
+
+/// A source operand word with the identity swizzle.
+pub fn src(bank: Bank, index: u8) -> u32 {
+    src_swizzle(bank, index, [0, 1, 2, 3])
+}
+
+pub fn src_swizzle(bank: Bank, index: u8, swizzle: [u8; 4]) -> u32 {
+    let sw = u32::from(swizzle[0]) << 6 | u32::from(swizzle[1]) << 4 | u32::from(swizzle[2]) << 2 | u32::from(swizzle[3]);
+    (bank as u32) << 30 | u32::from(index) << 22 | sw << 14
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const XYZW: u8 = 0xf;
+
+    fn mov_o0() -> [u32; 4] {
+        encode(Op::Mov, (Bank::Output, 0, XYZW), false, 0, &[src(Bank::Input, 0)])
+    }
+
+    fn words(code: &[[u32; 4]]) -> Vec<u32> {
+        code.iter().flatten().copied().collect()
+    }
+
+    #[test]
+    fn validation_rejects_bad_programs() {
+        assert!(decode(0, &words(&[mov_o0()])).is_ok());
+        assert!(decode(1, &words(&[mov_o0()])).is_ok());
+        // o0 only partly written
+        let partial = encode(Op::Mov, (Bank::Output, 0, 7), false, 0, &[src(Bank::Input, 0)]);
+        assert!(decode(0, &words(&[partial])).is_err());
+        // reserved bit in W0 and in a source
+        let mut bad = mov_o0();
+        bad[0] |= 1;
+        assert!(decode(0, &words(&[bad])).is_err());
+        let mut bad = mov_o0();
+        bad[1] |= 1;
+        assert!(decode(0, &words(&[bad])).is_err());
+        // an unused source must be zero
+        let mut bad = mov_o0();
+        bad[2] = src(Bank::Temp, 0);
+        assert!(decode(0, &words(&[bad])).is_err());
+        // TEX and KIL are FS-only; the sampler must exist
+        let tex = encode(Op::Tex, (Bank::Output, 0, XYZW), false, 3, &[src(Bank::Input, 1)]);
+        assert!(decode(1, &words(&[tex])).is_ok());
+        assert!(decode(0, &words(&[tex])).is_err());
+        let tex4 = encode(Op::Tex, (Bank::Output, 0, XYZW), false, 4, &[src(Bank::Input, 1)]);
+        assert!(decode(1, &words(&[tex4])).is_err());
+        // outputs cannot be read; inputs cannot be written
+        let read_o = encode(Op::Mov, (Bank::Output, 0, XYZW), false, 0, &[src(Bank::Output, 0)]);
+        assert!(decode(0, &words(&[read_o])).is_err());
+        let write_v = encode(Op::Mov, (Bank::Input, 0, XYZW), false, 0, &[src(Bank::Input, 0)]);
+        assert!(decode(0, &words(&[write_v, mov_o0()])).is_err());
+        // FS has v0..v8 and o0..o1; VS has v0..v15 and o0..o8
+        let v9 = encode(Op::Mov, (Bank::Output, 0, XYZW), false, 0, &[src(Bank::Input, 9)]);
+        assert!(decode(0, &words(&[v9])).is_ok());
+        assert!(decode(1, &words(&[v9])).is_err());
+        let o2 = encode(Op::Mov, (Bank::Output, 2, XYZW), false, 0, &[src(Bank::Input, 0)]);
+        assert!(decode(0, &words(&[mov_o0(), o2])).is_ok());
+        assert!(decode(1, &words(&[mov_o0(), o2])).is_err());
+        // limits: 128 VS / 64 FS instructions, 8 texture fetches
+        let nop = encode(Op::Nop, (Bank::Input, 0, 0), false, 0, &[]);
+        let mut long = vec![nop; 127];
+        long.push(mov_o0());
+        assert!(decode(0, &words(&long)).is_ok());
+        long.insert(0, nop);
+        assert!(decode(0, &words(&long)).is_err());
+        assert!(decode(1, &words(&[[nop; 63].as_slice(), &[mov_o0()]].concat())).is_ok());
+        assert!(decode(1, &words(&[[nop; 64].as_slice(), &[mov_o0()]].concat())).is_err());
+        let mut many_tex = vec![tex; 9];
+        assert!(decode(1, &words(&many_tex)).is_err());
+        many_tex.pop();
+        assert!(decode(1, &words(&many_tex)).is_ok());
+        // END only last; FP16 only for the FS
+        let end = encode(Op::End, (Bank::Input, 0, 0), false, 0, &[]);
+        assert!(decode(0, &words(&[mov_o0(), end])).is_ok());
+        assert!(decode(0, &words(&[end, mov_o0()])).is_err());
+        assert!(decode(0x11, &words(&[mov_o0()])).is_ok());
+        assert!(decode(0x10, &words(&[mov_o0()])).is_err());
+        assert!(decode(0x21, &words(&[mov_o0()])).is_err());
+    }
+
+    fn run_vs(code: &[[u32; 4]], input: [f32; 4], consts: &[[f32; 4]; CONSTANTS]) -> [f32; 4] {
+        let program = decode(0, &words(code)).unwrap();
+        let mut m = Machine::new(&program, consts);
+        for c in 0..4 {
+            m.inputs[0][c] = [input[c]; LANES];
+        }
+        m.run(None);
+        std::array::from_fn(|c| m.outputs[0][c][0])
+    }
+
+    #[test]
+    fn swizzle_negate_abs_mask_and_saturate() {
+        let consts = [[0.0; 4]; CONSTANTS];
+        let neg_abs = src_swizzle(Bank::Input, 0, [3, 2, 1, 0]) | 1 << 13 | 1 << 12;
+        let out = run_vs(
+            &[encode(Op::Mov, (Bank::Output, 0, XYZW), false, 0, &[neg_abs])],
+            [1.0, -2.0, 3.0, -4.0],
+            &consts,
+        );
+        assert_eq!(out, [-4.0, -3.0, -2.0, -1.0]);
+        let code = [
+            encode(Op::Mov, (Bank::Output, 0, XYZW), true, 0, &[src(Bank::Input, 0)]),
+            encode(Op::Mov, (Bank::Output, 0, 0b0100), false, 0, &[src(Bank::Const, 7)]),
+        ];
+        let mut consts = [[0.0; 4]; CONSTANTS];
+        consts[7] = [9.0, 9.0, 5.5, 9.0];
+        assert_eq!(run_vs(&code, [-1.0, 0.25, f32::NAN, 7.0], &consts), [0.0, 0.25, 5.5, 1.0]);
+    }
+
+    #[test]
+    fn arithmetic_and_dot_products() {
+        let mut consts = [[0.0; 4]; CONSTANTS];
+        consts[0] = [1.0, 2.0, 3.0, 4.0];
+        let c0 = src(Bank::Const, 0);
+        let v0 = src(Bank::Input, 0);
+        let o = (Bank::Output, 0, XYZW);
+        assert_eq!(run_vs(&[encode(Op::Dp4, o, false, 0, &[v0, c0])], [1.0, 1.0, 1.0, 1.0], &consts), [10.0; 4]);
+        assert_eq!(run_vs(&[encode(Op::Dp3, o, false, 0, &[v0, c0])], [1.0, 1.0, 1.0, 1.0], &consts), [6.0; 4]);
+        assert_eq!(
+            run_vs(&[encode(Op::Mad, o, false, 0, &[v0, c0, c0])], [2.0, 2.0, 2.0, 2.0], &consts),
+            [3.0, 6.0, 9.0, 12.0]
+        );
+        assert_eq!(
+            run_vs(&[encode(Op::Slt, o, false, 0, &[v0, c0])], [0.0, 2.0, f32::NAN, 5.0], &consts),
+            [1.0, 0.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            run_vs(&[encode(Op::Sge, o, false, 0, &[v0, c0])], [0.0, 2.0, f32::NAN, 5.0], &consts),
+            [0.0, 1.0, 0.0, 1.0]
+        );
+        assert_eq!(
+            run_vs(&[encode(Op::Cmp, o, false, 0, &[v0, c0, src(Bank::Const, 1)])], [-1.0, 0.0, -0.0, f32::NAN], &consts),
+            [1.0, 0.0, 0.0, 0.0]
+        );
+        assert_eq!(
+            run_vs(&[encode(Op::Frc, o, false, 0, &[v0])], [1.25, -1.25, 3.0, -0.5], &consts),
+            [0.25, 0.75, 0.0, 0.5]
+        );
+        assert_eq!(run_vs(&[encode(Op::Rcp, o, false, 0, &[v0])], [4.0, 9.0, 9.0, 9.0], &consts), [0.25; 4]);
+        assert_eq!(run_vs(&[encode(Op::Rsq, o, false, 0, &[v0])], [16.0, 9.0, 9.0, 9.0], &consts), [0.25; 4]);
+        assert_eq!(run_vs(&[encode(Op::Ex2, o, false, 0, &[v0])], [-2.0, 9.0, 9.0, 9.0], &consts), [0.25; 4]);
+        assert_eq!(run_vs(&[encode(Op::Lg2, o, false, 0, &[v0])], [0.25, 9.0, 9.0, 9.0], &consts), [-2.0; 4]);
+        // Results and inputs flush denormals.
+        let out = run_vs(&[encode(Op::Mul, o, false, 0, &[v0, v0])], [1.0e-20, -1.0e-20, 1.0e-30, 2.0], &consts);
+        assert_eq!(out.map(f32::to_bits), [0, 0, 0, 4.0f32.to_bits()]);
+    }
+
+    #[test]
+    fn fp16_rounds_inputs_constants_and_results() {
+        let mut consts = [[0.0; 4]; CONSTANTS];
+        consts[0] = [1.0 + 1.0 / 4096.0, 70000.0, 0.0, 0.0];
+        let code = [encode(Op::Mov, (Bank::Output, 0, XYZW), false, 0, &[src(Bank::Const, 0)])];
+        let program = decode(0x11, &words(&code)).unwrap();
+        let mut m = Machine::new(&program, &consts);
+        m.run(None);
+        assert_eq!(m.outputs[0][0][0], 1.0);
+        assert_eq!(m.outputs[0][1][0], f32::INFINITY);
+    }
+
+    /// `tools/vpu/fixtures/sample.hex` is assembled by `vpuasm.py`; the Python
+    /// tests check it is current, this checks the VPU decodes it the same way.
+    #[test]
+    fn decodes_the_assembler_fixture() {
+        let hex = include_str!("../../../tools/vpu/fixtures/sample.hex");
+        let w: Vec<u32> = hex.split_whitespace().map(|x| u32::from_str_radix(x, 16).unwrap()).collect();
+        assert_eq!(w[1] as usize * 4, w.len() - 2);
+        let p = decode(w[0], &w[2..]).unwrap();
+        assert_eq!((p.stage, p.precision), (Stage::Fragment, Precision::Fp16));
+        assert!(p.kills && p.writes_depth);
+        assert_eq!(p.samplers_used, 1 << 3);
+        let mad = encode(
+            Op::Mad,
+            (Bank::Temp, 1, 0b0101),
+            true,
+            0,
+            &[
+                src_swizzle(Bank::Input, 1, [1, 2, 0, 3]) | 1 << 13,
+                src(Bank::Const, 4) | 1 << 12,
+                src(Bank::Temp, 0),
+            ],
+        );
+        assert_eq!(&w[2..6], &mad);
+        assert_eq!(p.code[1].op, Op::Txb);
+        assert_eq!(p.code[1].src[0].swizzle, [0; 4]);
+        assert_eq!(p.code[4].src[0].index, 255);
+    }
+
+    #[test]
+    fn kil_marks_lanes() {
+        let code = [
+            encode(Op::Kil, (Bank::Input, 0, 0), false, 0, &[src(Bank::Input, 1)]),
+            mov_o0(),
+        ];
+        let program = decode(1, &words(&code)).unwrap();
+        assert!(program.kills);
+        let consts = [[0.0; 4]; CONSTANTS];
+        let mut m = Machine::new(&program, &consts);
+        m.inputs[1][2] = [0.0, -1.0, 1.0, -0.0];
+        m.run(None);
+        assert_eq!(m.killed, [false, true, false, false]);
+    }
+}

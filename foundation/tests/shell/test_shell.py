@@ -165,6 +165,55 @@ class ShellTests(unittest.TestCase):
             '/>',
         ])
 
+    def test_diskinfo(self):
+        # §10.3 diskinfo: the format, slot, flags and data-area capacity of
+        # the volume that contains each path (FS_VOLUME_INFO).
+        vol = fs2.Volume(bytearray(self.disk))
+        root_total = fs2.PAYLOAD * (vol.sb['total_blocks'] - vol.sb['data_start'])
+        root_free = fs2.PAYLOAD * len(vol.free_blocks())
+        tmp = fs2.layout(96, 0, 32)  # fs/main.c: TMP_SECTORS, TMP_INODES
+        tmp_total = fs2.PAYLOAD * (96 - tmp['data_start'])
+        root = ['/:', '  format: FS2', '  slot: 0', '  flags: rw',
+                f'  total: {root_total} bytes', f'  used: {root_total - root_free} bytes',
+                f'  free: {root_free} bytes']
+        ram = ['/tmp:', '  format: RAM', '  slot: -', '  flags: rw',
+               f'  total: {tmp_total} bytes', '  used: 0 bytes', f'  free: {tmp_total} bytes']
+
+        def scaled(size):
+            units = ('B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB')
+            unit, divisor = 0, 1
+            while unit + 1 < len(units) and divisor <= size // 1024:
+                divisor, unit = divisor * 1024, unit + 1
+            whole, rest = divmod(size, divisor)
+            if unit == 0:
+                return f'{whole} B'
+            tenths = (rest * 10 + divisor // 2) // divisor
+            if tenths == 10:
+                whole, tenths = whole + 1, 0
+                if whole == 1024 and unit + 1 < len(units):
+                    whole, unit = 1, unit + 1
+            return f'{whole}.{tenths} {units[unit]}' if tenths else f'{whole} {units[unit]}'
+
+        root_scaled = [*root[:4], f'  total: {scaled(root_total)}',
+                       f'  used: {scaled(root_total - root_free)}', f'  free: {scaled(root_free)}']
+        ram_scaled = [*ram[:4], f'  total: {scaled(tmp_total)}', '  used: 0 B',
+                      f'  free: {scaled(tmp_total)}']
+        self.assertEqual(scaled(43180), '42.2 KiB')
+        # A whole 30-row screen per group: these outputs do not fit together.
+        self.assertEqual(self.screen('diskinfo /\\n', 'diskinfo\\n'), BANNER + [
+            '/> diskinfo /', *root_scaled, '/> diskinfo', '.:', *root_scaled[1:], '/>'])
+        self.assertEqual(self.screen('diskinfo /tmp\\n', 'diskinfo /dev\\n'), BANNER + [
+            '/> diskinfo /tmp', *ram_scaled, '/> diskinfo /dev', '/dev:', '  format: virtual',
+            '  slot: -', '  flags: ro', '  capacity: none', '/>'])
+        self.assertEqual(self.screen('diskinfo -u /\\n', 'diskinfo -u /tmp\\n'), BANNER + [
+            '/> diskinfo -u /', *root, '/> diskinfo -u /tmp', *ram, '/>'])
+        self.assertEqual(self.screen('diskinfo nope\\n', 'diskinfo /tmp nope; echo $?\\n',
+                                     'diskinfo -x /\\n'), BANNER + [
+            '/> diskinfo nope', 'diskinfo: nope: not found (-10)',
+            '/> diskinfo /tmp nope; echo $?', *ram_scaled,
+            '', 'diskinfo: nope: not found (-10)', '-10',
+            '/> diskinfo -x /', 'usage: diskinfo [-u] [path...]', '/>'])
+
     def test_quotes_and_variables(self):
         # §3.2, §5.1: values are not split again; '...' expands nothing.
         self.assertEqual(self.screen(

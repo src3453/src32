@@ -535,6 +535,8 @@ It only supports single-precision (32-bit) floating-point operations, and all fl
 - `0x04 (EXTR)`: `FABS rd, rs1`: Floating-point absolute value: `rd = |rs1|`
 - `0x05 (EXTR)`: `FNEG rd, rs1`: Floating-point negation: `rd = -rs1`
 - `0x06 (EXTR)`: `FSQRT rd, rs1`: Floating-point square root: `rd = sqrt(rs1)`
+- `0x07 (EXTR)`: `FFTS rd, rs1`: Floating point to signed integer conversion: `rd = (int32_t)rs1`
+- `0x08 (EXTR)`: `FSTF rd, rs1`: Signed integer to floating point conversion: `rd = (float)rs1`
 
 ## 5. Execution Semantics in Normal Mode
 
