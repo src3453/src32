@@ -1,4 +1,4 @@
-//! WGSL JIT recompiler for VPU v2 shader programs (doc/spec_VPU.md §11).
+//! WGSL JIT recompiler for VPU v2 shader programs (doc/spec_VPU_v2.md).
 //!
 //! This is the approximate GPU path of `doc/plan_VPU_wgsl_recompiler.md`: the
 //! VS and FS programs are translated to WGSL instruction by instruction and
@@ -65,7 +65,7 @@ fn sat4(v: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(sat1(v.x), sat1(v.y), sat1(v.z), sat1(v.w));
 }
 
-// FP16 precision mode (spec §11.4): round the significand to 10 bits, then a
+// FP16 precision mode (spec §4): round the significand to 10 bits, then a
 // signed zero below 2^-14 and a signed infinity above 2^15. The value stays
 // binary32.
 fn r16(x: f32) -> f32 {

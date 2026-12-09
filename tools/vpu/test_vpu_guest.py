@@ -1,4 +1,4 @@
-"""VPU v2 from a real C guest on src32_testbench (doc/spec_VPU.md §11).
+"""VPU v2 from a real C guest on src32_testbench (doc/spec_VPU_v2.md).
 
 The guest writes vertices, indices and a texture into VRAM with ordinary
 big-endian stores, uploads programs assembled by vpuasm.py, and draws with

@@ -1,4 +1,4 @@
-"""VPU v2 shader assembler and disassembler (doc/spec_VPU.md §11.2–11.3).
+"""VPU v2 shader assembler and disassembler (doc/spec_VPU_v2.md §2–3).
 
     python tools/vpu/vpuasm.py prog.vsh -o prog.bin       # stage word, count, code (big-endian)
     python tools/vpu/vpuasm.py prog.fsh --format c        # C array for SHADER_UPLOAD

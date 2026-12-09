@@ -1,8 +1,8 @@
 # VPU v2 カスタムシェーダーデモ（ベアメタル C）
 
-VPU v2（`doc/spec_VPU.md` §11）のプログラマブルパイプラインを C ゲストから使うデモです。シェーダは `shaders/` の vpuasm 形式アセンブリで、ビルド時に `tools/vpu/vpuasm.py --format c` で C の初期化子にして取り込みます。
+VPU v2（[`doc/spec_VPU_v2.md`](../../doc/spec_VPU_v2.md)）のプログラマブルパイプラインを C ゲストから使うデモです。シェーダは `shaders/` の vpuasm 形式アセンブリで、ビルド時に `tools/vpu/vpuasm.py --format c` で C の初期化子にして取り込みます。
 
-毎フレーム 3 パスを描き、カラー面を 2 枚使ってダブルバッファします（`doc/spec_VPU.md` §5.3）。
+毎フレーム 3 パスを描き、カラー面を 2 枚使ってダブルバッファします（[`doc/spec_VPU.md` §5.3](../../doc/spec_VPU.md)）。
 
 | パス | シェーダ | 見どころ |
 |---|---|---|
