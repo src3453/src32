@@ -31,9 +31,10 @@ pub const VPU_HD_HEIGHT: usize = 480;
 /// Reset-time targets as VRAM byte offsets (spec_VPU §5), valid for both resolutions.
 pub const VPU_DEFAULT_COLOR_BASE: u32 = 0x40_0000;
 pub const VPU_DEFAULT_Z_BASE: u32 = 0x52_C000;
-/// CAPS (spec_VPU §7): shaders, blending, FP16 FS, filtering and mipmaps,
-/// cube maps, VRAM textures with RGBA8888.
-pub const VPU_CAPS: u32 = 0x3f;
+/// CAPS (spec_VPU §7): shaders, blending, FP16, filtering and mipmaps, cube
+/// maps, VRAM textures with RGBA8888, RGB888 output, the H flag and VS FP16,
+/// packed FP16, 8-bit colour arithmetic, and RGBA16F/RGBA32F textures.
+pub const VPU_CAPS: u32 = 0xfff;
 /// LIMITS: VS instructions / 4, FS instructions / 4, constants / 8, samplers.
 pub const VPU_LIMITS: u32 = ((shader::VS_MAX_INSTRUCTIONS as u32 / 4) << 24)
     | ((shader::FS_MAX_INSTRUCTIONS as u32 / 4) << 16)
@@ -219,10 +220,10 @@ impl Target {
         self.z_base as usize + y * self.z_stride as usize + x * 4
     }
 
-    fn write_pixel(&self, vram: &mut [u8], x: usize, y: usize, rgba: [u8; 4]) {
+    fn write_pixel(&self, vram: &mut [u8], x: usize, y: usize, rgba: [u8; 4], color888: bool) {
         let index = self.color_offset(x, y);
-        let rgb555 = rgb555_dither(rgba[..3].try_into().unwrap(), x, y);
-        vram[index..index + 3].copy_from_slice(&rgb555);
+        let rgb = if color888 { [rgba[0], rgba[1], rgba[2]] } else { rgb555_dither(rgba[..3].try_into().unwrap(), x, y) };
+        vram[index..index + 3].copy_from_slice(&rgb);
         vram[index + 3] = rgba[3];
     }
 
@@ -409,6 +410,8 @@ impl Vpu {
         self.target = Target::default_for(self.hi_res);
         self.display_base = VPU_DEFAULT_COLOR_BASE;
         self.display_latch = VPU_DEFAULT_COLOR_BASE;
+        // SOFT_RESET and a RESOLUTION change return to RGB555 (spec §2.1).
+        self.rop.color888 = false;
         self.target.initialize(&mut self.vram.borrow_mut());
     }
 
@@ -570,6 +573,7 @@ impl Vpu {
             4 if value <= 6 => self.rop.depth_func = value,
             5 if flag => self.rop.depth_write = value != 0,
             6 if value <= 0xf => self.rop.write_mask = value as u8,
+            7 if flag => self.rop.color888 = value != 0,
             _ => return false,
         }
         true
@@ -597,7 +601,7 @@ impl Vpu {
             let rgba = p[1].to_be_bytes();
             for y in 0..height {
                 for x in 0..width {
-                    self.target.write_pixel(mem, x, y, rgba);
+                    self.target.write_pixel(mem, x, y, rgba, self.rop.color888);
                 }
             }
         }
@@ -1076,7 +1080,9 @@ impl Vpu {
         // Approximate GPU path: VS, rasterizer and FS as compute shaders. It
         // returns `None` (before touching VRAM) when it cannot run, and the
         // reference pipeline below then draws the command as usual.
-        if self.gpu {
+        // Formats 2/3 are reference-only: the approximate GPU upload is 8-bit.
+        let gpu_textures = samplers.iter().flatten().all(|(t, _)| !t.format.is_float());
+        if self.gpu && gpu_textures {
             let state = DrawState {
                 target: self.target,
                 rop: self.rop,
@@ -1388,6 +1394,58 @@ mod tests {
         assert_eq!(vpu.target.color_base, VPU_DEFAULT_COLOR_BASE);
         assert_eq!(vpu.pixel(0, 0), (0, 0, 0, 0));
         assert_eq!(&vpu.vram.borrow()[0x60_0000..0x60_0004], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn rgb888_output_state_clear_and_blend() {
+        let mut vpu = new_vpu();
+        send(&mut vpu, 0x01, &[7, 1]);
+        send(&mut vpu, 0x04, &[1, 0x1234_5678, 0]);
+        assert_eq!(vpu.pixel(1, 1), (0x12, 0x34, 0x56, 0x78));
+        // ADD of a flat 1,2,3 over the stored 8-bit destination.
+        send(&mut vpu, 0x27, &[1, 0x0011, 0x0011, 0]); // ONE/ONE ADD for both
+        send(&mut vpu, 0x12, &[0, 0, 0, 10, 0, 0, 0, 10, 0, 0x0102_03, 255]);
+        assert_eq!(vpu.pixel(1, 1), (0x13, 0x36, 0x59, 255));
+        // Invalid values and a reset return to RGB555.
+        send(&mut vpu, 0x01, &[7, 2]);
+        assert!(command_error(&mut vpu));
+        vpu.reset_display();
+        send(&mut vpu, 0x04, &[1, 0x1234_5678, 0]);
+        let [r, g, b] = rgb555_dither([0x12, 0x34, 0x56], 1, 1);
+        assert_eq!(vpu.pixel(1, 1), (r, g, b, 0x78));
+    }
+
+    #[test]
+    fn rgba16f_texture_registration_and_tex8() {
+        let mut vpu = new_vpu();
+        // 1x1 RGBA16F texel (0.5, 0.25, 1.0, 0.0)
+        let texel: [u16; 4] = [0x3800, 0x3400, 0x3c00, 0x0000];
+        for (c, h) in texel.iter().enumerate() {
+            vpu.vram.borrow_mut()[0x72_0000 + c * 2..0x72_0000 + c * 2 + 2].copy_from_slice(&h.to_be_bytes());
+        }
+        send(&mut vpu, 0x26, &[9, 0x72_0000, 2, 1, 1, 1]);
+        assert!(!command_error(&mut vpu));
+        send(&mut vpu, 0x24, &[0, 9, 0x05]);
+        upload(&mut vpu, 1, 0, &[
+            encode(Op::Mov, O0, false, 0, &[src(Bank::Input, 0)]),
+            encode(Op::Mov, (Bank::Output, 2, 0xf), false, 0, &[src(Bank::Input, 2)]),
+        ]);
+        // TEX8 r0, v2, s0; UP8 o0, r0
+        upload(&mut vpu, 2, 1, &[
+            encode(Op::Tex8, (Bank::Temp, 0, 0xf), false, 0, &[src(Bank::Input, 2)]),
+            encode(Op::Up8, O0, false, 0, &[src(Bank::Temp, 0)]),
+        ]);
+        send(&mut vpu, 0x21, &[1, 2]);
+        send(&mut vpu, 0x23, &[32, 2, 0, 0x40, 0, 2, 0x40, 16]);
+        put_vertices(&vpu, 0x70_0000, &[
+            [-1.0, 1.0, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0],
+            [3.0, 1.0, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0],
+            [-1.0, -3.0, 0.5, 1.0, 0.0, 0.0, 0.0, 0.0],
+        ]);
+        send(&mut vpu, 0x01, &[7, 1]); // RGB888 so the expected bytes are exact
+        send(&mut vpu, 0x25, &[0x70_0000, 3, NO_ID, 0, 0]);
+        assert!(!command_error(&mut vpu));
+        assert_eq!(vpu.pixel(10, 10), (128, 64, 255, 0));
     }
 
     #[test]

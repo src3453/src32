@@ -56,6 +56,30 @@ pub enum Op {
     Kil = 0x21,
     Txb = 0x22,
     Txl = 0x23,
+    // Packed FP16 (v2.1, spec §11.12).
+    Pmov = 0x40,
+    Padd = 0x41,
+    Pmul = 0x42,
+    Pmad = 0x43,
+    Pmin = 0x44,
+    Pmax = 0x45,
+    Pcmp = 0x46,
+    Pslt = 0x47,
+    Pkh = 0x48,
+    Uph0 = 0x49,
+    Uph1 = 0x4a,
+    // 8-bit fixed-point colour arithmetic (v2.1, spec §11.13).
+    Pk8 = 0x50,
+    Up8 = 0x51,
+    Mul8 = 0x52,
+    Add8 = 0x53,
+    Sub8 = 0x54,
+    Min8 = 0x55,
+    Max8 = 0x56,
+    Lrp8 = 0x57,
+    Mad8 = 0x58,
+    Spa8 = 0x59,
+    Tex8 = 0x5a,
     End = 0x3f,
 }
 
@@ -85,6 +109,28 @@ impl Op {
             0x21 => Kil,
             0x22 => Txb,
             0x23 => Txl,
+            0x40 => Pmov,
+            0x41 => Padd,
+            0x42 => Pmul,
+            0x43 => Pmad,
+            0x44 => Pmin,
+            0x45 => Pmax,
+            0x46 => Pcmp,
+            0x47 => Pslt,
+            0x48 => Pkh,
+            0x49 => Uph0,
+            0x4a => Uph1,
+            0x50 => Pk8,
+            0x51 => Up8,
+            0x52 => Mul8,
+            0x53 => Add8,
+            0x54 => Sub8,
+            0x55 => Min8,
+            0x56 => Max8,
+            0x57 => Lrp8,
+            0x58 => Mad8,
+            0x59 => Spa8,
+            0x5a => Tex8,
             0x3f => End,
             _ => return None,
         })
@@ -95,8 +141,9 @@ impl Op {
         use Op::*;
         match self {
             Nop | End => 0,
-            Mov | Frc | Flr | Rcp | Rsq | Ex2 | Lg2 | Tex | Kil | Txb | Txl => 1,
-            Mad | Cmp => 3,
+            Mov | Frc | Flr | Rcp | Rsq | Ex2 | Lg2 | Tex | Kil | Txb | Txl | Pmov | Uph0 | Uph1
+            | Pk8 | Up8 | Spa8 | Tex8 => 1,
+            Mad | Cmp | Pmad | Pcmp | Lrp8 | Mad8 => 3,
             _ => 2,
         }
     }
@@ -106,7 +153,23 @@ impl Op {
     }
 
     pub fn is_texture(self) -> bool {
-        matches!(self, Op::Tex | Op::Txb | Op::Txl)
+        matches!(self, Op::Tex | Op::Txb | Op::Txl | Op::Tex8)
+    }
+
+    /// Packed binary16 pairs (v2.1 §11.12).
+    pub fn is_packed(self) -> bool {
+        (0x40..=0x4a).contains(&(self as u8))
+    }
+
+    /// 8-bit RGBA arithmetic (v2.1 §11.13).
+    pub fn is_color8(self) -> bool {
+        (0x50..=0x5a).contains(&(self as u8))
+    }
+
+    /// Colour-8 and packed instructions interpret raw register bits, so the
+    /// FP16 program precision does not round their sources or results.
+    pub fn uses_raw_bits(self) -> bool {
+        self.is_packed() || self.is_color8()
     }
 }
 
@@ -136,6 +199,8 @@ pub struct Instr {
     pub mask: u8,
     pub saturate: bool,
     pub sampler: u8,
+    /// H flag (`W0[4]`, v2.1 §11.11): round the sources and the result to FP16.
+    pub half: bool,
     pub src: [Src; 3],
 }
 
@@ -192,7 +257,7 @@ pub fn decode(stage_word: u32, words: &[u32]) -> Result<Program, &'static str> {
     };
     let precision = match (stage_word >> 4) & 0xf {
         0 => Precision::Fp32,
-        1 if stage == Stage::Fragment => Precision::Fp16,
+        1 => Precision::Fp16,
         _ => return Err("precision"),
     };
     if words.is_empty() || words.len() % 4 != 0 {
@@ -223,10 +288,14 @@ pub fn decode(stage_word: u32, words: &[u32]) -> Result<Program, &'static str> {
         if op == Op::End && n != count - 1 {
             return Err("END must be last");
         }
-        if w[0] & 0x1f != 0 {
+        if w[0] & 0xf != 0 {
             return Err("reserved bits");
         }
-        let fragment_only = op.is_texture() || op == Op::Kil;
+        let half = w[0] & (1 << 4) != 0;
+        if half && (op.uses_raw_bits() || matches!(op, Op::Nop | Op::End)) {
+            return Err("H flag on a packed, colour-8, NOP or END op");
+        }
+        let fragment_only = op.is_texture() || op == Op::Kil || op.is_color8();
         if fragment_only && stage != Stage::Fragment {
             return Err("FS-only instruction");
         }
@@ -246,9 +315,14 @@ pub fn decode(stage_word: u32, words: &[u32]) -> Result<Program, &'static str> {
         let mask = (enc_mask >> 3 & 1) | (enc_mask >> 1 & 2) | (enc_mask << 1 & 4) | (enc_mask << 3 & 8);
         let saturate = w[0] & (1 << 9) != 0;
         if op.has_dst() {
+            let output_allowed = match op {
+                Op::Up8 | Op::Uph0 | Op::Uph1 => true,
+                _ if op.uses_raw_bits() => false,
+                _ => true,
+            };
             match dst_bank {
                 Bank::Temp if (dst_index as usize) < TEMPS => {}
-                Bank::Output if (dst_index as usize) < outputs => {
+                Bank::Output if output_allowed && (dst_index as usize) < outputs => {
                     program.outputs_written |= 1 << dst_index;
                     if dst_index == 0 {
                         o0_mask |= mask;
@@ -261,6 +335,16 @@ pub fn decode(stage_word: u32, words: &[u32]) -> Result<Program, &'static str> {
             }
         } else if w[0] & 0x00ff_ffe0 != 0 {
             return Err("destination of a no-destination op");
+        }
+        if op.is_color8() && (saturate || w[1] & (1 << 13) != 0 || w[1] & (1 << 12) != 0) {
+            return Err("colour-8 op with saturate, abs or negate");
+        }
+        if op.is_color8() && op.sources() > 1 {
+            for k in 0..op.sources() {
+                if w[1 + k] & (1 << 13 | 1 << 12) != 0 {
+                    return Err("colour-8 op with abs or negate");
+                }
+            }
         }
         let mut src = [Src { bank: Bank::Input, index: 0, swizzle: [0; 4], negate: false, abs: false }; 3];
         for k in 0..3 {
@@ -288,7 +372,7 @@ pub fn decode(stage_word: u32, words: &[u32]) -> Result<Program, &'static str> {
         if op == Op::Kil {
             program.kills = true;
         }
-        program.code.push(Instr { op, dst_bank, dst_index, mask, saturate, sampler, src });
+        program.code.push(Instr { op, dst_bank, dst_index, mask, saturate, sampler, half, src });
     }
     if tex > FS_MAX_TEX {
         return Err("too many texture instructions");
@@ -313,6 +397,8 @@ pub enum LodMode {
 pub trait Sampling {
     /// Sample unit `unit` at `coords` (component x lane) for the lanes in `live`.
     fn sample(&self, unit: usize, coords: &Reg, lod: LodMode) -> Reg;
+    /// `TEX8`: the same sample as 8-bit RGBA words (R in the high byte).
+    fn sample8(&self, unit: usize, coords: &Reg, lod: LodMode) -> [u32; LANES];
 }
 
 /// Lane state of one invocation group.
@@ -344,7 +430,7 @@ impl<'a> Machine<'a> {
         self.program.precision == Precision::Fp16
     }
 
-    fn read(&self, s: &Src) -> Reg {
+    fn read(&self, s: &Src, half: bool) -> Reg {
         let mut out = ZERO;
         for c in 0..4 {
             let from = s.swizzle[c] as usize;
@@ -356,7 +442,7 @@ impl<'a> Machine<'a> {
                     Bank::Output => 0.0,
                 };
                 v = fmath::ftz(v);
-                if self.fp16() && s.bank != Bank::Temp {
+                if half || (self.fp16() && s.bank != Bank::Temp) {
                     v = fmath::round_f16(v);
                 }
                 if s.abs {
@@ -371,8 +457,27 @@ impl<'a> Machine<'a> {
         out
     }
 
+    /// Swizzled raw bits, with no floating-point conversion (`v2.1` packed and
+    /// colour-8 instructions interpret the word itself).
+    fn read_raw(&self, s: &Src) -> Reg {
+        let mut out = ZERO;
+        for c in 0..4 {
+            let from = s.swizzle[c] as usize;
+            for lane in 0..LANES {
+                let v = match s.bank {
+                    Bank::Input => self.inputs[s.index as usize][from][lane],
+                    Bank::Const => self.constants[s.index as usize][from],
+                    Bank::Temp => self.temps[s.index as usize][from][lane],
+                    Bank::Output => 0.0,
+                };
+                out[c][lane] = v;
+            }
+        }
+        out
+    }
+
     fn write(&mut self, i: &Instr, value: Reg) {
-        let fp16 = self.fp16();
+        let fp16 = self.fp16() || i.half;
         let dst = match i.dst_bank {
             Bank::Temp => &mut self.temps[i.dst_index as usize],
             _ => &mut self.outputs[i.dst_index as usize],
@@ -394,11 +499,31 @@ impl<'a> Machine<'a> {
         }
     }
 
+    /// Writes raw words (packed half pairs or RGBA8) without FTZ or FP16.
+    fn write_raw(&mut self, i: &Instr, value: Reg) {
+        let dst = match i.dst_bank {
+            Bank::Temp => &mut self.temps[i.dst_index as usize],
+            _ => &mut self.outputs[i.dst_index as usize],
+        };
+        for c in 0..4 {
+            if i.mask & (1 << c) == 0 {
+                continue;
+            }
+            for lane in 0..LANES {
+                dst[c][lane] = value[c][lane];
+            }
+        }
+    }
+
     /// Run the program to completion. `sampling` is used by FS texture instructions.
     pub fn run(&mut self, sampling: Option<&dyn Sampling>) {
         let program = self.program;
         for i in &program.code {
-            let a = |m: &Self| m.read(&i.src[0]);
+            if i.op.uses_raw_bits() {
+                self.run_raw(i, sampling);
+                continue;
+            }
+            let a = |m: &Self| m.read(&i.src[0], i.half);
             let map1 = |m: &Self, f: &dyn Fn(f32) -> f32| {
                 let s = a(m);
                 let mut r = ZERO;
@@ -410,7 +535,7 @@ impl<'a> Machine<'a> {
                 r
             };
             let map2 = |m: &Self, f: &dyn Fn(f32, f32) -> f32| {
-                let (s, t) = (m.read(&i.src[0]), m.read(&i.src[1]));
+                let (s, t) = (m.read(&i.src[0], i.half), m.read(&i.src[1], i.half));
                 let mut r = ZERO;
                 for c in 0..4 {
                     for l in 0..LANES {
@@ -437,7 +562,7 @@ impl<'a> Machine<'a> {
                 Op::Add => map2(self, &fmath::add),
                 Op::Mul => map2(self, &fmath::mul),
                 Op::Mad => {
-                    let (s, t, u) = (self.read(&i.src[0]), self.read(&i.src[1]), self.read(&i.src[2]));
+                    let (s, t, u) = (self.read(&i.src[0], i.half), self.read(&i.src[1], i.half), self.read(&i.src[2], i.half));
                     let mut r = ZERO;
                     for c in 0..4 {
                         for l in 0..LANES {
@@ -447,7 +572,7 @@ impl<'a> Machine<'a> {
                     r
                 }
                 Op::Dp3 | Op::Dp4 => {
-                    let (s, t) = (self.read(&i.src[0]), self.read(&i.src[1]));
+                    let (s, t) = (self.read(&i.src[0], i.half), self.read(&i.src[1], i.half));
                     let mut r = ZERO;
                     for l in 0..LANES {
                         let v = if i.op == Op::Dp3 {
@@ -469,7 +594,7 @@ impl<'a> Machine<'a> {
                 Op::Slt => map2(self, &|x, y| if x < y { 1.0 } else { 0.0 }),
                 Op::Sge => map2(self, &|x, y| if x >= y { 1.0 } else { 0.0 }),
                 Op::Cmp => {
-                    let (s, t, u) = (self.read(&i.src[0]), self.read(&i.src[1]), self.read(&i.src[2]));
+                    let (s, t, u) = (self.read(&i.src[0], i.half), self.read(&i.src[1], i.half), self.read(&i.src[2], i.half));
                     let mut r = ZERO;
                     for c in 0..4 {
                         for l in 0..LANES {
@@ -505,20 +630,228 @@ impl<'a> Machine<'a> {
                         None => ZERO,
                     }
                 }
+                _ => continue,
             };
             self.write(i, value);
         }
     }
+
+    /// Packed-FP16 and colour-8 instructions: raw register words, no FTZ and no
+    /// FP16 program rounding (v2.1 §11.12–11.13).
+    fn run_raw(&mut self, i: &Instr, sampling: Option<&dyn Sampling>) {
+        let s0 = self.read_raw(&i.src[0]);
+        let s1 = if i.op.sources() > 1 { self.read_raw(&i.src[1]) } else { ZERO };
+        let s2 = if i.op.sources() > 2 { self.read_raw(&i.src[2]) } else { ZERO };
+        let mut out = ZERO;
+        if i.op.is_color8() {
+            for c in 0..4 {
+                for l in 0..LANES {
+                    let (a, b, t) = (s0[c][l].to_bits(), s1[c][l].to_bits(), s2[c][l].to_bits());
+                    let word = match i.op {
+                        Op::Mul8 => bytes2(a, b, |x, y| mul8(x, y)),
+                        Op::Add8 => bytes2(a, b, |x, y| (x + y).min(255)),
+                        Op::Sub8 => bytes2(a, b, |x, y| x.saturating_sub(y)),
+                        Op::Min8 => bytes2(a, b, |x, y| x.min(y)),
+                        Op::Max8 => bytes2(a, b, |x, y| x.max(y)),
+                        Op::Lrp8 => bytes3(a, b, t, |x, y, z| (mul8(x, z) + mul8(y, 255 - z)).min(255)),
+                        Op::Mad8 => bytes3(a, b, t, |x, y, z| (mul8(x, y) + z).min(255)),
+                        Op::Spa8 => {
+                            let alpha = a & 0xff;
+                            alpha * 0x0101_0101
+                        }
+                        _ => a,
+                    };
+                    out[c][l] = f32::from_bits(word);
+                }
+            }
+            match i.op {
+                Op::Pk8 => {
+                    for l in 0..LANES {
+                        let word = (0..4).fold(0u32, |w, c| w << 8 | fmath::unorm8(s0[c][l]));
+                        for c in 0..4 {
+                            out[c][l] = f32::from_bits(word);
+                        }
+                    }
+                }
+                Op::Up8 => {
+                    for l in 0..LANES {
+                        let word = s0[0][l].to_bits();
+                        for c in 0..4 {
+                            let byte = (word >> (24 - 8 * c)) & 0xff;
+                            out[c][l] = byte as f32 / 255.0;
+                        }
+                    }
+                }
+                Op::Tex8 => {
+                    let lod = LodMode::Auto;
+                    let packed = sampling.map(|s| s.sample8(i.sampler as usize, &s0, lod));
+                    for l in 0..LANES {
+                        let word = packed.map_or(0, |p| p[l]);
+                        for c in 0..4 {
+                            out[c][l] = f32::from_bits(word);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            self.write_raw(i, out);
+            return;
+        }
+        // Packed binary16: the H flag is always 0, saturate is per half.
+        let negate = [i.src[0].negate, i.src[1].negate, i.src[2].negate];
+        let abs = [i.src[0].abs, i.src[1].abs, i.src[2].abs];
+        let fix = |w: u32, k: usize| {
+            let mut w = w;
+            if abs[k] {
+                w &= 0x7fff_7fff;
+            }
+            if negate[k] {
+                w ^= 0x8000_8000;
+            }
+            w
+        };
+        for c in 0..4 {
+            for l in 0..LANES {
+                let a = fix(s0[c][l].to_bits(), 0);
+                let b = fix(s1[c][l].to_bits(), 1);
+                let t = fix(s2[c][l].to_bits(), 2);
+                let word = match i.op {
+                    Op::Pmov => {
+                        // A packed read applies DAZ16 to both halves.
+                        let daz = |h: u16| if h & 0x7c00 == 0 { h & 0x8000 } else { h };
+                        u32::from(daz((a >> 16) as u16)) << 16 | u32::from(daz(a as u16))
+                    }
+                    Op::Padd => half_pair2(a, b, |x, y| fmath::f64_to_f16_bits(fmath::f16_to_f64_daz(x) + fmath::f16_to_f64_daz(y))),
+                    Op::Pmul => half_pair2(a, b, |x, y| fmath::f64_to_f16_bits(fmath::f16_to_f64_daz(x) * fmath::f16_to_f64_daz(y))),
+                    Op::Pmad => half_pair3(a, b, t, |x, y, z| {
+                        let p = fmath::f64_to_f16_bits(fmath::f16_to_f64_daz(x) * fmath::f16_to_f64_daz(y));
+                        fmath::f64_to_f16_bits(fmath::f16_to_f64_daz(p) + fmath::f16_to_f64_daz(z))
+                    }),
+                    Op::Pmin => half_pair2(a, b, |x, y| {
+                        let (fx, fy) = (fmath::f16_to_f64_daz(x), fmath::f16_to_f64_daz(y));
+                        if fy < fx || fx.is_nan() { y } else { x }
+                    }),
+                    Op::Pmax => half_pair2(a, b, |x, y| {
+                        let (fx, fy) = (fmath::f16_to_f64_daz(x), fmath::f16_to_f64_daz(y));
+                        if fy > fx || fx.is_nan() { y } else { x }
+                    }),
+                    Op::Pcmp => half_pair3(a, b, t, |x, y, z| {
+                        if fmath::f16_to_f64_daz(x) < 0.0 { y } else { z }
+                    }),
+                    Op::Pslt => half_pair2(a, b, |x, y| {
+                        if fmath::f16_to_f64_daz(x) < fmath::f16_to_f64_daz(y) { 0x3c00 } else { 0 }
+                    }),
+                    Op::Pkh => {
+                        let f = |v: f32, k: usize| {
+                            let mut v = v;
+                            if abs[k] {
+                                v = v.abs();
+                            }
+                            if negate[k] {
+                                v = -v;
+                            }
+                            if i.saturate {
+                                v = fmath::saturate(v);
+                            }
+                            v
+                        };
+                        let h = |v: f32| fmath::f32_to_f16_bits(v);
+                        if c < 2 {
+                            let base = 2 * c;
+                            ((h(f(s0[base][l], 0)) as u32) << 16) | h(f(s0[base + 1][l], 0)) as u32
+                        } else {
+                            let base = 2 * (c - 2);
+                            ((h(f(s1[base][l], 1)) as u32) << 16) | h(f(s1[base + 1][l], 1)) as u32
+                        }
+                    }
+                    Op::Uph0 | Op::Uph1 => {
+                        let base = if i.op == Op::Uph0 { 0 } else { 2 };
+                        let mut word = s0[base + c / 2][l].to_bits();
+                        if abs[0] {
+                            word &= 0x7fff_7fff;
+                        }
+                        if negate[0] {
+                            word ^= 0x8000_8000;
+                        }
+                        let half = if c % 2 == 0 { (word >> 16) as u16 } else { word as u16 };
+                        fmath::f16_to_f32(half).to_bits()
+                    }
+                    _ => a,
+                };
+                out[c][l] = f32::from_bits(word);
+            }
+        }
+        if i.saturate && !matches!(i.op, Op::Pkh) {
+            for c in 0..4 {
+                for l in 0..LANES {
+                    if matches!(i.op, Op::Uph0 | Op::Uph1) {
+                        out[c][l] = fmath::saturate(out[c][l]);
+                        continue;
+                    }
+                    let word = out[c][l].to_bits();
+                    let (hi, lo) = ((word >> 16) as u16, word as u16);
+                    let sat = |h: u16| {
+                        let v = fmath::f16_to_f32(h);
+                        fmath::f32_to_f16_bits(fmath::saturate(v))
+                    };
+                    out[c][l] = f32::from_bits((sat(hi) as u32) << 16 | sat(lo) as u32);
+                }
+            }
+        }
+        self.write_raw(i, out);
+    }
+}
+
+/// `SET_BLEND`'s 8-bit multiply (spec §11.9), also used by colour-8 ops.
+fn mul8(a: u32, b: u32) -> u32 {
+    let t = a * b + 128;
+    (t + (t >> 8)) >> 8
+}
+
+fn bytes2(a: u32, b: u32, f: impl Fn(u32, u32) -> u32) -> u32 {
+    let mut out = 0;
+    for i in 0..4 {
+        let shift = 8 * i;
+        out |= (f((a >> shift) & 0xff, (b >> shift) & 0xff) & 0xff) << shift;
+    }
+    out
+}
+
+fn bytes3(a: u32, b: u32, c: u32, f: impl Fn(u32, u32, u32) -> u32) -> u32 {
+    let mut out = 0;
+    for i in 0..4 {
+        let shift = 8 * i;
+        out |= (f((a >> shift) & 0xff, (b >> shift) & 0xff, (c >> shift) & 0xff) & 0xff) << shift;
+    }
+    out
+}
+
+fn half_pair2(a: u32, b: u32, f: impl Fn(u16, u16) -> u16) -> u32 {
+    let (ahi, alo) = ((a >> 16) as u16, a as u16);
+    let (bhi, blo) = ((b >> 16) as u16, b as u16);
+    u32::from(f(ahi, bhi)) << 16 | u32::from(f(alo, blo))
+}
+
+fn half_pair3(a: u32, b: u32, c: u32, f: impl Fn(u16, u16, u16) -> u16) -> u32 {
+    let (ahi, alo) = ((a >> 16) as u16, a as u16);
+    let (bhi, blo) = ((b >> 16) as u16, b as u16);
+    let (chi, clo) = ((c >> 16) as u16, c as u16);
+    u32::from(f(ahi, bhi, chi)) << 16 | u32::from(f(alo, blo, clo))
 }
 
 // ---- Encoding helpers (tests, built-in programs) ---------------------------
 
 /// Encodes one instruction. `dst` = (bank, index, xyzw mask with x = bit 0).
 pub fn encode(op: Op, dst: (Bank, u8, u8), saturate: bool, sampler: u8, src: &[u32]) -> [u32; 4] {
+    encode_h(op, dst, saturate, sampler, false, src)
+}
+
+/// Encodes one instruction with the v2.1 H flag (`W0[4]`).
+pub fn encode_h(op: Op, dst: (Bank, u8, u8), saturate: bool, sampler: u8, half: bool, src: &[u32]) -> [u32; 4] {
     let m = dst.2;
     let enc_mask = (m & 1) << 3 | (m & 2) << 1 | (m & 4) >> 1 | (m & 8) >> 3;
     let mut w = [0u32; 4];
-    w[0] = (op as u32) << 24 | (u32::from(sampler) << 5) | (u32::from(saturate) << 9);
+    w[0] = (op as u32) << 24 | (u32::from(sampler) << 5) | (u32::from(saturate) << 9) | (u32::from(half) << 4);
     if op.has_dst() {
         w[0] |= (dst.0 as u32) << 22 | u32::from(dst.1) << 14 | u32::from(enc_mask) << 10;
     }
@@ -606,8 +939,8 @@ mod tests {
         assert!(decode(0, &words(&[mov_o0(), end])).is_ok());
         assert!(decode(0, &words(&[end, mov_o0()])).is_err());
         assert!(decode(0x11, &words(&[mov_o0()])).is_ok());
-        assert!(decode(0x10, &words(&[mov_o0()])).is_err());
-        assert!(decode(0x21, &words(&[mov_o0()])).is_err());
+        assert!(decode(0x10, &words(&[mov_o0()])).is_ok()); // VS FP16 (v2.1)
+        assert!(decode(0x20, &words(&[mov_o0()])).is_err()); // unknown precision
     }
 
     fn run_vs(code: &[[u32; 4]], input: [f32; 4], consts: &[[f32; 4]; CONSTANTS]) -> [f32; 4] {
@@ -715,6 +1048,127 @@ mod tests {
         assert_eq!(p.code[1].op, Op::Txb);
         assert_eq!(p.code[1].src[0].swizzle, [0; 4]);
         assert_eq!(p.code[4].src[0].index, 255);
+    }
+
+    #[test]
+    fn h_flag_rounds_sources_and_results() {
+        let mut consts = [[0.0; 4]; CONSTANTS];
+        consts[0] = [1.0 + 1.0 / 2048.0, 0.0, 0.0, 0.0]; // tie: rounds to 1.0
+        let o = (Bank::Output, 0, XYZW);
+        let plain = encode(Op::Mov, o, false, 0, &[src(Bank::Const, 0)]);
+        let half = encode_h(Op::Mov, o, false, 0, true, &[src(Bank::Const, 0)]);
+        let run = |code: [u32; 4]| {
+            let program = decode(0, &words(&[code])).unwrap();
+            let mut m = Machine::new(&program, &consts);
+            m.run(None);
+            m.outputs[0][0][0]
+        };
+        assert_eq!(run(plain), 1.0 + 1.0 / 2048.0);
+        assert_eq!(run(half), 1.0);
+        // The H flag also works in the VS with a program-wide FP16 stage word.
+        let program = decode(0x10, &words(&[plain])).unwrap();
+        let mut m = Machine::new(&program, &consts);
+        m.run(None);
+        assert_eq!(m.outputs[0][0][0], 1.0);
+        // Packed and colour-8 opcodes reject H.
+        let bad = encode_h(Op::Pmov, o, false, 0, true, &[src(Bank::Input, 0)]);
+        assert!(decode(1, &words(&[bad])).is_err());
+    }
+
+    #[test]
+    fn colour8_ops_pack_multiply_and_unpack() {
+        let mut consts = [[0.0; 4]; CONSTANTS];
+        consts[0] = [f32::from_bits(0x8080_8080); 4];
+        let code = [
+            encode(Op::Pk8, (Bank::Temp, 0, XYZW), false, 0, &[src(Bank::Input, 1)]),
+            encode(Op::Mul8, (Bank::Temp, 1, XYZW), false, 0, &[src(Bank::Temp, 0), src(Bank::Const, 0)]),
+            encode(Op::Up8, (Bank::Output, 0, XYZW), false, 0, &[src(Bank::Temp, 1)]),
+        ];
+        let program = decode(1, &words(&code)).unwrap();
+        let mut m = Machine::new(&program, &consts);
+        for c in 0..4 {
+            m.inputs[1][c][0] = [1.0, 0.5, 0.0, 1.0][c];
+        }
+        m.run(None);
+        // 255*128 -> 128, 128*128 -> 64, 0, 255*128 -> 128
+        assert_eq!(m.outputs[0][0][0], 128.0 / 255.0);
+        assert_eq!(m.outputs[0][1][0], 64.0 / 255.0);
+        assert_eq!(m.outputs[0][2][0], 0.0);
+        assert_eq!(m.outputs[0][3][0], 128.0 / 255.0);
+
+        // Every 8-bit value survives UP8 -> output conversion.
+        let code = [encode(Op::Up8, (Bank::Output, 0, XYZW), false, 0, &[src(Bank::Input, 0)])];
+        let program = decode(1, &words(&code)).unwrap();
+        let mut m = Machine::new(&program, &[[0.0; 4]; CONSTANTS]);
+        for v in 0..=255u32 {
+            m.inputs[0][0][0] = f32::from_bits(v << 24 | v << 16 | v << 8 | v);
+            m.run(None);
+            for c in 0..4 {
+                assert_eq!(fmath::unorm8(m.outputs[0][c][0]), v);
+            }
+        }
+        // SPA8 copies the alpha byte.
+        let code = [
+            encode(Op::Pk8, (Bank::Temp, 0, XYZW), false, 0, &[src(Bank::Input, 1)]),
+            encode(Op::Spa8, (Bank::Temp, 1, XYZW), false, 0, &[src(Bank::Temp, 0)]),
+            encode(Op::Up8, (Bank::Output, 0, XYZW), false, 0, &[src(Bank::Temp, 1)]),
+        ];
+        let program = decode(1, &words(&code)).unwrap();
+        let mut m = Machine::new(&program, &[[0.0; 4]; CONSTANTS]);
+        for c in 0..4 {
+            m.inputs[1][c][0] = [1.0, 0.5, 0.25, 0.75][c];
+        }
+        m.run(None);
+        for c in 0..4 {
+            assert_eq!(fmath::unorm8(m.outputs[0][c][0]), 0xbf);
+        }
+    }
+
+    #[test]
+    fn packed_half_round_trips_and_arithmetic() {
+        let code = [
+            encode(Op::Pkh, (Bank::Temp, 0, XYZW), false, 0, &[src(Bank::Input, 0), src(Bank::Input, 1)]),
+            encode(Op::Padd, (Bank::Temp, 1, XYZW), false, 0, &[src(Bank::Temp, 0), src(Bank::Temp, 0)]),
+            encode(Op::Uph0, (Bank::Output, 0, XYZW), false, 0, &[src(Bank::Temp, 1)]),
+        ];
+        let program = decode(0, &words(&code)).unwrap();
+        let mut m = Machine::new(&program, &[[0.0; 4]; CONSTANTS]);
+        for c in 0..4 {
+            m.inputs[0][c][0] = [1.0, 2.0, 3.0, 4.0][c];
+            m.inputs[1][c][0] = [5.0, 6.0, 7.0, 8.0][c];
+        }
+        m.run(None);
+        assert_eq!([0, 1, 2, 3].map(|c| m.outputs[0][c][0]), [2.0, 4.0, 6.0, 8.0]);
+
+        // PMUL, PMIN/PMAX, PCMP, PSLT and the DAZ16 read.
+        let code = [
+            encode(Op::Pmul, (Bank::Temp, 0, XYZW), false, 0, &[src(Bank::Input, 0), src(Bank::Input, 1)]),
+            encode(Op::Uph0, (Bank::Output, 0, XYZW), false, 0, &[src(Bank::Temp, 0)]),
+        ];
+        let program = decode(0, &words(&code)).unwrap();
+        let mut m = Machine::new(&program, &[[0.0; 4]; CONSTANTS]);
+        let pair = |hi: u16, lo: u16| f32::from_bits((hi as u32) << 16 | lo as u32);
+        m.inputs[0][0][0] = pair(0x3e00, 0x4000); // 1.5, 2
+        m.inputs[0][1][0] = pair(0x0000, 0x3c00); // 0, 1
+        m.inputs[1][0][0] = pair(0x4000, 0x4200); // 2, 3
+        m.inputs[1][1][0] = pair(0x4500, 0x3c00); // 5, 1
+        m.run(None);
+        assert_eq!([0, 1, 2, 3].map(|c| m.outputs[0][c][0]), [3.0, 6.0, 0.0, 1.0]);
+
+        // 0x0001 is a binary16 subnormal: DAZ16 reads it as zero.
+        let half_bits = |hi: u16, lo: u16| f32::from_bits((hi as u32) << 16 | lo as u32);
+        let code = [
+            encode(Op::Padd, (Bank::Temp, 0, XYZW), false, 0, &[src(Bank::Input, 0), src(Bank::Input, 1)]),
+            encode(Op::Uph0, (Bank::Output, 0, XYZW), false, 0, &[src(Bank::Temp, 0)]),
+        ];
+        let program = decode(0, &words(&code)).unwrap();
+        let mut m = Machine::new(&program, &[[0.0; 4]; CONSTANTS]);
+        for c in 0..4 {
+            m.inputs[0][c][0] = half_bits(0x0001, 0x3c00);
+            m.inputs[1][c][0] = half_bits(0x0001, 0x3c00);
+        }
+        m.run(None);
+        assert_eq!([0, 1, 2, 3].map(|c| m.outputs[0][c][0]), [0.0, 2.0, 0.0, 2.0]);
     }
 
     #[test]

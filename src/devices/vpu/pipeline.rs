@@ -58,6 +58,8 @@ pub struct RopState {
     /// bit0 R, bit1 G, bit2 B, bit3 A.
     pub write_mask: u8,
     pub blend: Blend,
+    /// `SET_STATE` 7: write the 8-bit result as is (RGB888) instead of RGB555.
+    pub color888: bool,
 }
 
 impl RopState {
@@ -68,6 +70,7 @@ impl RopState {
         depth_write: true,
         write_mask: 0xf,
         blend: Blend::DISABLED,
+        color888: false,
     };
 
     fn depth_passes(&self, z: f32, stored: f32) -> bool {
@@ -254,11 +257,18 @@ impl Sampling for QuadSampler<'_> {
             None => [[0.0; LANES]; 4],
         }
     }
+
+    fn sample8(&self, unit: usize, coords: &Reg, lod: LodMode) -> [u32; LANES] {
+        match &self.samplers[unit] {
+            Some((t, mode)) => texture::sample_quad8(t, mode, self.vram, coords, lod),
+            None => [0; LANES],
+        }
+    }
 }
 
 /// A colour channel from the FS: NaN is 0, clamped, `floor(c * 255 + 0.5)`.
 pub fn unorm8(c: f32) -> u32 {
-    fmath::floor_i32(fmath::add(fmath::mul(fmath::saturate(c), 255.0), 0.5)) as u32
+    fmath::unorm8(c)
 }
 
 fn mul8(a: u32, b: u32) -> u32 {
@@ -306,8 +316,12 @@ pub fn write_color(vram: &mut [u8], target: &Target, rop: &RopState, x: usize, y
     } else {
         rgba
     };
-    let rgb = rgb555_dither([out[0] as u8, out[1] as u8, out[2] as u8], x, y);
-    let bytes = [rgb[0], rgb[1], rgb[2], out[3] as u8];
+    let bytes = if rop.color888 {
+        [out[0] as u8, out[1] as u8, out[2] as u8, out[3] as u8]
+    } else {
+        let rgb = rgb555_dither([out[0] as u8, out[1] as u8, out[2] as u8], x, y);
+        [rgb[0], rgb[1], rgb[2], out[3] as u8]
+    };
     for c in 0..4 {
         if rop.write_mask & (1 << c) != 0 {
             vram[index + c] = bytes[c];

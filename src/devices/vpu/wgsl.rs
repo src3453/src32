@@ -65,6 +65,11 @@ fn sat4(v: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(sat1(v.x), sat1(v.y), sat1(v.z), sat1(v.w));
 }
 
+fn unorm8(x: f32) -> u32 {
+    let v = select(clamp(x, 0.0, 1.0), 0.0, x != x);
+    return u32(floor(v * 255.0 + 0.5));
+}
+
 // FP16 precision mode (spec §11.4): round the significand to 10 bits, then a
 // signed zero below 2^-14 and a signed infinity above 2^15. The value stays
 // binary32.
@@ -115,6 +120,255 @@ fn dp3(a: vec4<f32>, b: vec4<f32>) -> f32 {
 fn dp4(a: vec4<f32>, b: vec4<f32>) -> f32 {
     return ((a.x * b.x + a.y * b.y) + a.z * b.z) + a.w * b.w;
 }
+
+// H flag (v2.1 §11.11): round sources and results like the FP16 mode.
+fn rh4(v: vec4<f32>) -> vec4<f32> { return r16_4(ftz4(v)); }
+fn wrh(x: f32) -> f32 { return r16(ftz1(x)); }
+fn wrh4(v: vec4<f32>) -> vec4<f32> { return r16_4(ftz4(v)); }
+fn wrhs(x: f32) -> f32 { return r16(sat1(ftz1(x))); }
+fn wrhs4(v: vec4<f32>) -> vec4<f32> { return r16_4(sat4(ftz4(v))); }
+
+// Packed binary16 (v2.1 §11.12), approximate on the GPU path.
+fn h2f(h: u32) -> f32 {
+    let sign = (h & 0x8000u) << 16u;
+    let e = (h >> 10u) & 0x1fu;
+    let m = h & 0x3ffu;
+    if (e == 0u) {
+        return bitcast<f32>(sign);
+    }
+    if (e == 31u) {
+        return bitcast<f32>(sign | 0x7f800000u | (m << 13u));
+    }
+    return bitcast<f32>(sign | ((e + 112u) << 23u) | (m << 13u));
+}
+
+fn h2f_exact(h: u32) -> f32 {
+    let sign = (h & 0x8000u) << 16u;
+    let e = (h >> 10u) & 0x1fu;
+    let m = h & 0x3ffu;
+    if (e == 0u) {
+        let v = f32(m) * 0.000000059604644775390625;
+        return select(v, -v, sign != 0u);
+    }
+    if (e == 31u) {
+        return bitcast<f32>(sign | 0x7f800000u | (m << 13u));
+    }
+    return bitcast<f32>(sign | ((e + 112u) << 23u) | (m << 13u));
+}
+
+fn f2h(x: f32) -> u32 {
+    let b = bitcast<u32>(x);
+    if ((b & 0x7fffffffu) > 0x7f800000u) {
+        return 0x7e00u;
+    }
+    let r = r16(x);
+    let rb = bitcast<u32>(r);
+    let sign = (rb >> 16u) & 0x8000u;
+    let mag = rb & 0x7fffffffu;
+    if (mag >= 0x7f800000u) {
+        return sign | 0x7c00u;
+    }
+    if (mag == 0u) {
+        return sign;
+    }
+    let e = ((mag >> 23u) & 0xffu) - 112u;
+    let m = (mag >> 13u) & 0x3ffu;
+    return sign | (e << 10u) | m;
+}
+
+fn pdaz_word(w: u32) -> u32 {
+    let hi = select(w >> 16u, (w >> 16u) & 0x8000u, ((w >> 16u) & 0x7c00u) == 0u);
+    let lo = select(w & 0xffffu, w & 0x8000u, (w & 0x7c00u) == 0u);
+    return (hi << 16u) | lo;
+}
+
+fn pdazv(v: vec4<f32>) -> vec4<f32> {
+    let w = bitcast<vec4<u32>>(v);
+    return bitcast<vec4<f32>>(vec4<u32>(pdaz_word(w.x), pdaz_word(w.y), pdaz_word(w.z), pdaz_word(w.w)));
+}
+
+fn half_pair2(a: u32, b: u32, op: u32) -> u32 {
+    let ah = a >> 16u;
+    let al = a & 0xffffu;
+    let bh = b >> 16u;
+    let bl = b & 0xffffu;
+    var hi = ah;
+    var lo = al;
+    if (op == 0u) {
+        hi = f2h(h2f(ah) + h2f(bh));
+        lo = f2h(h2f(al) + h2f(bl));
+    } else if (op == 1u) {
+        hi = f2h(h2f(ah) * h2f(bh));
+        lo = f2h(h2f(al) * h2f(bl));
+    } else if (op == 2u) {
+        hi = select(ah, bh, h2f(bh) < h2f(ah) || h2f(ah) != h2f(ah));
+        lo = select(al, bl, h2f(bl) < h2f(al) || h2f(al) != h2f(al));
+    } else if (op == 3u) {
+        hi = select(ah, bh, h2f(bh) > h2f(ah) || h2f(ah) != h2f(ah));
+        lo = select(al, bl, h2f(bl) > h2f(al) || h2f(al) != h2f(al));
+    } else {
+        hi = select(0u, 0x3c00u, h2f(ah) < h2f(bh));
+        lo = select(0u, 0x3c00u, h2f(al) < h2f(bl));
+    }
+    return (hi << 16u) | lo;
+}
+
+fn half_pair3(a: u32, b: u32, c: u32, op: u32) -> u32 {
+    let ah = a >> 16u;
+    let al = a & 0xffffu;
+    let bh = b >> 16u;
+    let bl = b & 0xffffu;
+    let ch = c >> 16u;
+    let cl = c & 0xffffu;
+    var hi = ah;
+    var lo = al;
+    if (op == 0u) {
+        let ph = f2h(h2f(ah) * h2f(bh));
+        let pl = f2h(h2f(al) * h2f(bl));
+        hi = f2h(h2f(ph) + h2f(ch));
+        lo = f2h(h2f(pl) + h2f(cl));
+    } else {
+        hi = select(ch, bh, h2f(ah) < 0.0);
+        lo = select(cl, bl, h2f(al) < 0.0);
+    }
+    return (hi << 16u) | lo;
+}
+
+fn pv2(a: vec4<f32>, b: vec4<f32>, op: u32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(vec4<u32>(
+        half_pair2(bitcast<u32>(a.x), bitcast<u32>(b.x), op),
+        half_pair2(bitcast<u32>(a.y), bitcast<u32>(b.y), op),
+        half_pair2(bitcast<u32>(a.z), bitcast<u32>(b.z), op),
+        half_pair2(bitcast<u32>(a.w), bitcast<u32>(b.w), op),
+    ));
+}
+
+fn pv3(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, op: u32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(vec4<u32>(
+        half_pair3(bitcast<u32>(a.x), bitcast<u32>(b.x), bitcast<u32>(c.x), op),
+        half_pair3(bitcast<u32>(a.y), bitcast<u32>(b.y), bitcast<u32>(c.y), op),
+        half_pair3(bitcast<u32>(a.z), bitcast<u32>(b.z), bitcast<u32>(c.z), op),
+        half_pair3(bitcast<u32>(a.w), bitcast<u32>(b.w), bitcast<u32>(c.w), op),
+    ));
+}
+
+fn fixv(v: vec4<f32>, absolute: bool, negative: bool) -> vec4<f32> {
+    var w = bitcast<vec4<u32>>(v);
+    if (absolute) { w = w & vec4<u32>(0x7fff7fffu); }
+    if (negative) { w = w ^ vec4<u32>(0x80008000u); }
+    return bitcast<vec4<f32>>(w);
+}
+
+fn hsat_word(w: u32) -> u32 {
+    let hi = select(f2h(clamp(h2f(w >> 16u), 0.0, 1.0)), 0u, h2f(w >> 16u) != h2f(w >> 16u));
+    let lo = select(f2h(clamp(h2f(w & 0xffffu), 0.0, 1.0)), 0u, h2f(w & 0xffffu) != h2f(w & 0xffffu));
+    return (hi << 16u) | lo;
+}
+
+fn hsatv(v: vec4<f32>) -> vec4<f32> {
+    let w = bitcast<vec4<u32>>(v);
+    return bitcast<vec4<f32>>(vec4<u32>(hsat_word(w.x), hsat_word(w.y), hsat_word(w.z), hsat_word(w.w)));
+}
+
+fn pkh(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
+    let w0 = (f2h(a.x) << 16u) | f2h(a.y);
+    let w1 = (f2h(a.z) << 16u) | f2h(a.w);
+    let w2 = (f2h(b.x) << 16u) | f2h(b.y);
+    let w3 = (f2h(b.z) << 16u) | f2h(b.w);
+    return bitcast<vec4<f32>>(vec4<u32>(w0, w1, w2, w3));
+}
+
+fn uph0(a: vec4<f32>) -> vec4<f32> {
+    let w0 = bitcast<u32>(a.x);
+    let w1 = bitcast<u32>(a.y);
+    return vec4<f32>(h2f_exact(w0 >> 16u), h2f_exact(w0 & 0xffffu), h2f_exact(w1 >> 16u), h2f_exact(w1 & 0xffffu));
+}
+
+fn uph1(a: vec4<f32>) -> vec4<f32> {
+    let w0 = bitcast<u32>(a.z);
+    let w1 = bitcast<u32>(a.w);
+    return vec4<f32>(h2f_exact(w0 >> 16u), h2f_exact(w0 & 0xffffu), h2f_exact(w1 >> 16u), h2f_exact(w1 & 0xffffu));
+}
+
+// 8-bit RGBA arithmetic (v2.1 §11.13), exact on the GPU path.
+fn bmul8(a: u32, b: u32) -> u32 {
+    let t = a * b + 128u;
+    return (t + (t >> 8u)) >> 8u;
+}
+
+fn byte2(a: u32, b: u32, op: u32) -> u32 {
+    var out = 0u;
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        let sh = i * 8u;
+        let x = (a >> sh) & 0xffu;
+        let y = (b >> sh) & 0xffu;
+        var v = x;
+        if (op == 0u) { v = bmul8(x, y); }
+        else if (op == 1u) { v = min(255u, x + y); }
+        else if (op == 2u) { v = x - min(x, y); }
+        else if (op == 3u) { v = min(x, y); }
+        else if (op == 4u) { v = max(x, y); }
+        out = out | (v << sh);
+    }
+    return out;
+}
+
+fn byte3(a: u32, b: u32, c: u32, op: u32) -> u32 {
+    var out = 0u;
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        let sh = i * 8u;
+        let x = (a >> sh) & 0xffu;
+        let y = (b >> sh) & 0xffu;
+        let z = (c >> sh) & 0xffu;
+        var v = x;
+        if (op == 0u) { v = min(255u, bmul8(x, z) + bmul8(y, 255u - z)); }
+        else { v = min(255u, bmul8(x, y) + z); }
+        out = out | (v << sh);
+    }
+    return out;
+}
+
+fn c8v2(a: vec4<f32>, b: vec4<f32>, op: u32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(vec4<u32>(
+        byte2(bitcast<u32>(a.x), bitcast<u32>(b.x), op),
+        byte2(bitcast<u32>(a.y), bitcast<u32>(b.y), op),
+        byte2(bitcast<u32>(a.z), bitcast<u32>(b.z), op),
+        byte2(bitcast<u32>(a.w), bitcast<u32>(b.w), op),
+    ));
+}
+
+fn c8v3(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, op: u32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(vec4<u32>(
+        byte3(bitcast<u32>(a.x), bitcast<u32>(b.x), bitcast<u32>(c.x), op),
+        byte3(bitcast<u32>(a.y), bitcast<u32>(b.y), bitcast<u32>(c.y), op),
+        byte3(bitcast<u32>(a.z), bitcast<u32>(b.z), bitcast<u32>(c.z), op),
+        byte3(bitcast<u32>(a.w), bitcast<u32>(b.w), bitcast<u32>(c.w), op),
+    ));
+}
+
+fn pk8(v: vec4<f32>) -> vec4<f32> {
+    let w = (unorm8(v.x) << 24u) | (unorm8(v.y) << 16u) | (unorm8(v.z) << 8u) | unorm8(v.w);
+    return bitcast<vec4<f32>>(vec4<u32>(w));
+}
+
+fn up8(v: vec4<f32>) -> vec4<f32> {
+    let w = bitcast<u32>(v.x);
+    return vec4<f32>(
+        f32((w >> 24u) & 0xffu) / 255.0,
+        f32((w >> 16u) & 0xffu) / 255.0,
+        f32((w >> 8u) & 0xffu) / 255.0,
+        f32(w & 0xffu) / 255.0,
+    );
+}
+
+fn spa8(v: vec4<f32>) -> vec4<f32> {
+    return bitcast<vec4<f32>>(vec4<u32>(bitcast<u32>(v.x) & 0xffu) * vec4<u32>(0x01010101u));
+}
+
+fn tex8(v: vec4<f32>) -> vec4<f32> {
+    let w = (unorm8(v.x) << 24u) | (unorm8(v.y) << 16u) | (unorm8(v.z) << 8u) | unorm8(v.w);
+    return bitcast<vec4<f32>>(vec4<u32>(w));
+}
 "#;
 
 /// Read/write conversions for one precision mode. Reads from `v`/`c` round in
@@ -140,21 +394,29 @@ fn wrs4(v: vec4<f32>) -> vec4<f32> { return r16_4(sat4(ftz4(v))); }
     }
 }
 
-fn source_expr(src: &Src) -> String {
+/// Swizzled register expression with the bits untouched (packed/colour-8 ops).
+fn source_expr_raw(src: &Src) -> String {
     let base = match src.bank {
         Bank::Input => format!("v{}", src.index),
         Bank::Const => format!("c[{}]", src.index),
         Bank::Temp => format!("r{}", src.index),
         Bank::Output => "vec4<f32>(0.0)".to_string(),
     };
-    let raw = if src.swizzle == [0, 1, 2, 3] {
+    if src.swizzle == [0, 1, 2, 3] {
         base
     } else {
         let sw = src.swizzle.map(|c| COMPONENTS[c as usize]);
         format!("vec4<f32>({base}.{}, {base}.{}, {base}.{}, {base}.{})", sw[0], sw[1], sw[2], sw[3])
-    };
+    }
+}
+
+fn source_expr(src: &Src, half: bool) -> String {
+    let raw = source_expr_raw(src);
     let helper = if src.bank == Bank::Temp { "rdt" } else { "rdv" };
     let mut e = format!("{helper}({raw})");
+    if half {
+        e = format!("rh4({e})");
+    }
     if src.abs {
         e = format!("abs({e})");
     }
@@ -185,7 +447,11 @@ fn op_expr(i: &Instr) -> String {
         Op::Rsq => "vec4<f32>(rsq1(s0.x))".into(),
         Op::Ex2 => "vec4<f32>(exp2(s0.x))".into(),
         Op::Lg2 => "vec4<f32>(log2(abs(s0.x)))".into(),
-        Op::Nop | Op::End | Op::Kil | Op::Tex | Op::Txb | Op::Txl => "vec4<f32>(0.0)".into(),
+        Op::Nop | Op::End | Op::Kil | Op::Tex | Op::Txb | Op::Txl | Op::Tex8 => "vec4<f32>(0.0)".into(),
+        // Packed and colour-8 instructions are emitted by `emit_raw_instruction`.
+        Op::Pmov | Op::Padd | Op::Pmul | Op::Pmad | Op::Pmin | Op::Pmax | Op::Pcmp | Op::Pslt
+        | Op::Pkh | Op::Uph0 | Op::Uph1 | Op::Pk8 | Op::Up8 | Op::Mul8 | Op::Add8 | Op::Sub8
+        | Op::Min8 | Op::Max8 | Op::Lrp8 | Op::Mad8 | Op::Spa8 => "vec4<f32>(0.0)".into(),
     }
 }
 
@@ -194,7 +460,13 @@ fn emit_write(code: &mut String, i: &Instr, value: &str) {
         Bank::Temp => format!("r{}", i.dst_index),
         _ => format!("o{}", i.dst_index),
     };
-    let (vector, scalar) = if i.saturate { ("wrs4", "wrs") } else { ("wr4", "wr") };
+    let (vector, scalar) = if i.half {
+        if i.saturate { ("wrhs4", "wrhs") } else { ("wrh4", "wrh") }
+    } else if i.saturate {
+        ("wrs4", "wrs")
+    } else {
+        ("wr4", "wr")
+    };
     if i.mask == 0xf {
         let _ = writeln!(code, "            {dst} = {vector}({value});");
     } else {
@@ -207,11 +479,104 @@ fn emit_write(code: &mut String, i: &Instr, value: &str) {
     }
 }
 
+/// Writes a packed/colour-8 value without FTZ or FP16 rounding.
+fn emit_write_raw(code: &mut String, i: &Instr, value: &str) {
+    let dst = match i.dst_bank {
+        Bank::Temp => format!("r{}", i.dst_index),
+        _ => format!("o{}", i.dst_index),
+    };
+    if i.mask == 0xf {
+        let _ = writeln!(code, "            {dst} = {value};");
+    } else {
+        for c in 0..4 {
+            if i.mask & (1 << c) != 0 {
+                let component = COMPONENTS[c];
+                let _ = writeln!(code, "            {dst}.{component} = {value}.{component};");
+            }
+        }
+    }
+}
+
+fn emit_raw_instruction(code: &mut String, i: &Instr) {
+    let sources: Vec<String> = (0..i.op.sources()).map(|k| source_expr_raw(&i.src[k])).collect();
+    let _ = writeln!(code, "        {{");
+    for (k, e) in sources.iter().enumerate() {
+        let _ = writeln!(code, "            let s{k} = {e};");
+    }
+    let value = match i.op {
+        Op::Pk8 => "pk8(s0)".to_string(),
+        Op::Up8 => "up8(s0)".to_string(),
+        Op::Spa8 => "spa8(s0)".to_string(),
+        Op::Tex8 => {
+            let component = COMPONENTS[i.sampler as usize];
+            format!("tex8(sample2d(tex{}, params.sampler_modes.{component}, s0.xy))", i.sampler)
+        }
+        Op::Mul8 => "c8v2(s0, s1, 0u)".to_string(),
+        Op::Add8 => "c8v2(s0, s1, 1u)".to_string(),
+        Op::Sub8 => "c8v2(s0, s1, 2u)".to_string(),
+        Op::Min8 => "c8v2(s0, s1, 3u)".to_string(),
+        Op::Max8 => "c8v2(s0, s1, 4u)".to_string(),
+        Op::Lrp8 => "c8v3(s0, s1, s2, 0u)".to_string(),
+        Op::Mad8 => "c8v3(s0, s1, s2, 1u)".to_string(),
+        Op::Pmov => "pdazv(fixv(s0, ABS0, NEG0))".to_string(),
+        Op::Padd => "pv2(fixv(s0, ABS0, NEG0), fixv(s1, ABS1, NEG1), 0u)".to_string(),
+        Op::Pmul => "pv2(fixv(s0, ABS0, NEG0), fixv(s1, ABS1, NEG1), 1u)".to_string(),
+        Op::Pmin => "pv2(fixv(s0, ABS0, NEG0), fixv(s1, ABS1, NEG1), 2u)".to_string(),
+        Op::Pmax => "pv2(fixv(s0, ABS0, NEG0), fixv(s1, ABS1, NEG1), 3u)".to_string(),
+        Op::Pslt => "pv2(fixv(s0, ABS0, NEG0), fixv(s1, ABS1, NEG1), 4u)".to_string(),
+        Op::Pmad => "pv3(fixv(s0, ABS0, NEG0), fixv(s1, ABS1, NEG1), fixv(s2, ABS2, NEG2), 0u)".to_string(),
+        Op::Pcmp => "pv3(fixv(s0, ABS0, NEG0), fixv(s1, ABS1, NEG1), fixv(s2, ABS2, NEG2), 1u)".to_string(),
+        Op::Pkh => {
+            let f = |name: &str, k: usize| {
+                let mut e = name.to_string();
+                if i.src[k].abs {
+                    e = format!("abs({e})");
+                }
+                if i.src[k].negate {
+                    e = format!("-({e})");
+                }
+                if i.saturate {
+                    e = format!("sat4({e})");
+                }
+                e
+            };
+            format!("pkh({}, {})", f("s0", 0), f("s1", 1))
+        }
+        Op::Uph0 => "uph0(fixv(s0, ABS0, NEG0))".to_string(),
+        Op::Uph1 => "uph1(fixv(s0, ABS0, NEG0))".to_string(),
+        _ => "vec4<f32>(0.0)".to_string(),
+    };
+    let mut value = value;
+    for k in 0..3 {
+        value = value.replace(&format!("ABS{k}"), if i.src[k].abs { "true" } else { "false" });
+        value = value.replace(&format!("NEG{k}"), if i.src[k].negate { "true" } else { "false" });
+    }
+    let value = if i.saturate {
+        if matches!(i.op, Op::Uph0 | Op::Uph1) {
+            format!("sat4({value})")
+        } else if i.op == Op::Pkh {
+            value
+        } else if i.op.is_packed() {
+            format!("hsatv({value})")
+        } else {
+            value
+        }
+    } else {
+        value
+    };
+    emit_write_raw(code, i, &value);
+    let _ = writeln!(code, "        }}");
+}
+
 fn emit_instruction(code: &mut String, i: &Instr) {
     if matches!(i.op, Op::Nop | Op::End) {
         return;
     }
-    let sources: Vec<String> = (0..i.op.sources()).map(|k| source_expr(&i.src[k])).collect();
+    if i.op.uses_raw_bits() {
+        emit_raw_instruction(code, i);
+        return;
+    }
+    let sources: Vec<String> = (0..i.op.sources()).map(|k| source_expr(&i.src[k], i.half)).collect();
     let _ = writeln!(code, "        {{");
     for (k, e) in sources.iter().enumerate() {
         let _ = writeln!(code, "            let s{k} = {e};");
@@ -345,11 +710,6 @@ fn depth_ok(z: f32, stored: f32, func: u32) -> bool {
     if (func == 4u) { return z >= stored; }
     if (func == 5u) { return z > stored; }
     return true;
-}
-
-fn unorm8(x: f32) -> u32 {
-    let v = select(clamp(x, 0.0, 1.0), 0.0, x != x);
-    return u32(floor(v * 255.0 + 0.5));
 }
 
 fn unpack_rgba(p: u32) -> vec4<u32> {
@@ -571,9 +931,14 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 blend_channel(params.alpha_eq, 3u, src, dst, params.blend_const),
             );
         }
-        let cr = rgb555(out.x, x, y);
-        let cg = rgb555(out.y, x, y);
-        let cb = rgb555(out.z, x, y);
+        var cr = out.x;
+        var cg = out.y;
+        var cb = out.z;
+        if ((params.flags & 16u) == 0u) {
+            cr = rgb555(out.x, x, y);
+            cg = rgb555(out.y, x, y);
+            cb = rgb555(out.z, x, y);
+        }
         var packed = color[index];
         if ((params.write_mask & 1u) != 0u) { packed = (packed & 0xffffff00u) | cr; }
         if ((params.write_mask & 2u) != 0u) { packed = (packed & 0xffff00ffu) | (cg << 8u); }
@@ -1215,7 +1580,8 @@ fn params_bytes(target: &Target, state: &DrawState<'_>, triangles: usize, units:
     words[3] = u32::from(rop.depth_test)
         | u32::from(rop.depth_write) << 1
         | u32::from(rop.blend.enabled) << 2
-        | u32::from(rop.cull_back) << 3;
+        | u32::from(rop.cull_back) << 3
+        | u32::from(rop.color888) << 4;
     words[4] = rop.depth_func;
     words[5] = u32::from(rop.write_mask);
     words[6] = u32::from(rop.blend.rgb.src) | u32::from(rop.blend.rgb.dst) << 4 | u32::from(rop.blend.rgb.op) << 8;
@@ -1290,7 +1656,7 @@ pub fn draw_target(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::devices::vpu::shader::{encode, src};
+    use crate::devices::vpu::shader::{encode, encode_h, src};
 
     fn program(stage: u32, code: &[[u32; 4]]) -> Program {
         shader::decode(stage, &code.iter().flatten().copied().collect::<Vec<_>>()).unwrap()
@@ -1358,6 +1724,34 @@ mod tests {
         validate(&raster_wgsl(&fs).0);
         // FP16 FS precision mode.
         let fs = program(0x11, &[encode(Op::Mov, o0, false, 0, &[src(Bank::Input, 1)])]);
+        validate(&raster_wgsl(&fs).0);
+        // v2.1: H flag, colour-8, packed FP16 and TEX8.
+        let fs = program(
+            1,
+            &[
+                encode_h(Op::Mov, dst(0), false, 0, true, &[v1]),
+                encode(Op::Pk8, dst(1), false, 0, &[v1]),
+                encode(Op::Mul8, dst(2), false, 0, &[temp(0), temp(1)]),
+                encode(Op::Up8, o0, false, 0, &[temp(2)]),
+            ],
+        );
+        validate(&raster_wgsl(&fs).0);
+        let fs = program(
+            1,
+            &[
+                encode(Op::Pkh, dst(0), false, 0, &[v1, v2]),
+                encode(Op::Padd, dst(1), false, 0, &[temp(0), temp(0)]),
+                encode(Op::Uph0, o0, false, 0, &[temp(1)]),
+            ],
+        );
+        validate(&raster_wgsl(&fs).0);
+        let fs = program(
+            1,
+            &[
+                encode(Op::Tex8, dst(0), false, 0, &[v2]),
+                encode(Op::Up8, o0, false, 0, &[temp(0)]),
+            ],
+        );
         validate(&raster_wgsl(&fs).0);
     }
 }

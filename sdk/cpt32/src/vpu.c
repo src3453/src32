@@ -27,6 +27,7 @@ void vpu_set_state(uint32_t state_id, uint32_t value) {
   vpu_emit(value);
 }
 void vpu_set_lighting(uint32_t enabled) { vpu_set_state(1u, enabled); }
+void vpu_set_color_depth(uint32_t rgb888) { vpu_set_state(VPU_STATE_COLOR_DEPTH, rgb888); }
 void vpu_set_matrix(uint32_t id, const uint32_t *p) {
   uint32_t i;
   vpu_emit(vpu_command_word(2u, 17u));

@@ -38,7 +38,6 @@ class AssemblerTests(unittest.TestCase):
             '.vs\nmov o0, o1\n',                   # outputs are write-only
             '.vs\nmov v0, v1\nmov o0, v0\n',       # inputs are read-only
             '.vs\nend\nmov o0, v0\n',              # END must be last
-            '.vs fp16\nmov o0, v0\n',              # FP16 only for the FS
             '.vs\n' + 'nop\n' * 128 + 'mov o0, v0\n',
             '.fs\n' + 'nop\n' * 64 + 'mov o0, v0\n',
             '.fs\n' + 'tex r0, v1, s0\n' * 9 + 'mov o0, r0\n',
@@ -51,6 +50,33 @@ class AssemblerTests(unittest.TestCase):
                     vpuasm.assemble(text)
         vpuasm.assemble('.vs\n' + 'nop\n' * 127 + 'mov o0, v0\n')
         vpuasm.assemble('.fs\n' + 'tex r0, v1, s0\n' * 8 + 'mov o0, r0\n')
+
+    def test_v21_instructions_and_checks(self):
+        text = ('.fs\nmad.h r0, v1, c0, r1\npk8 r1, v2\nmul8 r2, r0, r1\n'
+                'up8 o0, r2\n')
+        stage, words = vpuasm.assemble(text)
+        self.assertEqual(stage, 1)
+        self.assertTrue(words[0] >> 4 & 1)  # H flag
+        self.assertEqual(vpuasm.assemble(vpuasm.disassemble(stage, words)), (stage, words))
+        vpuasm.assemble('.vs\nmov.h o0, v0\n')
+        vpuasm.assemble('.vs\nuph0 o0, v0\n')  # packed half unpack is allowed in the VS
+        stage, words = vpuasm.assemble('.vs fp16\nmov o0, v0\n')
+        self.assertEqual(stage, 0x10)
+        self.assertEqual(vpuasm.assemble(vpuasm.disassemble(stage, words)), (stage, words))
+        bad = [
+            '.vs\npk8 r0, v0\nmov o0, v0\n',                 # colour-8 is FS-only
+            '.fs\npadd.h r0, v1, v2\nmov o0, r0\n',          # H on packed
+            '.fs\nmul8_sat r0, v1, v2\nmov o0, r0\n',        # colour-8 saturates already
+            '.fs\nmul8 r0, -v1, v2\nmov o0, r0\n',           # no negate
+            '.fs\nmul8 r0, |v1|, v2\nmov o0, r0\n',          # no abs
+            '.fs\nmul8 o0, r0, r1\n',                        # colour-8 dst is r only
+            '.fs\npmov o0, v1\n',                            # packed dst is r only
+            '.fs\ntex8 r0, v1, s4\nmov o0, r0\n',            # sampler range
+        ]
+        for source in bad:
+            with self.subTest(source=source[:40]):
+                with self.assertRaises(vpuasm.AsmError):
+                    vpuasm.assemble(source)
 
     def test_c_output(self):
         src = HERE / 'fixtures/sample.fsh'

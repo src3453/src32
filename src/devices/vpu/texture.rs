@@ -13,6 +13,8 @@ pub const MAX_TEXTURE_SIZE: u32 = 1024;
 pub enum Format {
     Rgba4444,
     Rgba8888,
+    Rgba16F,
+    Rgba32F,
 }
 
 impl Format {
@@ -20,7 +22,14 @@ impl Format {
         match self {
             Format::Rgba4444 => 2,
             Format::Rgba8888 => 4,
+            Format::Rgba16F => 8,
+            Format::Rgba32F => 16,
         }
+    }
+
+    /// Formats 0 and 1 use the integer 8-bit filter; 2 and 3 decode to binary32.
+    pub(crate) fn is_float(self) -> bool {
+        matches!(self, Format::Rgba16F | Format::Rgba32F)
     }
 }
 
@@ -55,6 +64,8 @@ impl Texture {
         let format = match format_word & 0xf {
             0 => Format::Rgba4444,
             1 => Format::Rgba8888,
+            2 => Format::Rgba16F,
+            3 => Format::Rgba32F,
             _ => return None,
         };
         let cube = format_word & 0x100 != 0;
@@ -109,19 +120,42 @@ impl Texture {
         (w, h, out)
     }
 
-    /// RGBA8 of texel (x, y) in an image starting `offset` bytes into the chain.
-    fn texel(&self, vram: &[u8], offset: usize, w: u32, x: u32, y: u32) -> [u32; 4] {
+    fn texel_bytes<'a>(&'a self, vram: &'a [u8], offset: usize, w: u32, x: u32, y: u32) -> &'a [u8] {
         let i = offset + (y as usize * w as usize + x as usize) * self.format.bytes();
-        let bytes: &[u8] = match &self.storage {
+        match &self.storage {
             Storage::Vram(base) => &vram[*base as usize + i..],
             Storage::Internal(data) => &data[i..],
-        };
+        }
+    }
+
+    /// RGBA8 of texel (x, y) in an image starting `offset` bytes into the chain.
+    /// Formats 2/3 are converted to 8-bit for the approximate GPU upload.
+    fn texel(&self, vram: &[u8], offset: usize, w: u32, x: u32, y: u32) -> [u32; 4] {
+        if self.format.is_float() {
+            return self.texel_f32(vram, offset, w, x, y).map(fmath::unorm8);
+        }
+        let bytes = self.texel_bytes(vram, offset, w, x, y);
         match self.format {
             Format::Rgba8888 => [bytes[0], bytes[1], bytes[2], bytes[3]].map(u32::from),
             Format::Rgba4444 => {
                 let v = u32::from(bytes[0]) << 8 | u32::from(bytes[1]);
                 [v >> 12, v >> 8 & 15, v >> 4 & 15, v & 15].map(|n| n * 17)
             }
+            Format::Rgba16F | Format::Rgba32F => unreachable!(),
+        }
+    }
+
+    /// RGBA as binary32 (formats 2/3; formats 0/1 are `c / 255`).
+    fn texel_f32(&self, vram: &[u8], offset: usize, w: u32, x: u32, y: u32) -> [f32; 4] {
+        let bytes = self.texel_bytes(vram, offset, w, x, y);
+        match self.format {
+            Format::Rgba16F => std::array::from_fn(|c| {
+                fmath::f16_to_f32_daz(u16::from_be_bytes([bytes[c * 2], bytes[c * 2 + 1]]))
+            }),
+            Format::Rgba32F => std::array::from_fn(|c| {
+                fmath::ftz(f32::from_be_bytes(bytes[c * 4..c * 4 + 4].try_into().unwrap()))
+            }),
+            _ => self.texel(vram, offset, w, x, y).map(|v| v as f32 / 255.0),
         }
     }
 }
@@ -223,8 +257,19 @@ fn face_coords(texture: &Texture, coords: &Reg, lane: usize) -> (usize, f32, f32
     (face, s, t)
 }
 
-/// One level, one lane: nearest or bilinear, as RGBA8.
-fn filter(
+/// One filtered level as either 8-bit RGBA or binary32 RGBA.
+#[derive(Clone, Copy)]
+enum Value {
+    U8([u32; 4]),
+    F32([f32; 4]),
+}
+
+fn weight(v: f32) -> u32 {
+    fmath::floor_i32(fmath::mul(fmath::sub(v, v.floor()), 256.0)).clamp(0, 255) as u32
+}
+
+/// One level, one lane: nearest or bilinear, as RGBA8 (formats 0/1).
+fn filter_u8(
     texture: &Texture,
     vram: &[u8],
     mode: &SamplerMode,
@@ -248,7 +293,6 @@ fn filter(
     let sv = fmath::sub(sv, 0.5);
     let i0 = i64::from(fmath::floor_i32(su));
     let j0 = i64::from(fmath::floor_i32(sv));
-    let weight = |v: f32| fmath::floor_i32(fmath::mul(fmath::sub(v, v.floor()), 256.0)).clamp(0, 255) as u32;
     let (a, b) = (weight(su), weight(sv));
     let x = [wrap(i0, w, wu), wrap(i0 + 1, w, wu)];
     let y = [wrap(j0, h, wv), wrap(j0 + 1, h, wv)];
@@ -262,9 +306,115 @@ fn filter(
     })
 }
 
-/// Sample a whole quad. `coords` holds the instruction's source (x, y for 2D;
-/// x, y, z for a cube; w = bias or LOD).
-pub fn sample_quad(texture: &Texture, mode: &SamplerMode, vram: &[u8], coords: &Reg, lod: LodMode) -> Reg {
+/// One level, one lane in binary32 (formats 2/3, spec §11.6).
+fn filter_f32(
+    texture: &Texture,
+    vram: &[u8],
+    mode: &SamplerMode,
+    face: usize,
+    level: u32,
+    s: f32,
+    t: f32,
+    linear: bool,
+) -> [f32; 4] {
+    let (w, h) = (level_size(texture.width, level), level_size(texture.height, level));
+    let offset = texture.image_offset(face, level);
+    let (wu, wv) = if texture.cube { (Wrap::Clamp, Wrap::Clamp) } else { (mode.wrap_u, mode.wrap_v) };
+    let su = fmath::mul(s, w as f32);
+    let sv = fmath::mul(t, h as f32);
+    if !linear {
+        let x = wrap(i64::from(fmath::floor_i32(su)), w, wu);
+        let y = wrap(i64::from(fmath::floor_i32(sv)), h, wv);
+        return texture.texel_f32(vram, offset, w, x, y);
+    }
+    let su = fmath::sub(su, 0.5);
+    let sv = fmath::sub(sv, 0.5);
+    let i0 = i64::from(fmath::floor_i32(su));
+    let j0 = i64::from(fmath::floor_i32(sv));
+    let (a, b) = (weight(su), weight(sv));
+    let x = [wrap(i0, w, wu), wrap(i0 + 1, w, wu)];
+    let y = [wrap(j0, h, wv), wrap(j0 + 1, h, wv)];
+    let c00 = texture.texel_f32(vram, offset, w, x[0], y[0]);
+    let c10 = texture.texel_f32(vram, offset, w, x[1], y[0]);
+    let c01 = texture.texel_f32(vram, offset, w, x[0], y[1]);
+    let c11 = texture.texel_f32(vram, offset, w, x[1], y[1]);
+    let wa0 = (256 - a) as f32 / 256.0;
+    let wa1 = a as f32 / 256.0;
+    let wb0 = (256 - b) as f32 / 256.0;
+    let wb1 = b as f32 / 256.0;
+    std::array::from_fn(|c| {
+        fmath::add(
+            fmath::add(
+                fmath::mul(c00[c], fmath::mul(wa0, wb0)),
+                fmath::mul(c10[c], fmath::mul(wa1, wb0)),
+            ),
+            fmath::add(
+                fmath::mul(c01[c], fmath::mul(wa0, wb1)),
+                fmath::mul(c11[c], fmath::mul(wa1, wb1)),
+            ),
+        )
+    })
+}
+
+fn filter_value(
+    texture: &Texture,
+    vram: &[u8],
+    mode: &SamplerMode,
+    face: usize,
+    level: u32,
+    s: f32,
+    t: f32,
+    linear: bool,
+) -> Value {
+    if texture.format.is_float() {
+        Value::F32(filter_f32(texture, vram, mode, face, level, s, t, linear))
+    } else {
+        Value::U8(filter_u8(texture, vram, mode, face, level, s, t, linear))
+    }
+}
+
+fn mix_levels(a: Value, b: Value, f: u32) -> Value {
+    match (a, b) {
+        (Value::U8(a), Value::U8(b)) => {
+            Value::U8(std::array::from_fn(|c| (a[c] * (256 - f) + b[c] * f + 128) >> 8))
+        }
+        (Value::F32(a), Value::F32(b)) => {
+            let w0 = (256 - f) as f32 / 256.0;
+            let w1 = f as f32 / 256.0;
+            Value::F32(std::array::from_fn(|c| fmath::add(fmath::mul(a[c], w0), fmath::mul(b[c], w1))))
+        }
+        _ => a,
+    }
+}
+
+fn sample_lane(texture: &Texture, vram: &[u8], mode: &SamplerMode, face: usize, s: f32, t: f32, lambda: f32) -> Value {
+    if !(lambda > 0.0) {
+        return filter_value(texture, vram, mode, face, 0, s, t, mode.mag_linear);
+    }
+    let last = texture.levels - 1;
+    match mode.mip {
+        Mip::None => filter_value(texture, vram, mode, face, 0, s, t, mode.min_linear),
+        Mip::Nearest => {
+            let level = (fmath::floor_i32(fmath::add(lambda, 0.5)).max(0) as u32).min(last);
+            filter_value(texture, vram, mode, face, level, s, t, mode.min_linear)
+        }
+        Mip::Linear => {
+            let base = fmath::floor_i32(lambda).max(0) as u32;
+            if base >= last {
+                filter_value(texture, vram, mode, face, last, s, t, mode.min_linear)
+            } else {
+                let f = fmath::floor_i32(fmath::mul(fmath::sub(lambda, lambda.floor()), 256.0)).clamp(0, 255) as u32;
+                let a = filter_value(texture, vram, mode, face, base, s, t, mode.min_linear);
+                let b = filter_value(texture, vram, mode, face, base + 1, s, t, mode.min_linear);
+                mix_levels(a, b, f)
+            }
+        }
+    }
+}
+
+/// The per-lane coordinates and LOD of a quad. `coords` holds the instruction's
+/// source (x, y for 2D; x, y, z for a cube; w = bias or LOD).
+fn quad_lanes(texture: &Texture, mode: &SamplerMode, coords: &Reg, lod: LodMode) -> ([(usize, f32, f32); LANES], [f32; LANES]) {
     let lanes: [(usize, f32, f32); LANES] = std::array::from_fn(|l| face_coords(texture, coords, l));
     // Coarse derivatives in level-0 texels: lane 1 - lane 0 (x), lane 2 - lane 0 (y).
     let (w0, h0) = (texture.width as f32, texture.height as f32);
@@ -276,42 +426,49 @@ pub fn sample_quad(texture: &Texture, mode: &SamplerMode, vram: &[u8], coords: &
     let rho2 = fmath::max(len2(fmath::sub(u1, u0), fmath::sub(v1, v0)), len2(fmath::sub(u2, u0), fmath::sub(v2, v0)));
     let auto = fmath::mul(fmath::lg2(rho2), 0.5);
     let bias = f32::from(mode.bias16) / 16.0;
+    let lambda = std::array::from_fn(|lane| match lod {
+        LodMode::Auto => fmath::add(auto, bias),
+        LodMode::Bias => fmath::add(fmath::add(auto, bias), coords[3][lane]),
+        LodMode::Explicit => fmath::ftz(coords[3][lane]),
+    });
+    (lanes, lambda)
+}
+
+/// Sample a whole quad. `coords` holds the instruction's source (x, y for 2D;
+/// x, y, z for a cube; w = bias or LOD).
+pub fn sample_quad(texture: &Texture, mode: &SamplerMode, vram: &[u8], coords: &Reg, lod: LodMode) -> Reg {
+    let (lanes, lambda) = quad_lanes(texture, mode, coords, lod);
     let mut out = [[0.0; LANES]; 4];
     for lane in 0..LANES {
         let (face, s, t) = lanes[lane];
-        let lambda = match lod {
-            LodMode::Auto => fmath::add(auto, bias),
-            LodMode::Bias => fmath::add(fmath::add(auto, bias), coords[3][lane]),
-            LodMode::Explicit => fmath::ftz(coords[3][lane]),
-        };
-        let rgba = if !(lambda > 0.0) {
-            filter(texture, vram, mode, face, 0, s, t, mode.mag_linear)
-        } else {
-            let last = texture.levels - 1;
-            match mode.mip {
-                Mip::None => filter(texture, vram, mode, face, 0, s, t, mode.min_linear),
-                Mip::Nearest => {
-                    let level = (fmath::floor_i32(fmath::add(lambda, 0.5)).max(0) as u32).min(last);
-                    filter(texture, vram, mode, face, level, s, t, mode.min_linear)
-                }
-                Mip::Linear => {
-                    let base = fmath::floor_i32(lambda).max(0) as u32;
-                    if base >= last {
-                        filter(texture, vram, mode, face, last, s, t, mode.min_linear)
-                    } else {
-                        let f = fmath::floor_i32(fmath::mul(fmath::sub(lambda, lambda.floor()), 256.0)).clamp(0, 255) as u32;
-                        let a = filter(texture, vram, mode, face, base, s, t, mode.min_linear);
-                        let b = filter(texture, vram, mode, face, base + 1, s, t, mode.min_linear);
-                        std::array::from_fn(|c| (a[c] * (256 - f) + b[c] * f + 128) >> 8)
-                    }
+        match sample_lane(texture, vram, mode, face, s, t, lambda[lane]) {
+            Value::U8(c) => {
+                for k in 0..4 {
+                    out[k][lane] = c[k] as f32 / 255.0;
                 }
             }
-        };
-        for c in 0..4 {
-            out[c][lane] = rgba[c] as f32 / 255.0;
+            Value::F32(c) => {
+                for k in 0..4 {
+                    out[k][lane] = c[k];
+                }
+            }
         }
     }
     out
+}
+
+/// `TEX8` (spec §11.13): the same sample as packed RGBA8 words, R in the high
+/// byte. Formats 2/3 are quantized with §11.9's `floor(saturate(c) * 255 + 0.5)`.
+pub fn sample_quad8(texture: &Texture, mode: &SamplerMode, vram: &[u8], coords: &Reg, lod: LodMode) -> [u32; LANES] {
+    let (lanes, lambda) = quad_lanes(texture, mode, coords, lod);
+    std::array::from_fn(|lane| {
+        let (face, s, t) = lanes[lane];
+        let c: [u32; 4] = match sample_lane(texture, vram, mode, face, s, t, lambda[lane]) {
+            Value::U8(c) => c,
+            Value::F32(c) => c.map(fmath::unorm8),
+        };
+        c[0] << 24 | c[1] << 16 | c[2] << 8 | c[3]
+    })
 }
 
 #[cfg(test)]
@@ -336,7 +493,9 @@ mod tests {
         assert!(Texture::in_vram(0, 1, 4, 4, 4, 1 << 20).is_none()); // 4x4 has 3 levels
         assert!(Texture::in_vram(2, 1, 4, 4, 1, 1 << 20).is_none());
         assert!(Texture::in_vram(0, 0x101, 4, 2, 1, 1 << 20).is_none()); // cube must be square
-        assert!(Texture::in_vram(0, 2, 4, 4, 1, 1 << 20).is_none());
+        assert!(Texture::in_vram(0, 2, 4, 4, 1, 1 << 20).is_some()); // RGBA16F
+        assert!(Texture::in_vram(0, 3, 4, 4, 1, 1 << 20).is_some()); // RGBA32F
+        assert!(Texture::in_vram(0, 4, 4, 4, 1, 1 << 20).is_none());
         // 3x1 RGBA4444 is 6 bytes, padded to 8; level 1 (1x1) adds 4
         let t = Texture::in_vram(0, 0, 3, 1, 2, 12).unwrap();
         assert_eq!(t.face_bytes(), 12);
@@ -411,6 +570,71 @@ mod tests {
             let out = sample_quad(&t, &SamplerMode::NEAREST_CLAMP, &vram, &c, LodMode::Explicit);
             assert_eq!(out[0][0], (f as f32 * 40.0) / 255.0, "face {f}");
         }
+    }
+
+    #[test]
+    fn rgba16f_and_rgba32f_decode_and_filter() {
+        let mut vram = vec![0u8; 256];
+        // 2x1 RGBA16F: (1, -2, 0.5, 2^-14) and (NaN, inf, 0, 2^-24 subnormal)
+        let halves: [[u16; 4]; 2] = [
+            [0x3c00, 0xc000, 0x3800, 0x0400],
+            [0x7e00, 0x7c00, 0x0000, 0x0001],
+        ];
+        for (i, texel) in halves.iter().enumerate() {
+            for (c, h) in texel.iter().enumerate() {
+                vram[i * 8 + c * 2..i * 8 + c * 2 + 2].copy_from_slice(&h.to_be_bytes());
+            }
+        }
+        let t = Texture::in_vram(0, 2, 2, 1, 1, vram.len()).unwrap();
+        let out = sample_quad(&t, &SamplerMode::NEAREST_CLAMP, &vram, &coords([0.0, 1.0, 0.0, 0.0], [0.0; 4]), LodMode::Explicit);
+        assert_eq!([0, 1, 2, 3].map(|c| out[c][0]), [1.0, -2.0, 0.5, 6.103_515_6e-5]);
+        assert!(out[0][1].is_nan());
+        assert_eq!(out[1][1], f32::INFINITY);
+        assert_eq!(out[3][1].to_bits(), 0); // DAZ16
+        // Bilinear halfway between 0 and 1 in a 2x1 RGBA16F.
+        vram[0..8].fill(0);
+        vram[8..16].fill(0);
+        for c in 0..4 {
+            vram[8 + c * 2..8 + c * 2 + 2].copy_from_slice(&0x3c00u16.to_be_bytes());
+        }
+        let mut mode = SamplerMode::NEAREST_CLAMP;
+        mode.mag_linear = true;
+        let out = sample_quad(&t, &mode, &vram, &coords([0.5; 4], [0.5; 4]), LodMode::Explicit);
+        assert_eq!([0, 1, 2, 3].map(|c| out[c][0]), [0.5; 4]);
+        // TEX8 quantizes the binary32 result.
+        let packed = sample_quad8(&t, &mode, &vram, &coords([0.5; 4], [0.5; 4]), LodMode::Explicit);
+        assert_eq!(packed[0], 0x8080_8080);
+
+        // 1x1 RGBA32F: denormal flushes, NaN/inf stay.
+        let mut vram = vec![0u8; 64];
+        for (c, v) in [1.5f32, -0.25, f32::NAN, f32::INFINITY].into_iter().enumerate() {
+            vram[c * 4..c * 4 + 4].copy_from_slice(&v.to_be_bytes());
+        }
+        let t = Texture::in_vram(0, 3, 1, 1, 1, vram.len()).unwrap();
+        let out = sample_quad(&t, &SamplerMode::NEAREST_CLAMP, &vram, &coords([0.0; 4], [0.0; 4]), LodMode::Explicit);
+        assert_eq!(out[0][0], 1.5);
+        assert_eq!(out[1][0], -0.25);
+        assert!(out[2][0].is_nan());
+        assert_eq!(out[3][0], f32::INFINITY);
+        vram[0..4].copy_from_slice(&f32::from_bits(1).to_be_bytes());
+        let out = sample_quad(&t, &SamplerMode::NEAREST_CLAMP, &vram, &coords([0.0; 4], [0.0; 4]), LodMode::Explicit);
+        assert_eq!(out[0][0].to_bits(), 0);
+    }
+
+    #[test]
+    fn float_mip_layout_offsets() {
+        // 4x4 RGBA16F: 4*4*8 = 128, 2x2 = 32, 1x1 = 8 -> padded 128/32/8
+        let t = Texture::in_vram(0, 2, 4, 4, 3, 1 << 20).unwrap();
+        assert_eq!(t.face_bytes(), 168);
+        assert_eq!(t.image_offset(0, 1), 128);
+        assert_eq!(t.image_offset(0, 2), 160);
+        // 2x2 RGBA32F cube: 2*2*16 = 64 per face
+        let t = Texture::in_vram(0, 0x103, 2, 2, 1, 1 << 20).unwrap();
+        assert_eq!(t.face_bytes(), 64);
+        assert_eq!(t.image_offset(3, 0), 192);
+        // 1024x1024 RGBA32F is 16 MiB.
+        assert!(Texture::in_vram(0, 3, 1024, 1024, 1, 16 << 20).is_some());
+        assert!(Texture::in_vram(0, 3, 1024, 1024, 1, 8 << 20).is_none());
     }
 
     #[test]

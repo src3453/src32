@@ -73,7 +73,7 @@ static void vertex(uint32_t base, int i, float x, float y, float u, float v, uin
 }
 
 int main(void) {
-    if (CPT32_MMIO32(VPU_CAPS) != 0x3Fu || CPT32_MMIO32(VPU_LIMITS) != 0x20102004u) return 1;
+    if (CPT32_MMIO32(VPU_CAPS) != 0xFFFu || CPT32_MMIO32(VPU_LIMITS) != 0x20102004u) return 1;
     upload(1, vs_words);
     upload(2, fs_texture_words);
     upload(3, fs_color_words);
@@ -113,6 +113,12 @@ int main(void) {
     command(VPU_SET_SHADER, 2, shaders);
     uint32_t list[] = {0x720000, 4, 0x730000, 6, VPU_TOPOLOGY_LIST};
     command(VPU_DRAW_V2, 5, list);
+    /* v2.1 RGB888: the 8-bit value reaches the target without quantization. */
+    uint32_t noblend[] = {0, 0, 0, 0};
+    command(VPU_SET_BLEND, 4, noblend);
+    vpu_set_color_depth(VPU_COLOR_RGB888);
+    uint32_t flat[] = {2, 2, 0, 10, 2, 0, 2, 10, 0, 0x010203u, 255u};
+    command(0x12u, 11, flat);
     vpu_wait_idle();
     if (CPT32_MMIO32(VPU_STATUS) & 0x38u) return 2;
     return 42;
@@ -156,7 +162,8 @@ class VpuGuestTests(unittest.TestCase):
                             '-I', str(ROOT / 'sdk/cpt32/include'), '-I', str(work), '-O1', '-o', str(image)],
                            check=True, capture_output=True, text=True, timeout=300)
             pixels = {(40, 40): 0xFF00FF, (120, 100): 0xFF00FF, (40, 200): 0xFF0000,
-                      (280, 40): 0x00FF00, (280, 200): 0x00FF00, (200, 40): 0x00FF00}
+                      (280, 40): 0x00FF00, (280, 200): 0x00FF00, (200, 40): 0x00FF00,
+                      (3, 3): 0x010203}
             command = [str(harness), str(image), '42', '--frames', '4']
             for (x, y), rgb in pixels.items():
                 command += ['--expect-pixel', f'{x}:{y}={rgb:#08x}']

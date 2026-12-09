@@ -9,7 +9,9 @@ Source syntax (one instruction per line, `;` or `#` comments):
     .vs                 ; or `.fs`, or `.fs fp16`
     dp4 o0.x, v0, c0
     mad_sat r1.xyz, -v1.yzxw, |c4|, r0
+    mad_sat.h r1.xyz, v1, c4, r0   ; .h = the v2.1 H flag
     tex o0, v1, s2      ; txb / txl take the LOD from the source's w
+    pk8 r1, v1          ; v2.1 packed FP16 / 8-bit colour ops
     kil r0
     end                 ; optional, must be last
 
@@ -30,9 +32,21 @@ OPS = {
     'sge': (0x0A, 2), 'cmp': (0x0B, 3), 'frc': (0x0C, 1), 'flr': (0x0D, 1), 'rcp': (0x0E, 1),
     'rsq': (0x0F, 1), 'ex2': (0x10, 1), 'lg2': (0x11, 1), 'tex': (0x20, 1), 'kil': (0x21, 1),
     'txb': (0x22, 1), 'txl': (0x23, 1), 'end': (0x3F, 0),
+    # Packed FP16 (v2.1 §11.12).
+    'pmov': (0x40, 1), 'padd': (0x41, 2), 'pmul': (0x42, 2), 'pmad': (0x43, 3),
+    'pmin': (0x44, 2), 'pmax': (0x45, 2), 'pcmp': (0x46, 3), 'pslt': (0x47, 2),
+    'pkh': (0x48, 2), 'uph0': (0x49, 1), 'uph1': (0x4A, 1),
+    # 8-bit colour arithmetic (v2.1 §11.13).
+    'pk8': (0x50, 1), 'up8': (0x51, 1), 'mul8': (0x52, 2), 'add8': (0x53, 2),
+    'sub8': (0x54, 2), 'min8': (0x55, 2), 'max8': (0x56, 2), 'lrp8': (0x57, 3),
+    'mad8': (0x58, 3), 'spa8': (0x59, 1), 'tex8': (0x5A, 1),
 }
 NAMES = {code: name for name, (code, _) in OPS.items()}
-TEXTURE = {'tex', 'txb', 'txl'}
+TEXTURE = {'tex', 'txb', 'txl', 'tex8'}
+PACKED = set(range(0x40, 0x4B))
+COLOR8 = set(range(0x50, 0x5B))
+RAW = PACKED | COLOR8
+HALF_OUTPUT = {'up8', 'uph0', 'uph1'}
 NO_DST = {'nop', 'end', 'kil'}
 BANKS = {'v': 0, 'c': 1, 'r': 2, 'o': 3}
 BANK_NAMES = 'vcro'
@@ -88,9 +102,9 @@ def _src(text, line):
     return bank << 30 | index << 22 | swizzle << 14 | neg << 13 | absolute << 12
 
 
-def encode(op, dst, saturate, sampler, srcs):
+def encode(op, dst, saturate, sampler, srcs, half=False):
     code, _ = OPS[op]
-    w0 = code << 24 | saturate << 9 | sampler << 5
+    w0 = code << 24 | saturate << 9 | sampler << 5 | half << 4
     if op not in NO_DST:
         bank, index, mask = dst
         enc = (mask & 1) << 3 | (mask & 2) << 1 | (mask & 4) >> 1 | (mask & 8) >> 3
@@ -113,17 +127,19 @@ def assemble(source):
             if parts[0] not in ('.vs', '.fs') or stage is not None:
                 raise AsmError(f'line {n}: expected one .vs or .fs directive')
             stage = parts[0][1:]
-            if parts[1:] == ['fp16'] and stage == 'fs':
+            if parts[1:] == ['fp16']:
                 precision = 1
             elif parts[1:]:
                 raise AsmError(f'line {n}: unknown option {parts[1:]}')
             continue
         if stage is None:
             raise AsmError(f'line {n}: missing .vs or .fs')
-        m = re.fullmatch(r'([a-z0-9]+)(_sat)?\s*(.*)', text)
-        op, saturate, rest = m.group(1), bool(m.group(2)), m.group(3)
+        m = re.fullmatch(r'([a-z0-9]+)(_sat)?(\.h)?\s*(.*)', text)
+        op, saturate, half, rest = m.group(1), bool(m.group(2)), bool(m.group(3)), m.group(4)
         if op not in OPS:
             raise AsmError(f'line {n}: unknown instruction {op!r}')
+        if half and OPS[op][0] in RAW:
+            raise AsmError(f'line {n}: .h is not allowed on {op}')
         operands = [o.strip() for o in rest.split(',')] if rest.strip() else []
         sampler = 0
         if op in TEXTURE:
@@ -138,9 +154,11 @@ def assemble(source):
             dst = _dst(operands.pop(0), n)
         elif saturate:
             raise AsmError(f'line {n}: {op} has no destination to saturate')
+        if saturate and OPS[op][0] in COLOR8:
+            raise AsmError(f'line {n}: {op} is already saturated')
         if len(operands) != arity:
             raise AsmError(f'line {n}: {op} takes {arity} source(s)')
-        words += encode(op, dst, saturate, sampler, [_src(o, n) for o in operands])
+        words += encode(op, dst, saturate, sampler, [_src(o, n) for o in operands], half)
     if stage is None:
         raise AsmError('empty program')
     stage_word = (0 if stage == 'vs' else 1) | precision << 4
@@ -153,8 +171,8 @@ def check(stage_word, words):
     if stage_word & ~0xFF or stage_word & 0xF > 1:
         raise AsmError('bad stage word')
     stage = 'vs' if stage_word & 0xF == 0 else 'fs'
-    if stage_word >> 4 not in ((0, 1) if stage == 'fs' else (0,)):
-        raise AsmError('FP16 is only for the FS')
+    if stage_word >> 4 not in (0, 1):
+        raise AsmError('bad precision')
     limit, inputs, outputs = LIMITS[stage]
     if not words or len(words) % 4:
         raise AsmError('program length')
@@ -169,10 +187,16 @@ def check(stage_word, words):
             raise AsmError(f'instruction {k}: opcode')
         if name == 'end' and k != count - 1:
             raise AsmError('END must be last')
-        if w[0] & 0x1F:
+        if w[0] & 0xF:
             raise AsmError(f'instruction {k}: reserved bits')
-        if (name in TEXTURE or name == 'kil') and stage != 'fs':
+        code = w[0] >> 24
+        half = bool(w[0] >> 4 & 1)
+        if half and (code in RAW or name in ('nop', 'end')):
+            raise AsmError(f'instruction {k}: H flag on {name}')
+        if (name in TEXTURE or name == 'kil' or code in COLOR8) and stage != 'fs':
             raise AsmError(f'instruction {k}: {name} is FS-only')
+        if code in COLOR8 and w[0] >> 9 & 1:
+            raise AsmError(f'instruction {k}: {name} is already saturated')
         sampler = w[0] >> 5 & 0xF
         if name in TEXTURE:
             if sampler >= SAMPLERS:
@@ -183,6 +207,8 @@ def check(stage_word, words):
         if name not in NO_DST:
             bank, index = w[0] >> 22 & 3, w[0] >> 14 & 0xFF
             ok = (bank == 2 and index < TEMPS) or (bank == 3 and index < outputs)
+            if code in RAW:
+                ok = (bank == 2 and index < TEMPS) or (name in HALF_OUTPUT and bank == 3 and index < outputs)
             if not ok:
                 raise AsmError(f'instruction {k}: destination')
             if bank == 3 and index == 0:
@@ -199,6 +225,8 @@ def check(stage_word, words):
             bank, index = s >> 30, s >> 22 & 0xFF
             if s & 0xFFF or bank == 3 or (bank == 0 and index >= inputs) or (bank == 2 and index >= TEMPS):
                 raise AsmError(f'instruction {k}: source {i}')
+            if code in COLOR8 and (s >> 12 & 3):
+                raise AsmError(f'instruction {k}: {name} has no abs or negate')
     if tex > MAX_TEX:
         raise AsmError(f'{tex} texture instructions; the limit is {MAX_TEX}')
     if o0 != 0xF:
@@ -220,7 +248,8 @@ def _fmt_src(s):
 
 def disassemble(stage_word, words):
     check(stage_word, words)
-    lines = ['.vs' if stage_word & 0xF == 0 else ('.fs fp16' if stage_word >> 4 else '.fs')]
+    stage = '.vs' if stage_word & 0xF == 0 else '.fs'
+    lines = [stage + (' fp16' if stage_word >> 4 & 0xF else '')]
     for k in range(0, len(words), 4):
         w = words[k:k + 4]
         name = NAMES[w[0] >> 24]
@@ -236,7 +265,8 @@ def disassemble(stage_word, words):
         if name in TEXTURE:
             ops.append(f's{w[0] >> 5 & 0xF}')
         sat = '_sat' if w[0] >> 9 & 1 else ''
-        lines.append(f'{name}{sat} {", ".join(ops)}'.rstrip())
+        half = '.h' if w[0] >> 4 & 1 else ''
+        lines.append(f'{name}{sat}{half} {", ".join(ops)}'.rstrip())
     return '\n'.join(lines) + '\n'
 
 

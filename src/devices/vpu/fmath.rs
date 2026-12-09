@@ -192,6 +192,118 @@ pub fn lg2(x: f32) -> f32 {
     fixed as f32 * (1.0 / 16_777_216.0)
 }
 
+/// An 8-bit unorm from a float channel: NaN is 0, clamped to [0, 1], then
+/// `floor(c * 255 + 0.5)` (spec §11.9).
+#[inline]
+pub fn unorm8(c: f32) -> u32 {
+    floor_i32(add(mul(saturate(c), 255.0), 0.5)) as u32
+}
+
+/// binary16 bits to binary32, exactly (subnormals included).
+pub fn f16_to_f32(bits: u16) -> f32 {
+    let sign = u32::from(bits & 0x8000) << 16;
+    let exponent = u32::from((bits >> 10) & 0x1f);
+    let fraction = u32::from(bits & 0x3ff);
+    if exponent == 0 {
+        // 0 or a binary16 subnormal: fraction * 2^-24, exact in binary32.
+        let v = fraction as f32 * (1.0 / 16_777_216.0);
+        return if sign != 0 { -v } else { v };
+    }
+    if exponent == 31 {
+        return f32::from_bits(sign | 0x7f80_0000 | fraction << 13);
+    }
+    f32::from_bits(sign | (exponent + 112) << 23 | fraction << 13)
+}
+
+/// binary16 bits to binary32 with DAZ16: exponent 0 (zero and subnormal) reads
+/// as a zero of the same sign (spec §11.6, §11.12).
+pub fn f16_to_f32_daz(bits: u16) -> f32 {
+    if bits & 0x7c00 == 0 {
+        f32::from_bits(u32::from(bits & 0x8000) << 16)
+    } else {
+        f16_to_f32(bits)
+    }
+}
+
+/// binary16 bits to f64 (exact; used by the packed-FP16 reference arithmetic).
+pub fn f16_to_f64(bits: u16) -> f64 {
+    f64::from(f16_to_f32(bits))
+}
+
+/// binary16 bits to f64 with DAZ16 (the packed-FP16 operand read).
+pub fn f16_to_f64_daz(bits: u16) -> f64 {
+    f64::from(f16_to_f32_daz(bits))
+}
+
+/// binary32 to binary16 bits with the FP16 rounding of §11.4: nearest even to
+/// 10 significand bits, a signed zero below 2^-14 and a signed infinity above
+/// 65504. NaN becomes `0x7e00`.
+pub fn f32_to_f16_bits(x: f32) -> u16 {
+    if x.is_nan() {
+        return 0x7e00;
+    }
+    let sign = if x.is_sign_negative() { 0x8000 } else { 0 };
+    if x.is_infinite() {
+        return sign | 0x7c00;
+    }
+    if x == 0.0 {
+        return sign;
+    }
+    let bits = x.to_bits();
+    let mut exponent = ((bits >> 23) & 0xff) as i32 - 127;
+    let mut fraction = bits & 0x7f_ffff;
+    fraction = fraction.wrapping_add(0x1000 + ((fraction >> 13) & 1));
+    if fraction >= 0x80_0000 {
+        fraction = 0;
+        exponent += 1;
+    }
+    if exponent < -14 {
+        return sign;
+    }
+    if exponent > 15 {
+        return sign | 0x7c00;
+    }
+    sign | ((exponent + 15) as u16) << 10 | (fraction >> 13) as u16
+}
+
+/// f64 to binary16 bits, rounding once (nearest even), with the same range
+/// rules as `f32_to_f16_bits`. Used by the packed-FP16 reference arithmetic.
+pub fn f64_to_f16_bits(x: f64) -> u16 {
+    if x.is_nan() {
+        return 0x7e00;
+    }
+    let sign = if x.is_sign_negative() { 0x8000 } else { 0 };
+    if x.is_infinite() {
+        return sign | 0x7c00;
+    }
+    if x == 0.0 {
+        return sign;
+    }
+    let bits = x.to_bits();
+    let mut exponent = ((bits >> 52) & 0x7ff) as i32 - 1023;
+    let fraction = bits & ((1u64 << 52) - 1);
+    if exponent < -14 {
+        return sign;
+    }
+    if exponent > 15 {
+        return sign | 0x7c00;
+    }
+    let mut keep = (fraction >> 42) as u32;
+    let low = fraction & ((1u64 << 42) - 1);
+    let half = 1u64 << 41;
+    if low > half || (low == half && keep & 1 != 0) {
+        keep += 1;
+    }
+    if keep >= 1 << 10 {
+        keep = 0;
+        exponent += 1;
+    }
+    if exponent > 15 {
+        return sign | 0x7c00;
+    }
+    sign | ((exponent + 15) as u16) << 10 | keep as u16
+}
+
 /// The FP16 precision mode (spec §11.4): round the significand to 10 bits
 /// (nearest even), then give a signed zero below 2^-14 (no binary16 denormals)
 /// and a signed infinity above 65504. NaN stays NaN. The value stays binary32.
@@ -319,6 +431,33 @@ mod tests {
         assert_eq!(min(f32::NAN, 2.0), 2.0);
         assert_eq!(max(1.0, f32::NAN), 1.0);
         assert_eq!(min(0.0, -0.0).to_bits(), 0);
+    }
+
+    #[test]
+    fn binary16_decode_and_round_trip() {
+        assert_eq!(f16_to_f32(0x3c00), 1.0);
+        assert_eq!(f16_to_f32(0xc000), -2.0);
+        assert_eq!(f16_to_f32(0x7bff), 65504.0);
+        assert_eq!(f16_to_f32(0x0001), 2.0f32.powi(-24)); // subnormal, exact
+        assert_eq!(f16_to_f32_daz(0x0001).to_bits(), 0);
+        assert_eq!(f16_to_f32_daz(0x8001).to_bits(), 0x8000_0000);
+        for bits in 0..=0xffffu32 {
+            let bits = bits as u16;
+            let value = f16_to_f32(bits);
+            if bits & 0x7c00 == 0 {
+                // Zero and subnormals: the FP16 rule has no subnormals.
+                assert_eq!(f32_to_f16_bits(value), bits & 0x8000, "{bits:04x}");
+            } else if bits & 0x7c00 == 0x7c00 && bits & 0x3ff != 0 {
+                assert_eq!(f32_to_f16_bits(value), 0x7e00, "{bits:04x}");
+            } else {
+                assert_eq!(f32_to_f16_bits(value), bits, "{bits:04x}");
+            }
+        }
+        assert_eq!(f64_to_f16_bits(1.0), 0x3c00);
+        assert_eq!(f64_to_f16_bits(1.0 + 1.0 / 2048.0), 0x3c00);
+        assert_eq!(f64_to_f16_bits(1.0 + 3.0 / 2048.0), 0x3c02);
+        assert_eq!(f64_to_f16_bits(65520.0), 0x7c00);
+        assert_eq!(f64_to_f16_bits(-1.0e-5), 0x8000);
     }
 
     #[test]

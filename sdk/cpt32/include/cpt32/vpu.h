@@ -20,9 +20,16 @@
 #define VPU_CAPS_SHADER 0x01u
 #define VPU_CAPS_BLEND 0x02u
 #define VPU_CAPS_FS_FP16 0x04u
+#define VPU_CAPS_FP16 0x04u
 #define VPU_CAPS_FILTER 0x08u
 #define VPU_CAPS_CUBE 0x10u
 #define VPU_CAPS_VRAM_TEXTURE 0x20u
+#define VPU_CAPS_RGB888 0x40u
+#define VPU_CAPS_FP16_OP 0x80u
+#define VPU_CAPS_PACKED_FP16 0x100u
+#define VPU_CAPS_COLOR8 0x200u
+#define VPU_CAPS_RGBA16F 0x400u
+#define VPU_CAPS_RGBA32F 0x800u
 #define VPU_SHADER_UPLOAD 0x20u
 #define VPU_SET_SHADER 0x21u
 #define VPU_SET_CONST 0x22u
@@ -47,7 +54,13 @@
 /* SET_TEXTURE の format */
 #define VPU_TEXTURE_RGBA4444 0u
 #define VPU_TEXTURE_RGBA8888 1u
+#define VPU_TEXTURE_RGBA16F 2u
+#define VPU_TEXTURE_RGBA32F 3u
 #define VPU_TEXTURE_CUBE 0x100u
+/* SET_STATE 7: カラー出力の精度（0 = RGB555、1 = RGB888） */
+#define VPU_STATE_COLOR_DEPTH 7u
+#define VPU_COLOR_RGB555 0u
+#define VPU_COLOR_RGB888 1u
 /* SET_SAMPLER の mode */
 #define VPU_WRAP_REPEAT 0u
 #define VPU_WRAP_CLAMP 1u
@@ -94,6 +107,8 @@ void vpu_clear(uint32_t flags, uint32_t rgba, uint32_t depth);
 void vpu_set_state(uint32_t state_id, uint32_t value);
 /* 固定機能ライティングの有効・無効を設定します。 */
 void vpu_set_lighting(uint32_t enabled);
+/* カラー出力の精度を設定します（VPU_COLOR_RGB555 / VPU_COLOR_RGB888）。 */
+void vpu_set_color_depth(uint32_t rgb888);
 /* 行優先のbinary32ビット列16ワードで指定行列を設定します。 */
 void vpu_set_matrix(uint32_t matrix_id, const uint32_t *matrix_words);
 /* 指定行列を4×4の単位行列に設定します。 */
