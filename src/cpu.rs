@@ -1,9 +1,10 @@
 // CPU: Central Processing Unit implementation
 // This module defines the SRC32 CPU struct, instruction set, and execution logic for the CPT32 emulator.
 
-// Features: SRC32-ALMSIP
+// Features: SRC32-ALMSIPF
 
 use crate::bus::{Bus, BusAccessSource, BusRegion};
+use crate::cpu_fpu::{self, FpuInstruction};
 use crate::cpu_privilege::{
     Access, EXT_P, EXT_V, Exception, SystemState, format_sr, format_syscall,
 };
@@ -101,6 +102,7 @@ enum Instruction {
     Ldil { rd: u8, imm: u16 },
     Ldih { rd: u8, imm: u16 },
     Unknown(u32),
+    Fpu(FpuInstruction),
     Iret,
     Syscall { imm: u16 },
     Mfsr { rd: u8, sr: u16 },
@@ -134,7 +136,8 @@ const EXT_L: u32 = 0x04; // Extension L (Load/Store): adds byte/halfword load/st
 const EXT_M: u32 = 0x08; // Extension M (Mul/Div): adds multiplication and division instructions
 const EXT_S: u32 = 0x10; // Extension S (Short Mode)
 const EXT_I: u32 = 0x20; // Extension I (Interrupts)
-const CPU_FEATURES: u32 = EXT_BASE | EXT_A | EXT_L | EXT_M | EXT_S | EXT_I | EXT_P | EXT_V; // CPUID features bitfield
+const EXT_F: u32 = 0x40; // Extension F (single-precision FPU)
+const CPU_FEATURES: u32 = EXT_BASE | EXT_A | EXT_L | EXT_M | EXT_S | EXT_I | EXT_F | EXT_P | EXT_V; // CPUID features bitfield
 const CPU_ID: u32 = 0x5352_4332; // "SRC2" style tag
 pub const IRQ_VECTOR_BASE: u32 = 0xFFFF_0100;
 
@@ -624,19 +627,16 @@ impl Cpu {
             ) | PendingInstruction::Short(ShortInstruction::St { .. })
         )
     }
-    fn is_mul(insn: PendingInstruction) -> bool {
-        matches!(
-            insn,
-            PendingInstruction::Normal(Instruction::Mul { .. } | Instruction::Mulh { .. })
-        )
-    }
-    fn is_div(insn: PendingInstruction) -> bool {
-        matches!(
-            insn,
+    /// Cycles from issue to commit: 1, or more for multiply, divide and F.
+    fn latency(insn: PendingInstruction) -> u32 {
+        match insn {
+            PendingInstruction::Normal(Instruction::Mul { .. } | Instruction::Mulh { .. }) => 3,
             PendingInstruction::Normal(
-                Instruction::Div { .. } | Instruction::Divu { .. } | Instruction::Mod { .. }
-            )
-        )
+                Instruction::Div { .. } | Instruction::Divu { .. } | Instruction::Mod { .. },
+            ) => 16,
+            PendingInstruction::Normal(Instruction::Fpu(fpu)) => fpu.op.latency(),
+            _ => 1,
+        }
     }
 
     /// Advance one emulated clock using the selected interpreter path.
@@ -746,12 +746,13 @@ impl Cpu {
                         CpuState::MemRead
                     } else if Self::is_store(instruction) {
                         CpuState::MemWrite
-                    } else if Self::is_mul(instruction) {
-                        self.cycles_left = 3;
-                        CpuState::Mul
-                    } else if Self::is_div(instruction) {
-                        self.cycles_left = 16;
-                        CpuState::Div
+                    } else if Self::latency(instruction) > 1 {
+                        self.cycles_left = Self::latency(instruction) as _;
+                        if Self::latency(instruction) > 3 {
+                            CpuState::Div
+                        } else {
+                            CpuState::Mul
+                        }
                     } else {
                         CpuState::Execute
                     };
@@ -900,12 +901,14 @@ impl Cpu {
 
     fn issue_cached_instruction<const PROFILE: bool>(&mut self, instruction: PendingInstruction) {
         self.instruction = Some(instruction);
-        if Self::is_mul(instruction) {
-            self.cycles_left = 2;
-            self.state = CpuState::Mul;
-        } else if Self::is_div(instruction) {
-            self.cycles_left = 15;
-            self.state = CpuState::Div;
+        let latency = Self::latency(instruction);
+        if latency > 1 {
+            self.cycles_left = (latency - 1) as _;
+            self.state = if latency > 3 {
+                CpuState::Div
+            } else {
+                CpuState::Mul
+            };
         } else {
             let execute_start = Self::profile_start::<PROFILE>();
             self.commit_cached_instruction();
@@ -1401,6 +1404,10 @@ impl Cpu {
             },
             0x3C => Instruction::Ldil { rd, imm: imm_u16 },
             0x3D => Instruction::Ldih { rd, imm: imm_u16 },
+            cpu_fpu::EXTR_OPCODE_U8 => match FpuInstruction::decode(raw) {
+                Some(fpu) => Instruction::Fpu(fpu),
+                None => Instruction::Unknown(raw),
+            },
             0x3E => Instruction::Cpuid,
             0x3F => Instruction::Halt,
             0x20 => Instruction::Iret,
@@ -1502,6 +1509,7 @@ impl Cpu {
             Instruction::Ldil { rd, imm } => format!("LDIL R{}, 0x{:04X}", rd, imm),
             Instruction::Ldih { rd, imm } => format!("LDIH R{}, 0x{:04X}", rd, imm),
             Instruction::Unknown(raw) => format!(".dword 0x{:08X}", raw),
+            Instruction::Fpu(fpu) => fpu.format(),
         }
     }
 
@@ -1652,6 +1660,15 @@ impl Cpu {
 
         match insn {
             Instruction::Nop => {}
+            Instruction::Fpu(fpu) => {
+                let value = cpu_fpu::execute(
+                    fpu.op,
+                    self.read_reg(fpu.rs1 as usize),
+                    self.read_reg(fpu.rs2 as usize),
+                    self.read_reg(fpu.rs3 as usize),
+                );
+                self.write_gpr(fpu.rd as usize, value);
+            }
             Instruction::Ld { rd, base, offset } => {
                 let addr = Self::add_signed(self.read_reg(base as usize), offset);
                 let value = self.sys.read_translated(&mut self.bus, addr, pa, 4);

@@ -6,6 +6,7 @@
 // same architectural state (registers, PC, mode, memory).
 
 use crate::bus::{Bus, BusAccessSource, BusRegion};
+use crate::cpu_fpu::{self, FpuInstruction};
 use crate::cpu_privilege::{
     Access, EXT_P, EXT_V, Exception, SystemState, format_sr, format_syscall,
 };
@@ -30,10 +31,11 @@ const EXT_L: u32 = 0x04;
 const EXT_M: u32 = 0x08;
 const EXT_S: u32 = 0x10;
 const EXT_I: u32 = 0x20;
+const EXT_F: u32 = 0x40;
 const EXT_C: u32 = 0x400; // Extension C: split L1 instruction/data cache (doc/spec_CPU_cache.md)
 const EXT_P_SMALL: u32 = 0x80; // Extension p (lowercase): pipelining (micro-arch only, no ISA change)
 const CPU_FEATURES: u32 =
-    EXT_BASE | EXT_A | EXT_L | EXT_M | EXT_S | EXT_I | EXT_P_SMALL | EXT_P | EXT_V | EXT_C;
+    EXT_BASE | EXT_A | EXT_L | EXT_M | EXT_S | EXT_I | EXT_F | EXT_P_SMALL | EXT_P | EXT_V | EXT_C;
 const CPU_ID: u32 = 0x5352_4332;
 
 const INSN_SIZE: u32 = 4;
@@ -82,6 +84,7 @@ enum Instruction {
     Ldil { rd: u8, imm: u16 },
     Ldih { rd: u8, imm: u16 },
     Unknown(u32),
+    Fpu(FpuInstruction),
     Iret,
     Syscall { imm: u16 },
     Mfsr { rd: u8, sr: u16 },
@@ -141,6 +144,8 @@ struct IdEx {
     // Register values sampled at ID (before forwarding correction at EX).
     op_a: u32,
     op_b: u32,
+    // Third source (FMAD), sampled like the others.
+    op_c: u32,
     is_load: bool,
     is_store: bool,
     exception: Option<Exception>,
@@ -324,6 +329,7 @@ fn invalid_id_ex() -> IdEx {
         dest: None,
         op_a: 0,
         op_b: 0,
+        op_c: 0,
         is_load: false,
         is_store: false,
         exception: None,
@@ -919,6 +925,7 @@ impl PipelineCpu {
             Instruction::Ldil { rd, imm } => format!("LDIL R{rd}, 0x{imm:04X}"),
             Instruction::Ldih { rd, imm } => format!("LDIH R{rd}, 0x{imm:04X}"),
             Instruction::Unknown(raw) => format!(".dword 0x{raw:08X}"),
+            Instruction::Fpu(fpu) => fpu.format(),
         }
     }
 
@@ -1047,6 +1054,10 @@ impl PipelineCpu {
             },
             0x3C => Instruction::Ldil { rd, imm: imm_u16 },
             0x3D => Instruction::Ldih { rd, imm: imm_u16 },
+            cpu_fpu::EXTR_OPCODE_U8 => match FpuInstruction::decode(raw) {
+                Some(fpu) => Instruction::Fpu(fpu),
+                None => Instruction::Unknown(raw),
+            },
             0x3E => Instruction::Cpuid,
             0x3F => Instruction::Halt,
             0x20 => Instruction::Iret,
@@ -1212,6 +1223,14 @@ impl PipelineCpu {
                         out.op_a = self.read_arch(rs as usize);
                     }
                     Instruction::Cpuid => {}
+                    Instruction::Fpu(fpu) => {
+                        out.srcs = [fpu.rs1 as usize, fpu.rs2 as usize, fpu.rs3 as usize];
+                        out.n_srcs = fpu.op.sources();
+                        out.op_a = self.read_arch(fpu.rs1 as usize);
+                        out.op_b = self.read_arch(fpu.rs2 as usize);
+                        out.op_c = self.read_arch(fpu.rs3 as usize);
+                        out.dest = Some(fpu.rd as usize);
+                    }
                     Instruction::Halt
                     | Instruction::Iret
                     | Instruction::Syscall { .. }
@@ -1367,6 +1386,12 @@ impl PipelineCpu {
             id_ex.op_b
         };
 
+        let fwd_c = if id_ex.n_srcs >= 3 {
+            self.forwarded(id_ex.srcs[2], id_ex.op_c)
+        } else {
+            id_ex.op_c
+        };
+
         // Exceptions travel to commit as no-ops (no writeback, no memory).
         let exception = id_ex.exception.or(match id_ex.decoded {
             Decoded::Normal(
@@ -1402,6 +1427,10 @@ impl PipelineCpu {
                     out.dest = None;
                 }
                 Instruction::Add { .. } => out.alu_result = fwd_a.wrapping_add(fwd_b),
+                Instruction::Fpu(fpu) => {
+                    // Unused operands are ignored by the operation.
+                    out.alu_result = cpu_fpu::execute(fpu.op, fwd_a, fwd_b, fwd_c);
+                }
                 Instruction::Addi { imm, .. } => {
                     out.alu_result = fwd_a.wrapping_add((imm as i32) as u32);
                 }
@@ -1674,8 +1703,11 @@ impl PipelineCpu {
         (out, None)
     }
 
-    fn is_mul_div(decoded: &Decoded) -> Option<u32> {
+    fn multi_cycle_latency(decoded: &Decoded) -> Option<u32> {
         match decoded {
+            Decoded::Normal(Instruction::Fpu(fpu)) if fpu.op.latency() > 1 => {
+                Some(fpu.op.latency())
+            }
             Decoded::Normal(Instruction::Mul { .. } | Instruction::Mulh { .. }) => {
                 Some(MUL_LATENCY)
             }
@@ -1699,16 +1731,16 @@ impl PipelineCpu {
         id_srcs.contains(&dest)
     }
 
-    fn id_sources(&self, if_id: &IfId) -> [usize; 2] {
-        // At most two sources; R0 pads unused entries and cannot hazard.
+    fn id_sources(&self, if_id: &IfId) -> [usize; 3] {
+        // At most three sources; R0 pads unused entries and cannot hazard.
         match if_id.raw {
             RawInstr::Normal(raw) => match Self::decode(raw) {
                 Instruction::Ld { base, .. }
                 | Instruction::Ldb { base, .. }
-                | Instruction::Ldh { base, .. } => [base as usize, REG_ZERO],
+                | Instruction::Ldh { base, .. } => [base as usize, REG_ZERO, REG_ZERO],
                 Instruction::St { rd, base, .. }
                 | Instruction::Stb { rd, base, .. }
-                | Instruction::Sth { rd, base, .. } => [base as usize, rd as usize],
+                | Instruction::Sth { rd, base, .. } => [base as usize, rd as usize, REG_ZERO],
                 Instruction::Add { rs1, rs2, .. }
                 | Instruction::Sub { rs1, rs2, .. }
                 | Instruction::Slt { rs1, rs2, .. }
@@ -1724,34 +1756,49 @@ impl PipelineCpu {
                 | Instruction::Div { rs1, rs2, .. }
                 | Instruction::Mod { rs1, rs2, .. }
                 | Instruction::Mulh { rs1, rs2, .. }
-                | Instruction::Divu { rs1, rs2, .. } => [rs1 as usize, rs2 as usize],
-                Instruction::Addi { rs1, .. } => [rs1 as usize, REG_ZERO],
+                | Instruction::Divu { rs1, rs2, .. } => [rs1 as usize, rs2 as usize, REG_ZERO],
+                Instruction::Addi { rs1, .. } => [rs1 as usize, REG_ZERO, REG_ZERO],
                 Instruction::Beq { rs1, rs2, .. } | Instruction::Bne { rs1, rs2, .. } => {
-                    [rs1 as usize, rs2 as usize]
+                    [rs1 as usize, rs2 as usize, REG_ZERO]
                 }
-                Instruction::Jr { rd } | Instruction::Jrs { rd } => [rd as usize, REG_ZERO],
-                Instruction::Jalr { rd } | Instruction::Jalrs { rd } => [rd as usize, REG_ZERO],
+                Instruction::Jr { rd } | Instruction::Jrs { rd } => {
+                    [rd as usize, REG_ZERO, REG_ZERO]
+                }
+                Instruction::Jalr { rd } | Instruction::Jalrs { rd } => {
+                    [rd as usize, REG_ZERO, REG_ZERO]
+                }
                 Instruction::Ldil { rd, .. } | Instruction::Ldih { rd, .. } => {
-                    [rd as usize, REG_ZERO]
+                    [rd as usize, REG_ZERO, REG_ZERO]
                 }
-                Instruction::Mtsr { rs, .. } => [rs as usize, REG_ZERO],
-                _ => [REG_ZERO, REG_ZERO],
+                Instruction::Fpu(fpu) => [fpu.rs1 as usize, fpu.rs2 as usize, fpu.rs3 as usize],
+                Instruction::Mtsr { rs, .. } => [rs as usize, REG_ZERO, REG_ZERO],
+                _ => [REG_ZERO, REG_ZERO, REG_ZERO],
             },
             RawInstr::Short(raw) => match Self::decode_short(raw) {
-                ShortInstruction::Mov { rs1, .. } => [Self::short_reg_to_gpr(rs1), REG_ZERO],
-                ShortInstruction::Add { rs1, rs2, .. } => {
-                    [Self::short_reg_to_gpr(rs1), Self::short_reg_to_gpr(rs2)]
+                ShortInstruction::Mov { rs1, .. } => {
+                    [Self::short_reg_to_gpr(rs1), REG_ZERO, REG_ZERO]
                 }
-                ShortInstruction::Addi { rd, .. } => [Self::short_reg_to_gpr(rd), REG_ZERO],
-                ShortInstruction::Ld { rs1, .. } => [Self::short_reg_to_gpr(rs1), REG_ZERO],
-                ShortInstruction::St { rd, rs1 } => {
-                    [Self::short_reg_to_gpr(rd), Self::short_reg_to_gpr(rs1)]
+                ShortInstruction::Add { rs1, rs2, .. } => [
+                    Self::short_reg_to_gpr(rs1),
+                    Self::short_reg_to_gpr(rs2),
+                    REG_ZERO,
+                ],
+                ShortInstruction::Addi { rd, .. } => {
+                    [Self::short_reg_to_gpr(rd), REG_ZERO, REG_ZERO]
                 }
+                ShortInstruction::Ld { rs1, .. } => {
+                    [Self::short_reg_to_gpr(rs1), REG_ZERO, REG_ZERO]
+                }
+                ShortInstruction::St { rd, rs1 } => [
+                    Self::short_reg_to_gpr(rd),
+                    Self::short_reg_to_gpr(rs1),
+                    REG_ZERO,
+                ],
                 ShortInstruction::Bz { rd, .. } | ShortInstruction::Bnz { rd, .. } => {
-                    [Self::short_reg_to_gpr(rd), REG_ZERO]
+                    [Self::short_reg_to_gpr(rd), REG_ZERO, REG_ZERO]
                 }
-                ShortInstruction::Jr { rd } => [Self::short_reg_to_gpr(rd), REG_ZERO],
-                _ => [REG_ZERO, REG_ZERO],
+                ShortInstruction::Jr { rd } => [Self::short_reg_to_gpr(rd), REG_ZERO, REG_ZERO],
+                _ => [REG_ZERO, REG_ZERO, REG_ZERO],
             },
         }
     }
@@ -2174,7 +2221,7 @@ impl PipelineCpu {
         // the EX delay counter instead of advancing it to MEM. The op stays
         // in ID/EX while the front end holds and MEM/WB drain.
         if !delay_done && !load_use_stall && self.id_ex.valid {
-            if let Some(lat) = Self::is_mul_div(&self.id_ex.decoded) {
+            if let Some(lat) = Self::multi_cycle_latency(&self.id_ex.decoded) {
                 self.ex_cycles_left = lat - 1;
                 self.ex_armed = true;
                 self.stall_cycles += 1;
@@ -2256,10 +2303,12 @@ impl PipelineCpu {
         // always wins over a prediction from a younger instruction.
         if redirect.is_none() && next_id_ex.valid && next_id_ex.exception.is_none() {
             let offset = match next_id_ex.decoded {
-                Decoded::Normal(Instruction::Beq { offset, .. } | Instruction::Bne { offset, .. })
-                    if offset < 0 => Some(offset),
-                Decoded::Short(ShortInstruction::Bz { offset, .. } | ShortInstruction::Bnz { offset, .. })
-                    if offset < 0 => Some(offset as i16),
+                Decoded::Normal(
+                    Instruction::Beq { offset, .. } | Instruction::Bne { offset, .. },
+                ) if offset < 0 => Some(offset),
+                Decoded::Short(
+                    ShortInstruction::Bz { offset, .. } | ShortInstruction::Bnz { offset, .. },
+                ) if offset < 0 => Some(offset as i16),
                 _ => None,
             };
             if let Some(offset) = offset {
@@ -2624,6 +2673,16 @@ mod hazard_tests {
                         | (((register + 1) % 32) << 16)
                         | (((register + 2) % 32) << 11),
                 ));
+            }
+        }
+        // EXTR places its register fields differently.
+        for op2 in 0u32..64 {
+            for register in 0u32..32 {
+                let mad = (op2 << 20) | (register << 10);
+                let fields = ((register + 1) % 32) << 5 | ((register + 2) % 32);
+                check(RawInstr::Normal((0x39 << 26) | mad));
+                check(RawInstr::Normal((0x39 << 26) | mad | fields));
+                check(RawInstr::Normal((0x39 << 26) | mad | (fields & !0x1F)));
             }
         }
         for raw in 0..=u16::MAX {

@@ -15,13 +15,14 @@ lowercase `p` (Pipelining) are different extensions:
 
 - `EXT_P_SMALL = 0x80` (the name keeps the lowercase-`p` meaning; the
   constant follows Rust upper-case convention).
-- A pipelined CPU reports `CPU_FEATURES = 0x1BF`
-  (`Base|A|L|M|S|I|P` plus `p`). The scalar reference CPU reports `0x13F`.
+- A pipelined CPU reports `CPU_FEATURES = 0x7FF`
+  (`Base|A|L|M|S|I|F|P|V` plus `p` and `C`). The scalar reference CPU reports `0x37F`.
 - Extension P changes of mode, banks or protection regions (`SYSCALL`, `MTSR`,
   `IRET`, every exception) are handled at commit and flush the pipeline, so no
   in-flight instruction sees a stale privilege state. `IRET` therefore
   redirects at commit, not EX.
-- Bit 6 stays reserved for Extension F (defined, not implemented).
+- Bit 6 is Extension F (`doc/spec_CPU.md` §4.7). Its multi-cycle operations hold EX
+  like `MUL`/`DIV`, and `FMAD` forwards and load-use stalls on three sources.
 
 ## 2. Micro-architecture (what `p` guarantees)
 

@@ -38,6 +38,27 @@ def test_jump_family_accepts_relative_numeric_targets_with_prefix():
     assert assemble_hex("S.JAL R!0\nafter:\nS.RET") == assemble_hex("S.JAL after\nafter:\nS.RET")
 
 
+def test_extension_f_instructions_use_the_extr_format():
+    from disasm import disassemble
+
+    assert assemble_hex("FADD R1, R2, R3") == "e4008860"
+    assert assemble_hex("FSQRT R4, R5") == "e4621400"
+    assert assemble_hex("FMAD R1, R2, R3, R4") == "e4e08864"
+    assert assemble_hex("FMIN SP, LR, R0") == "e50e7c00"
+    source = "\n".join(
+        ["FADD R1, R2, R3", "FSUB R1, R2, R3", "FMUL R1, R2, R3", "FDIV R1, R2, R3",
+         "FABS R1, R2", "FNEG R1, R2", "FSQRT R1, R2", "FFTS R1, R2", "FSTF R1, R2",
+         "FFTU R1, R2", "FUTF R1, R2", "FEQ R1, R2, R3", "FLT R1, R2, R3", "FLE R1, R2, R3",
+         "FMAD R31, R30, R29, R28", "FMAX R1, R2, R3", "FMIN R1, R2, R3"]
+    )
+    image = Assembler().assemble(source)
+    listing = disassemble(image)
+    assert Assembler().assemble(listing) == image, listing
+    for bad in ("FADD R1, R2", "FABS R1, R2, R3", "FMAD R1, R2, R3"):
+        with pytest.raises(ValueError):
+            assemble_hex(bad)
+
+
 def test_extension_p_instructions_encode_imm16_fields():
     assert assemble_hex("SYSCALL 42") == "8c00002a"
     assert assemble_hex("SYSCALL 42, 3") == "8c00032a"

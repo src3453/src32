@@ -14,7 +14,7 @@ return rule, and three new instructions.
 | Item | Value |
 |---|---|
 | Modes | Supervisor (S) and User (U). Reset enters S. |
-| CPUID | `CPU_FEATURES` bit 8 (`EXT_P = 0x100`). Scalar/Cached/JIT report `0x13F`, Pipeline `0x1BF`. |
+| CPUID | `CPU_FEATURES` bit 8 (`EXT_P = 0x100`). Scalar/Cached/JIT report `0x37F`, Pipeline `0x7FF`. |
 | New instructions | `SYSCALL imm16` (`0x23`), `MFSR rd, sr` (`0x24`), `MTSR sr, rs` (`0x25`) |
 | Privileged instructions | `HALT`, `IRET`, `MFSR`, `MTSR` |
 | Banked registers | `R28` (SP), `R29` (FP), `R30` (GP) have separate S and U copies |

@@ -1,7 +1,9 @@
 # SRC32 Specification
-Revision 3.3 (2026-10-31)
+Revision 3.4 (2026-12-10)
 
 # Changelog
+- 3.4 (2026-12-10): Implemented Extension F (single-precision floating point, §4.7)
+  in every CPU kind. CPUID bit 6; scalar/cached/JIT report `0x37F`, pipeline `0x7FF`.
 - 3.3 (2026-10-31): Tidied up the specification, added a few missing details, and clarified some points. No ISA change.
 - 3.2 (2026-10-26): Added Extension C (split L1 instruction/data cache, micro-architectural,
   no ISA change). See `doc/spec_CPU_cache.md`. CPUID bit 10; the pipeline CPU reports `0x7BF`.
@@ -49,7 +51,7 @@ The goal is clarity and experimentation over micro-architectural complexity.
 
 Select `--cpu cached-relaxed` or YAML `cpu.microarchitecture: cached-relaxed`
 without requiring the JIT feature. This uses Cached instructions and CPUID
-(`0x33F`), but batches idle device progression in groups of at most 256 CPU
+(`0x37F`), but batches idle device progression in groups of at most 256 CPU
 cycles (5.3 us at 48 MHz). Accesses to timing-sensitive devices (DMAC, IDC,
 BMC, IRQC, PeC, CPU registers, expansion cards), timer IRQ deadlines,
 HALT/IRET, and `run` budget exits flush deferred cycles. Accesses to
@@ -74,7 +76,7 @@ Pipeline remains the default.
 
 Build with `--features jit` and select `--cpu jit` (or YAML
 `cpu.microarchitecture: jit`). Builds without the feature reject that selection.
-Pipeline remains the default. JIT reports CPUID features `0x33F` and follows
+Pipeline remains the default. JIT reports CPUID features `0x37F` and follows
 Cached instruction, IRQ, bus, and cycle-budget semantics, including 3-cycle
 MUL/MULH and 16-cycle DIV/DIVU/MOD.
 
@@ -403,16 +405,15 @@ Bit positions:
   - Bit 3: Extension M (Multiplication/Division)
   - Bit 4: Extension S (Short Mode)
   - Bit 5: Extension I (Interrupts)
-  - Bit 6: Extension F (not implemented and not reported by this CPU)
+  - Bit 6: Extension F (single-precision floating point)
   - Bit 7: Extension p (pipelining; pipeline CPU only)
   - Bit 8: Extension P (privilege levels and system calls)
   - Bit 9: Extension V (virtual memory; see `doc/spec_CPU_vm.md`)
   - Bit 10: Extension C (L1 cache; pipeline CPU only; see `doc/spec_CPU_cache.md`)
 
-The current CPU implements Base and Extensions A, L, M, S, I, P and V. It reports
-`CPU_FEATURES = 0x0000033F` (pipeline, with Extension C: `0x000007BF`); Extension F remains a
-future instruction-set definition and is not decoded or executed by the
-current CPU.
+The current CPU implements Base and Extensions A, L, M, S, I, F, P and V. It reports
+`CPU_FEATURES = 0x0000037F` (pipeline, with Extensions p and C: `0x000007FF`).
+
 ### 4.6 Extension I (Interrupts)
 
 The CPU exposes one external interrupt input from the separate `IRQC` device:
@@ -521,38 +522,68 @@ Full definition: `doc/spec_CPU_priv.md`.
 - `0x25 (imm)`: `MTSR sr, rs1`: write system register `imm16` (supervisor only).
 - `HALT`, `IRET`, `MFSR` and `MTSR` are privileged in user mode.
 
-## 4.7 Extension F (Floating-point instructions, FPU; future definition, not implemented)
-The following encodings describe a future extension only. The current CPU does
-not decode or execute Extension F, and CPUID does not advertise it.
+## 4.7 Extension F (Single-precision floating point)
 
-FPU uses all registers as floating-point registers, no dedicated floating-point registers. (Like the RISC-V Zfinx) Floating-point instructions are encoded in extension formats.
-It only supports single-precision (32-bit) floating-point operations, and all floating-point values are stored in IEEE 754 format.
+Extension F adds IEEE 754 binary32 arithmetic. It has no floating-point register
+file and no control or status register: every operand is a general-purpose
+register (like RISC-V Zfinx), so `LD`, `ST` and the integer instructions move
+and inspect values, and nothing extra has to be saved on a context switch. `R0`
+reads as `+0.0` and ignores writes. The instructions are not privileged. There
+is no Short Mode form.
 
-- `0x00 (EXTR)`: `FADD rd, rs1, rs2`: Floating-point addition: `rd = rs1 + rs2`
-- `0x01 (EXTR)`: `FSUB rd, rs1, rs2`: Floating-point subtraction: `rd = rs1 - rs2`
-- `0x02 (EXTR)`: `FMUL rd, rs1, rs2`: Floating-point multiplication: `rd = rs1 * rs2`
-- `0x03 (EXTR)`: `FDIV rd, rs1, rs2`: Floating-point division: `rd = rs1 / rs2`
-- `0x04 (EXTR)`: `FABS rd, rs1`: Floating-point absolute value: `rd = |rs1|`
-- `0x05 (EXTR)`: `FNEG rd, rs1`: Floating-point negation: `rd = -rs1`
-- `0x06 (EXTR)`: `FSQRT rd, rs1`: Floating-point square root: `rd = sqrt(rs1)`
-- `0x07 (EXTR)`: `FFTS rd, rs1`: Floating point to signed integer conversion: `rd = (int32_t)rs1` (rounding towards zero, saturating to `INT32_MIN`/`INT32_MAX` on overflow, `INT32_MAX` on NaN)
-- `0x08 (EXTR)`: `FSTF rd, rs1`: Signed integer to floating point conversion: `rd = (float)rs1`
-- `0x09 (EXTR)`: `FFTU rd, rs1`: Floating point to unsigned integer conversion: `rd = (uint32_t)rs1` (rounding towards zero, saturating to `UINT32_MAX` on overflow, saturating to 0 on underflow, `UINT32_MAX` on NaN)
-- `0x0A (EXTR)`: `FUTF rd, rs1`: Unsigned integer to floating point conversion: `rd = (float)rs1`
-- `0x0B (EXTR)`: `FEQ rd, rs1, rs2`: Floating-point equality comparison: `rd = (rs1 == rs2) ? 1 : 0`
-- `0x0C (EXTR)`: `FLT rd, rs1, rs2`: Floating-point less-than comparison: `rd = (rs1 < rs2) ? 1 : 0`
-- `0x0D (EXTR)`: `FLE rd, rs1, rs2`: Floating-point less-than-or-equal comparison: `rd = (rs1 <= rs2) ? 1 : 0`
-- `0x0E (EXTR)`: `FMAD rd, rs1, rs2, rs3`: Floating-point multiply-add: `rd = (rs1 * rs2) + rs3` (no intermediate rounding, single rounding at the end)
-- `0x0F (EXTR)`: `FMAX rd, rs1, rs2`: Floating-point maximum: `rd = max(rs1, rs2)` 
-- `0x10 (EXTR)`: `FMIN rd, rs1, rs2`: Floating-point minimum: `rd = min(rs1, rs2)` 
+All CPU kinds implement F and report CPUID `CPU_FEATURES` bit 6.
 
-Common rules:
+### Encoding
 
-- Arithmetic and integer-to-float results are rounded to nearest, ties to even. There are no rounding modes or exception flags.
-- A NaN produced by `FADD`, `FSUB`, `FMUL`, `FDIV`, `FSQRT`, `FMAD`, `FMAX` or `FMIN` is the canonical NaN `0x7FC00000`. `FABS` and `FNEG` change only the sign bit.
+F uses the EXTR format (§3.2) with opcode `0x39`:
+
+`[0x39:6][op2:6][rd:5][rs1:5][rs2:5][rs3:5]`
+
+An undefined `op2`, or a nonzero register field that the instruction does not
+use, is an illegal instruction.
+
+### Instructions
+
+| op2 | Instruction | Value written to `rd` | Cycles |
+| --- | --- | --- | --- |
+| `0x00` | `FADD rd, rs1, rs2` | `rs1 + rs2` | 3 |
+| `0x01` | `FSUB rd, rs1, rs2` | `rs1 - rs2` | 3 |
+| `0x02` | `FMUL rd, rs1, rs2` | `rs1 * rs2` | 3 |
+| `0x03` | `FDIV rd, rs1, rs2` | `rs1 / rs2` | 16 |
+| `0x04` | `FABS rd, rs1` | `rs1` with the sign bit cleared | 1 |
+| `0x05` | `FNEG rd, rs1` | `rs1` with the sign bit inverted | 1 |
+| `0x06` | `FSQRT rd, rs1` | square root of `rs1` | 16 |
+| `0x07` | `FFTS rd, rs1` | `rs1` converted to a signed integer | 3 |
+| `0x08` | `FSTF rd, rs1` | signed integer `rs1` converted to binary32 | 3 |
+| `0x09` | `FFTU rd, rs1` | `rs1` converted to an unsigned integer | 3 |
+| `0x0A` | `FUTF rd, rs1` | unsigned integer `rs1` converted to binary32 | 3 |
+| `0x0B` | `FEQ rd, rs1, rs2` | `1` if `rs1 == rs2`, else `0` | 1 |
+| `0x0C` | `FLT rd, rs1, rs2` | `1` if `rs1 < rs2`, else `0` | 1 |
+| `0x0D` | `FLE rd, rs1, rs2` | `1` if `rs1 <= rs2`, else `0` | 1 |
+| `0x0E` | `FMAD rd, rs1, rs2, rs3` | `rs1 * rs2 + rs3`, rounded once | 3 |
+| `0x0F` | `FMAX rd, rs1, rs2` | larger of `rs1` and `rs2` | 1 |
+| `0x10` | `FMIN rd, rs1, rs2` | smaller of `rs1` and `rs2` | 1 |
+
+The cycle column is the issue-to-commit time on the Cached, JIT and Pipeline
+CPUs (the same classes as `MUL` and `DIV`). The Scalar CPU adds its usual
+fetch, decode and writeback phases. The JIT does not translate F instructions;
+they run in the Cached interpreter between native blocks.
+
+### Common rules
+
+- Arithmetic and integer-to-float results are rounded to nearest, ties to even.
+  There are no rounding modes or exception flags, and no operation traps.
 - Subnormal inputs and results are supported (no flush-to-zero).
-- `FEQ`, `FLT` and `FLE` return `0` if either operand is NaN. `-0.0` equals `+0.0`.
-- Unused register fields must be zero; otherwise the instruction is illegal.
+- A NaN produced by `FADD`, `FSUB`, `FMUL`, `FDIV`, `FSQRT`, `FMAD`, `FMAX` or
+  `FMIN` is the canonical NaN `0x7FC00000`. `FABS` and `FNEG` change only the
+  sign bit, including for NaN.
+- `FEQ`, `FLT` and `FLE` return `0` if either operand is NaN. `-0.0` equals
+  `+0.0`.
+- `FMAX` and `FMIN` return the other operand if exactly one operand is NaN, and
+  the canonical NaN if both are. `-0.0` is smaller than `+0.0`.
+- `FFTS` and `FFTU` round toward zero and saturate to the range of the result
+  type (`INT32_MIN`..`INT32_MAX`, `0`..`UINT32_MAX`). A NaN input gives
+  `INT32_MAX` or `UINT32_MAX`.
 
 ## 5. Execution Semantics in Normal Mode
 
@@ -691,7 +722,7 @@ python asm.py input.s -o output.bin
 Implemented in this repository:
 
 - Core CPU fetch/decode/execute loop
-- Base ISA + Extensions A, L, M, S, and I (Extension F is not implemented)
+- Base ISA + Extensions A, L, M, S, I, F, P and V
 - 16 MiB RAM-backed bus
 - CPU-reserved vector and state MMIO
 - Two-pass assembler with labels/directives
@@ -704,5 +735,5 @@ C: L1 Cache (implemented in the pipeline CPU, see doc/spec_CPU_cache.md)
 P: Protection/Privilege Levels (implemented, see doc/spec_CPU_priv.md)
 p: Pipelining (implemented as Extension p, see doc/spec_CPU_p.md)
 v: Vector instructions, SIMD
-F: Floating-point instructions, FPU
+F: Floating-point instructions, FPU (implemented, see §4.7)
 a: Atomic instructions, memory barriers, SMT

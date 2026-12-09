@@ -107,6 +107,29 @@ static int dis_system_register(struct dis_text *t, uint32_t number) {
     return 0;
 }
 
+/* Extension F (EXTR op2 order): mnemonic and operand count including rd. */
+static const struct { const char *name; uint8_t count; } dis_fpu[] = {
+    {"FADD", 3}, {"FSUB", 3}, {"FMUL", 3}, {"FDIV", 3}, {"FABS", 2}, {"FNEG", 2}, {"FSQRT", 2}, {"FFTS", 2},
+    {"FSTF", 2}, {"FFTU", 2}, {"FUTF", 2}, {"FEQ", 3}, {"FLT", 3}, {"FLE", 3}, {"FMAD", 4}, {"FMAX", 3},
+    {"FMIN", 3},
+};
+
+static void dis_extr(uint32_t raw, struct dis_insn *in) {
+    uint32_t op2 = (raw >> 20) & 63u;
+    if (op2 >= sizeof dis_fpu / sizeof *dis_fpu)
+        return;
+    uint32_t count = dis_fpu[op2].count;
+    if (raw & ((1u << (5u * (4u - count))) - 1u)) /* unused register fields */
+        return;
+    struct dis_text *t = &in->text;
+    dis_str(t, dis_fpu[op2].name);
+    for (uint32_t i = 0; i < count; ++i) {
+        dis_str(t, i ? ", " : " ");
+        dis_reg(t, (raw >> (15u - 5u * i)) & 31u);
+    }
+    in->valid = 1;
+}
+
 static void dis_decode32(uint32_t pc, uint32_t raw, struct dis_insn *in) {
     uint32_t op = raw >> 26, rd = (raw >> 21) & 31u, rs1 = (raw >> 16) & 31u, rs2 = (raw >> 11) & 31u;
     uint32_t low = raw & 0xFFFFu;
@@ -118,6 +141,10 @@ static void dis_decode32(uint32_t pc, uint32_t raw, struct dis_insn *in) {
     in->has_target = 0;
     in->short_next = 0;
     in->valid = 0;
+    if (op == 0x39) {
+        dis_extr(raw, in);
+        return;
+    }
     if (!dis_names[op])
         return;
     dis_str(t, dis_names[op]);

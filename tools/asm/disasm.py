@@ -93,6 +93,14 @@ SYSTEM_REG_NAMES = {0x00: "STATUS", 0x01: "EPC", 0x02: "CAUSE", 0x08: "USP", 0x0
 }
 
 
+# Extension F (EXTR op2 order): mnemonic and operand count including rd.
+FPU_OPS = (("FADD", 3), ("FSUB", 3), ("FMUL", 3), ("FDIV", 3),
+           ("FABS", 2), ("FNEG", 2), ("FSQRT", 2), ("FFTS", 2),
+           ("FSTF", 2), ("FFTU", 2), ("FUTF", 2), ("FEQ", 3),
+           ("FLT", 3), ("FLE", 3), ("FMAD", 4), ("FMAX", 3),
+           ("FMIN", 3))
+
+
 def decode_normal(pc: int, raw: int) -> DecodedInsn:
     op = (raw >> 26) & 0x3F
     rd = (raw >> 21) & 0x1F
@@ -231,6 +239,14 @@ def decode_normal(pc: int, raw: int) -> DecodedInsn:
     if op == 0x3D:
         base.asm = f"LDIH {reg_name(rd)}, 0x{raw & 0xFFFF:04X}"
         return base
+    if op == 0x39:
+        op2 = (raw >> 20) & 0x3F
+        if op2 < len(FPU_OPS):
+            name, count = FPU_OPS[op2]
+            fields = [(raw >> shift) & 0x1F for shift in (15, 10, 5, 0)]
+            if not any(fields[count:]):
+                base.asm = f"{name} " + ", ".join(reg_name(r) for r in fields[:count])
+                return base
     if op == 0x3E:
         base.asm = "CPUID"
         return base

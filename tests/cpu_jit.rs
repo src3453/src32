@@ -370,7 +370,7 @@ fn fallback_memory_arithmetic_short_mode_and_halt_preserve_cycles() {
         jit.run(1);
         same(&cached, &jit);
     }
-    assert_eq!(jit.read_reg(2), 0x13f);
+    assert_eq!(jit.read_reg(2), 0x37f);
     assert_eq!(jit.read_reg(5), 2);
     assert_eq!(jit.read_reg(6), 1);
     assert_eq!(jit.instruction_mode(), InstructionMode::Normal);

@@ -31,6 +31,10 @@ enum Form {
     ShortJump,
     ShortR1,
     ShortNone,
+    /// Extension F (EXTR); the opcode number is `op2`.
+    F2,
+    F3,
+    F4,
 }
 
 impl Form {
@@ -88,6 +92,23 @@ fn opcode(mnemonic: &str) -> Option<(u32, Form)> {
         b"LDIH" => (0x3D, Imm32),
         b"CPUID" => (0x3E, None),
         b"HALT" => (0x3F, None),
+        b"FADD" => (0x00, F3),
+        b"FSUB" => (0x01, F3),
+        b"FMUL" => (0x02, F3),
+        b"FDIV" => (0x03, F3),
+        b"FABS" => (0x04, F2),
+        b"FNEG" => (0x05, F2),
+        b"FSQRT" => (0x06, F2),
+        b"FFTS" => (0x07, F2),
+        b"FSTF" => (0x08, F2),
+        b"FFTU" => (0x09, F2),
+        b"FUTF" => (0x0A, F2),
+        b"FEQ" => (0x0B, F3),
+        b"FLT" => (0x0C, F3),
+        b"FLE" => (0x0D, F3),
+        b"FMAD" => (0x0E, F4),
+        b"FMAX" => (0x0F, F3),
+        b"FMIN" => (0x10, F3),
         b"S.MOV" => (0x0, ShortR2),
         b"S.ADD" => (0x1, ShortR3),
         b"S.ADDI" => (0x2, ShortI8),
@@ -1224,6 +1245,19 @@ impl<'a> Assembler<'a> {
                 let rs1 = register(operands[1], number)?;
                 let rs2 = register(operands[2], number)?;
                 self.emit32(high | rd << 21 | rs1 << 16 | rs2 << 11);
+            }
+            Form::F2 | Form::F3 | Form::F4 => {
+                let count = match form {
+                    Form::F2 => 2,
+                    Form::F3 => 3,
+                    _ => 4,
+                };
+                arity(count)?;
+                let mut word = 0x39 << 26 | code << 20;
+                for (operand, shift) in operands.iter().zip([15, 10, 5, 0]) {
+                    word |= register(operand, number)? << shift;
+                }
+                self.emit32(word);
             }
             Form::Imm32 => {
                 arity(2)?;

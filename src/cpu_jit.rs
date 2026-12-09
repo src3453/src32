@@ -705,16 +705,9 @@ fn memory_access(instruction: Instruction) -> Option<(u8, i16, u32, bool)> {
     }
 }
 
-/// Cached-mode cycles from issue to commit (MUL/MULH 3, DIV/DIVU/MOD 16).
+/// Cached-mode cycles from issue to commit (`Cpu::latency`).
 fn latency(instruction: Instruction) -> u64 {
-    let pending = PendingInstruction::Normal(instruction);
-    if Cpu::is_mul(pending) {
-        3
-    } else if Cpu::is_div(pending) {
-        16
-    } else {
-        1
-    }
+    u64::from(Cpu::latency(PendingInstruction::Normal(instruction)))
 }
 
 /// Multi-cycle instructions stall in Cached's FSM with device progress between

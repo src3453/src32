@@ -37,6 +37,7 @@ void cpt32_halt(void);
 #define CPT32_SR_TLBINV 0x44u
 #define CPT32_VCTL_EN 1u
 /* CPU_FEATURES bits (doc/spec_CPU.md §4.5). */
+#define CPT32_FEATURE_F 0x40u
 #define CPT32_FEATURE_P 0x100u
 #define CPT32_FEATURE_V 0x200u
 

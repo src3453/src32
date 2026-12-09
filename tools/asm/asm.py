@@ -69,6 +69,24 @@ OP_INFO = {
     "SYSCALL": (0x23, "SYS"),
     "MFSR": (0x24, "MFSR"),
     "MTSR": (0x25, "MTSR"),
+    # Extension F (doc/spec_CPU.md section 4.7): the number is EXTR's op2.
+    "FADD": (0x00, "F3"),
+    "FSUB": (0x01, "F3"),
+    "FMUL": (0x02, "F3"),
+    "FDIV": (0x03, "F3"),
+    "FABS": (0x04, "F2"),
+    "FNEG": (0x05, "F2"),
+    "FSQRT": (0x06, "F2"),
+    "FFTS": (0x07, "F2"),
+    "FSTF": (0x08, "F2"),
+    "FFTU": (0x09, "F2"),
+    "FUTF": (0x0A, "F2"),
+    "FEQ": (0x0B, "F3"),
+    "FLT": (0x0C, "F3"),
+    "FLE": (0x0D, "F3"),
+    "FMAD": (0x0E, "F4"),
+    "FMAX": (0x0F, "F3"),
+    "FMIN": (0x10, "F3"),
     "S.MOV": (0x0, "SR2"),
     "S.ADD": (0x1, "SR3"),
     "S.ADDI": (0x2, "SI8S"),
@@ -226,6 +244,10 @@ def be16(raw: int) -> bytes:
 def enc_r(op: int, rd: int, rs1: int, rs2: int) -> bytes:
     raw = (op << 26) | (rd << 21) | (rs1 << 16) | (rs2 << 11)
     return be32(raw)
+
+
+def enc_extr(op2: int, rd: int, rs1: int, rs2: int = 0, rs3: int = 0) -> bytes:
+    return be32((0x39 << 26) | (op2 << 20) | (rd << 15) | (rs1 << 10) | (rs2 << 5) | rs3)
 
 
 def enc_i(op: int, rd: int, rs1: int, imm16: int) -> bytes:
@@ -930,6 +952,14 @@ class Assembler:
                 rs1 = parse_reg(tokens[2], entry.lineno)
                 rs2 = parse_reg(tokens[3], entry.lineno)
                 self.emit_insn(enc_r(opcode, rd, rs1, rs2))
+                continue
+
+            if kind in {"F2", "F3", "F4"}:
+                count = int(kind[1])
+                if len(tokens) != count + 1:
+                    raise ValueError(f"line {entry.lineno}: {op} expects {count} operands")
+                registers = [parse_reg(token, entry.lineno) for token in tokens[1:]]
+                self.emit_insn(enc_extr(opcode, *registers))
                 continue
 
             if kind == "I2":

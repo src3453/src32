@@ -26,6 +26,23 @@ start:
     LDIH R1, 0x0012
     LDIL R1, 0x3456
     ADD R1, R2, R3
+    FADD R1, R2, R3
+    FSUB R1, R2, R3
+    FMUL R1, R2, R3
+    FDIV R1, R2, R3
+    FABS R4, R5
+    FNEG R4, R5
+    FSQRT R4, R5
+    FFTS R4, R5
+    FSTF R4, R5
+    FFTU R4, R5
+    FUTF R4, R5
+    FEQ R6, R7, R8
+    FLT R6, R7, R8
+    FLE R6, R7, R8
+    FMAD R31, R30, R29, R28
+    FMAX R9, R10, R11
+    FMIN R9, R10, R11
     ADDI R28, R28, -8
     LD R5, [R29 - 4]
     ST [R28], R5

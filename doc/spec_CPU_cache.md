@@ -10,8 +10,8 @@ visible data**. Programs written without Extension C run unchanged, with no
 cache maintenance.
 
 - CPUID bit 10 (`EXT_C = 0x400`). The pipeline CPU reports
-  `CPU_FEATURES = 0x7BF`. Scalar, Cached and JIT interpreters do not
-  implement `C` and keep `0x33F`.
+  `CPU_FEATURES = 0x7FF`. Scalar, Cached and JIT interpreters do not
+  implement `C` and keep `0x37F`.
 - Uppercase `C` (cache) is unrelated to lowercase extensions `p`/`v`.
 
 ## 2. Organisation
