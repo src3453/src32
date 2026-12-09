@@ -259,3 +259,4 @@ C から使う定数（opcode、属性形式、サンプラ・ブレンドの指
 - [回転キューブの sol サンプル](../3d_cube.sol)
 - [VPU T&L・クリッピング・Gouraud の sol サンプル](../vpu_tnl_triangle.sol)
 - [VPU v2 シャドウマッピングの C サンプル](../examples/vpu-shadow-demo-c/README.md)
+- [VPU v2.1 機能デモの C サンプル](../examples/vpu-v21-demo-c/README.md)
