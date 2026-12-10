@@ -1,7 +1,9 @@
 # SRC32 Specification
-Revision 3.4 (2026-12-10)
+Revision 3.5 (2026-12-10)
 
 # Changelog
+- 3.5 (2026-12-10): Defined Extension a (atomic instructions and `FENCE`, §4.9). Not implemented yet;
+  CPUID values do not change.
 - 3.4 (2026-12-10): Implemented Extension F (single-precision floating point, §4.7)
   in every CPU kind. CPUID bit 6; scalar/cached/JIT report `0x37F`, pipeline `0x7FF`.
 - 3.3 (2026-10-31): Tidied up the specification, added a few missing details, and clarified some points. No ISA change.
@@ -410,6 +412,7 @@ Bit positions:
   - Bit 8: Extension P (privilege levels and system calls)
   - Bit 9: Extension V (virtual memory; see `doc/spec_CPU_vm.md`)
   - Bit 10: Extension C (L1 cache; pipeline CPU only; see `doc/spec_CPU_cache.md`)
+  - Bit 11: Extension a (atomic instructions; §4.9, not implemented yet)
 
 The current CPU implements Base and Extensions A, L, M, S, I, F, P and V. It reports
 `CPU_FEATURES = 0x0000037F` (pipeline, with Extensions p and C: `0x000007FF`).
@@ -585,6 +588,180 @@ they run in the Cached interpreter between native blocks.
   type (`INT32_MIN`..`INT32_MAX`, `0`..`UINT32_MAX`). A NaN input gives
   `INT32_MAX` or `UINT32_MAX`.
 
+## 4.9 Extension a (Atomic Instructions)
+Extension a adds atomic read-modify-write instructions for shared memory access. These instructions are useful for implementing synchronization primitives in multi-threaded or multi-core environments.
+
+Status: specified, **not implemented**. No CPU kind sets the CPUID bit yet, and
+`asm.py` does not accept the mnemonics.
+
+Like Extension F, it uses general-purpose registers only and adds no system
+register, so nothing extra has to be saved on a context switch. The instructions
+are not privileged and have no Short Mode form. Lowercase `a` is unrelated to
+Extension A (ALU). Multithreading, multicore and SMP belong to Extension `s`;
+this section defines only what they need from atomic instructions.
+
+A CPU that implements `a` sets CPUID `CPU_FEATURES` bit 11 (`0x800`): `0xB7F`
+instead of `0x37F`, and `0xFFF` instead of `0x7FF` for the pipeline CPU. On a CPU
+without it these encodings are illegal instructions.
+
+### Encoding
+
+The instructions use the EXTR format (§3.2) with opcode `0x39`:
+
+`[0x39:6][op2:6][rd:5][rs1:5][rs2:5][rs3:5]`
+
+`op2` values `0x20`-`0x2F` are assigned to this extension. An undefined `op2`, or
+a nonzero register field that the instruction does not use, is an illegal
+instruction.
+
+### Instructions
+
+`M[a]` is the 32-bit big-endian word at address `a`.
+
+| op2 | Instruction | Operation |
+| --- | --- | --- |
+| `0x20` | `CAS rd, [rs1], rs2, rs3` | `t = M[rs1]`; if `t == rs2` then `M[rs1] = rs3`; `rd = t` |
+| `0x21` | `AMOSWAP rd, [rs1], rs2` | `t = M[rs1]`; `M[rs1] = rs2`; `rd = t` |
+| `0x22` | `AMOADD rd, [rs1], rs2` | `t = M[rs1]`; `M[rs1] = t + rs2` (wraps); `rd = t` |
+| `0x23`-`0x25` | - | Reserved for `AMOAND`, `AMOOR`, `AMOXOR` |
+| `0x2F` | `FENCE` | Memory barrier; all register fields are 0 |
+
+- The address is the value of `rs1`. There is no offset field.
+- All source registers are read before `rd` is written, so `rd` may be the same
+  register as any source.
+- With `rd = R0` the memory operation still happens and the old value is
+  discarded.
+- `CAS` succeeded if and only if `rd` equals the expected value in `rs2`. To test
+  this, use a different register for `rd` and `rs2`. `CAS` never fails spuriously.
+- A `CAS` whose comparison fails does not write memory.
+- `CAS` compares values only. It does not detect a word that changed and changed
+  back (the ABA problem); software that needs this must add a version counter.
+
+There are no 8-bit, 16-bit or 64-bit forms. Byte and halfword operations use a
+`CAS` loop on the aligned word that contains them. Memory is big-endian: the byte
+at word offset `n` is at bits `31-8n..24-8n`, and the halfword at offset `n`
+(0 or 2) is at bits `31-8n..16-8n`.
+
+### Atomicity
+
+- The read and the write of one `CAS` or `AMO*` are indivisible with respect to
+  every other instruction that accesses any byte of the word, including plain
+  loads and stores and instructions of other hardware threads or cores.
+- An IRQ is accepted only between instructions (§4.6), so a handler or a thread
+  switch never observes or interrupts a half-finished operation.
+- A 4-byte-aligned `LD` or `ST` to Main RAM is also indivisible with respect to
+  other instructions. Atomic loads and stores therefore need no instruction of
+  their own. An unaligned access has no such guarantee.
+- **DMA is excluded.** A DMA beat may access the word between the read and the
+  write. Software must not use atomic instructions on memory that an active DMA
+  transfer writes.
+
+### Address requirements and exceptions
+
+An atomic access must be 4-byte aligned (unlike `LD`/`ST`) and must target Main
+RAM. The following checks apply in this order, and the first failure is raised:
+
+| Check | CAUSE | Vector word |
+| --- | --- | --- |
+| `rs1` is not a multiple of 4 | `0x8007_0000` (misaligned atomic) | `0xFFFF0008` |
+| U mode: the word is not both readable and writable | `0x8005_000k` or `0x8006_000k` | `0xFFFF0008` |
+| The physical address is not in implemented Main RAM | `0x8002_0000` (bus error) | `0xFFFF0008` |
+
+- `EPC` is the address of the faulting instruction. These exceptions are precise
+  (`doc/spec_CPU_priv.md` §6.1): neither memory nor `rd` changes, and the
+  instruction can be restarted after the handler has fixed the cause.
+- The misaligned exception occurs in both S and U mode. No register holds the
+  address; a handler decodes `rs1` from the instruction at `EPC`.
+- Both read and write permission are always required, even for a `CAS` whose
+  comparison would fail.
+- `k` names one access. Write is checked first: a missing translation or a denied
+  write reports a write (bit 1). Only when the write is allowed and the read is
+  denied does it report a read (bit 0). An atomic access to a read-only
+  copy-on-write page therefore gives the same `0x8006_000A` as `ST`. `VFAULT`
+  receives `rs1` on a page fault.
+- MMIO, VRAM, PCM RAM and the boot ROM are not valid targets. The bus error is
+  raised before the bus is accessed, so a device sees no side effect.
+- `FENCE` accesses no memory and raises none of these exceptions.
+
+### Memory ordering
+
+- `CAS` (also when the comparison fails) and `AMO*` are sequentially consistent:
+  each acts as if a `FENCE` came immediately before and after it.
+- `FENCE` orders every load and store, including MMIO, that precedes it in program
+  order before every load and store that follows it, as observed by other
+  hardware threads, cores and bus masters. Earlier stores have left any write
+  buffer before a later access starts.
+- Without `FENCE` or an atomic instruction, software must not assume that another
+  hardware thread or core observes accesses to different addresses in program
+  order. A single instruction stream always observes its own accesses in order.
+- `FENCE` does not wait for a DMA transfer to finish; check the DMAC status for
+  that. It is not needed after writing code: stores already keep instruction
+  fetch coherent (`doc/spec_CPU_cache.md` §3).
+
+The current CPUs execute memory accesses in order on a single core, so `FENCE` has
+no visible effect on them beyond its execution time. Portable code must still use
+it where the rules above require it.
+
+Suggested mapping for the C11/C++11 and Rust memory orders:
+
+| Operation | Sequence |
+| --- | --- |
+| Load, relaxed | `LD` |
+| Load, acquire | `LD`; `FENCE` |
+| Load, seq_cst | `FENCE`; `LD`; `FENCE` |
+| Store, relaxed | `ST` |
+| Store, release | `FENCE`; `ST` |
+| Store, seq_cst | `FENCE`; `ST`; `FENCE` |
+| Compare-exchange, any order | `CAS` |
+| Exchange, any order | `AMOSWAP` |
+| Fetch-add, any order | `AMOADD` |
+| Fetch-sub, any order | Negate the operand, then `AMOADD` |
+| Other read-modify-write, any order | `CAS` loop |
+| Thread fence, acquire or stronger | `FENCE` |
+
+### Implementation notes
+
+- A successful write behaves like `ST`: it updates or invalidates the L1 caches
+  and the emulator's decoded-instruction caches in the same way.
+- With Extension C the read may hit the data cache while there is one core,
+  because the cache is coherent with memory. Extension `s` must define coherence
+  between cores before relying on this.
+- On the pipeline, the access occupies `MEM` for both the read and the write, and
+  the read and the write must commit together. `rd` is available as late as a
+  load result, so the load-use stall applies. `CAS` reads three registers, as
+  `FMAD` does. Cycle counts are to be fixed with the implementation.
+- The JIT may leave these instructions to the Cached interpreter, as it does for F.
+
+### Examples
+
+Atomic OR (`R1` = address, `R2` = mask; returns the old value in `R3`):
+
+```
+    LD R4, [R1 + 0]       ; first guess of the old value
+retry:
+    OR R5, R4, R2
+    CAS R3, [R1], R4, R5
+    BEQ R3, R4, done      ; the word still held the guess
+    ADD R4, R3, R0        ; retry with the value that was read
+    JMP retry
+done:
+```
+
+Try to take a lock (`R1` = address, 0 = free, 1 = held):
+
+```
+    ADDI R2, R0, 1
+    AMOSWAP R3, [R1], R2
+    BNE R3, R0, busy      ; it was already held
+    ; critical section
+    FENCE
+    ST [R1 + 0], R0       ; release
+```
+
+On a single core a thread must not spin on `busy`: the holder cannot run until the
+spinning thread is switched out, and never runs if the spinning thread has a higher
+priority. Yield or block in the kernel instead.
+
 ## 5. Execution Semantics in Normal Mode
 
 Instruction size is always 4 bytes in Normal Mode.
@@ -736,4 +913,5 @@ P: Protection/Privilege Levels (implemented, see doc/spec_CPU_priv.md)
 p: Pipelining (implemented as Extension p, see doc/spec_CPU_p.md)
 v: Vector instructions, SIMD
 F: Floating-point instructions, FPU (implemented, see §4.7)
-a: Atomic instructions, memory barriers, SMT
+a: Atomic instructions, memory barriers (specified in §4.9, not implemented)
+s: Multithreading, multicore, SMP

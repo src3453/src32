@@ -134,7 +134,9 @@ read-only there too.
 Layout:
 
 - bit 31: 0 = IRQ, 1 = exception.
-- bits 23..16: exception code (1..5).
+- bits 23..16: exception code (1..5). Code 6 is the Extension V page fault
+  (`doc/spec_CPU_vm.md` §6); code 7 is the Extension a misaligned atomic access
+  (`doc/spec_CPU.md` §4.9, not implemented yet).
 - bits 15..0: detail. SYSCALL: `imm16` (bits 7..0 = number, 15..8 = context).
   Protection fault: `k` = 1 read, 2 write, 4 instruction fetch.
 
