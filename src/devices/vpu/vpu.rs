@@ -1100,8 +1100,8 @@ impl Vpu {
             if let Some(stats) = wgsl::draw_target(mem, &state, &vs, &self.constants[0], &attributes, &indices, topology) {
                 self.work_cycles += vpu_v2_draw_cycles(
                     u64::from(vcount),
-                    vs.code.len() as u64,
-                    fs.code.len() as u64,
+                    vs.cost,
+                    fs.cost,
                     stats.triangles,
                     stats.bbox,
                     stats.covered,
@@ -1156,8 +1156,8 @@ impl Vpu {
         }
         self.work_cycles += vpu_v2_draw_cycles(
             u64::from(vcount),
-            vs.code.len() as u64,
-            fs.code.len() as u64,
+            vs.cost,
+            fs.cost,
             stats.triangles,
             stats.bbox,
             stats.covered,

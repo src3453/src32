@@ -263,6 +263,8 @@ pub struct Program {
     pub stage: Stage,
     pub precision: Precision,
     pub code: Vec<Instr>,
+    /// Worst-case executed instructions (`code.len()` for VSIv1), for timing.
+    pub cost: u64,
     /// FS writes `o1` (depth).
     pub writes_depth: bool,
     pub kills: bool,
@@ -348,6 +350,7 @@ pub fn decode(stage_word: u32, words: &[u32]) -> Result<Program, &'static str> {
         stage,
         precision,
         code: Vec::with_capacity(count),
+        cost: 0,
         writes_depth: false,
         kills: false,
         inputs_read: 0,
@@ -525,6 +528,7 @@ pub fn decode(stage_word: u32, words: &[u32]) -> Result<Program, &'static str> {
     if !blocks.is_empty() {
         return Err("unclosed block");
     }
+    program.cost = executed;
     if isa >= 2 {
         let limit = match stage {
             Stage::Vertex => VSI2_VS_MAX_EXECUTED,
@@ -1604,6 +1608,7 @@ mod tests {
             v
         };
         assert!(ok(&body(1)) && !ok(&body(2)));
+        assert_eq!(decode(0x101, &words(&body(1))).unwrap().cost, 1024);
         let tex = encode(Op::Tex, (Bank::Temp, 0, XYZW), false, 0, &[src(Bank::Input, 1)]);
         assert!(ok(&[looped(32), tex, endloop, o0]));
         assert!(!ok(&[looped(33), tex, endloop, o0]));
