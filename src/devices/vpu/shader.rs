@@ -577,6 +577,8 @@ pub struct Machine<'a> {
     temps: [Reg; TEMPS],
     /// Lanes discarded by KIL.
     pub killed: [bool; LANES],
+    /// Instructions each lane executed in the last `run`, for timing.
+    pub executed: [u64; LANES],
     /// Lanes that execute the current instruction.
     active: [bool; LANES],
 }
@@ -615,6 +617,7 @@ impl<'a> Machine<'a> {
             outputs: [ZERO; 1 + VARYINGS],
             temps: [ZERO; TEMPS],
             killed: [false; LANES],
+            executed: [0; LANES],
             active: [true; LANES],
         }
     }
@@ -830,6 +833,7 @@ impl<'a> Machine<'a> {
     pub fn run(&mut self, sampling: Option<&dyn Sampling>) {
         let program = self.program;
         self.active = [true; LANES];
+        self.executed = [0; LANES];
         // VSIv2: lanes that skip an `o1` write keep the interpolated depth.
         if program.isa >= 2 && program.stage == Stage::Fragment && program.writes_depth {
             self.outputs[1][0] = self.inputs[0][2];
@@ -838,6 +842,9 @@ impl<'a> Machine<'a> {
         let mut pc = 0;
         while let Some(i) = program.code.get(pc) {
             pc += 1;
+            for (count, &active) in self.executed.iter_mut().zip(&self.active) {
+                *count += u64::from(active);
+            }
             if i.op.is_control() {
                 self.control(i, &mut frames, &mut pc);
                 continue;
@@ -1572,6 +1579,28 @@ mod tests {
         m.inputs[0][1] = [5.0, 5.0, 50.0, 50.0];
         m.run(None);
         assert_eq!(m.outputs[0][0], [2.0, 1.0, 10.0, 10.0]);
+    }
+
+    #[test]
+    fn executed_counts_follow_each_lane() {
+        let (c0, c1, v0x) = (src(Bank::Const, 0), src(Bank::Const, 1), src_swizzle(Bank::Input, 0, [0; 4]));
+        let r0 = src(Bank::Temp, 0);
+        let code = [
+            encode(Op::Mov, (Bank::Temp, 0, XYZW), false, 0, &[c0]),
+            encode_control(Op::Loop, Cond::Always, 8, &[]),
+            ctrl(Op::Brk, Cond::Ge, &[r0, v0x]),
+            encode(Op::Add, (Bank::Temp, 0, XYZW), false, 0, &[r0, c1]),
+            ctrl(Op::Endloop, Cond::Always, &[]),
+            mov_o0(),
+        ];
+        let program = decode(0x101, &words(&code)).unwrap();
+        let mut consts = [[0.0; 4]; CONSTANTS];
+        consts[1] = [1.0; 4];
+        let mut machine = Machine::new(&program, &consts);
+        machine.inputs[0][0] = [0.0, 1.0, 3.0, 100.0];
+        machine.run(None);
+        // mov, loop, k * (brk, add, endloop), the breaking brk, mov o0.
+        assert_eq!(machine.executed, [4, 7, 13, 27]);
     }
 
     #[test]

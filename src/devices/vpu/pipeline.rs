@@ -104,6 +104,8 @@ pub struct RasterStats {
     pub triangles: u64,
     pub bbox: u64,
     pub covered: u64,
+    /// FS instructions executed by the covered, depth-passing lanes (reference path only).
+    pub fs_executed: u64,
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -346,13 +348,14 @@ pub fn draw_triangle(vram: &mut [u8], state: &DrawState, triangle: [ClipVertex; 
             stats.triangles += 1;
             stats.bbox += s.bbox;
             stats.covered += s.covered;
+            stats.fs_executed += s.fs_executed;
         }
     }
     stats
 }
 
 fn rasterize(vram: &mut [u8], state: &DrawState, cov: &Coverage, tri: &[ScreenVertex; 3]) -> RasterStats {
-    let mut stats = RasterStats { triangles: 1, bbox: cov.bbox_pixels(), covered: 0 };
+    let mut stats = RasterStats { triangles: 1, bbox: cov.bbox_pixels(), ..Default::default() };
     if stats.bbox == 0 {
         return stats;
     }
@@ -405,6 +408,7 @@ fn rasterize(vram: &mut [u8], state: &DrawState, cov: &Coverage, tri: &[ScreenVe
                     let sampler = QuadSampler { vram, samplers: &state.samplers };
                     machine.run(Some(&sampler));
                 }
+                stats.fs_executed += (0..LANES).filter(|&l| live[l]).map(|l| machine.executed[l]).sum::<u64>();
                 for (l, &(x, y)) in lanes.iter().enumerate() {
                     if !live[l] || machine.killed[l] {
                         continue;

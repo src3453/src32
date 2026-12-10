@@ -1098,10 +1098,11 @@ impl Vpu {
                 }
             }
             if let Some(stats) = wgsl::draw_target(mem, &state, &vs, &self.constants[0], &attributes, &indices, topology) {
+                // The GPU does not count executed instructions: charge the worst case.
                 self.work_cycles += vpu_v2_draw_cycles(
                     u64::from(vcount),
-                    vs.cost,
-                    fs.cost,
+                    u64::from(vcount) * vs.cost,
+                    stats.covered * fs.cost,
                     stats.triangles,
                     stats.bbox,
                     stats.covered,
@@ -1112,6 +1113,7 @@ impl Vpu {
 
         // Vertex stage: every vertex of the range, four at a time.
         let mut clip = Vec::with_capacity(vcount as usize);
+        let mut vs_executed = 0u64;
         for first in (0..vcount as usize).step_by(LANES) {
             let mut machine = Machine::new(&vs, &self.constants[0]);
             for slot in 0..ATTRIBUTES {
@@ -1130,6 +1132,7 @@ impl Vpu {
                 }
             }
             machine.run(None);
+            vs_executed += machine.executed[..lanes].iter().sum::<u64>();
             for lane in 0..lanes {
                 let o = |k: usize| -> [f32; 4] { std::array::from_fn(|c| machine.outputs[k][c][lane]) };
                 clip.push(ClipVertex { position: o(0), varyings: std::array::from_fn(|k| o(k + 1)) });
@@ -1153,11 +1156,14 @@ impl Vpu {
             stats.triangles += s.triangles;
             stats.bbox += s.bbox;
             stats.covered += s.covered;
+            stats.fs_executed += s.fs_executed;
         }
+        // VSIv1 is straight-line code, so early-Z rejected pixels are charged too.
+        let fs_executed = if fs.isa >= 2 { stats.fs_executed } else { stats.covered * fs.cost };
         self.work_cycles += vpu_v2_draw_cycles(
             u64::from(vcount),
-            vs.cost,
-            fs.cost,
+            vs_executed,
+            fs_executed,
             stats.triangles,
             stats.bbox,
             stats.covered,
