@@ -594,3 +594,27 @@ fn relaxed_jit_dispatch_follows_code_remapping() {
     let stats = jit.jit_stats().unwrap();
     assert!(stats.batch_compilations >= 2, "{stats:?}");
 }
+
+#[test]
+fn atomic_accesses_are_translated_and_fault_as_writes() {
+    // ASWAP R4, [R2], R3
+    let aswap = (0x39 << 26) | (0x21 << 20) | (4 << 15) | (2 << 10) | (3 << 5);
+    for &kind in KINDS {
+        let user = [addi(2, 0, 0x3000), addi(3, 0, 0x55), aswap, syscall(1)];
+        let mut cpu = boot(kind, &user, &[HALT], &standard_map());
+        cpu.run(4000);
+        assert_eq!(cpu.read_mem_u32_be(0x2000), 0x55, "{kind:?} frame");
+        assert_eq!(cpu.read_mem_u32_be(0x3000), 0, "{kind:?} not identity");
+
+        // A read-only (copy-on-write) page reports the same fault as ST,
+        // and a missing page reports a write.
+        for (va, cause) in [(0x5000, 0x8006_000A), (0x6000, 0x8006_0002)] {
+            let user = [addi(2, 0, va), addi(3, 0, 0x55), aswap];
+            let cpu = run_fault(kind, &user, &standard_map());
+            assert_eq!(cpu.read_reg(11), cause, "{kind:?} {va:X}");
+            assert_eq!(cpu.read_reg(12), 0x2008, "{kind:?} {va:X}");
+            assert_eq!(cpu.read_reg(13), va as u32, "{kind:?} {va:X}");
+            assert_eq!(cpu.read_reg(4), 0, "{kind:?} {va:X}");
+        }
+    }
+}

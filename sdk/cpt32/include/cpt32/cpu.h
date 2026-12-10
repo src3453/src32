@@ -40,6 +40,8 @@ void cpt32_halt(void);
 #define CPT32_FEATURE_F 0x40u
 #define CPT32_FEATURE_P 0x100u
 #define CPT32_FEATURE_V 0x200u
+/* Extension a: CAS, ASWAP, AADD, FENCE (doc/spec_CPU.md §4.9). */
+#define CPT32_FEATURE_ATOMIC 0x800u
 
 /* STATUS bits and region permission bits. */
 #define CPT32_STATUS_IE 0x01u

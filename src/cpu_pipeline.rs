@@ -6,6 +6,7 @@
 // same architectural state (registers, PC, mode, memory).
 
 use crate::bus::{Bus, BusAccessSource, BusRegion};
+use crate::cpu_atomic::{self, AtomicInstruction, AtomicOp};
 use crate::cpu_fpu::{self, FpuInstruction};
 use crate::cpu_privilege::{
     Access, EXT_P, EXT_V, Exception, SystemState, format_sr, format_syscall,
@@ -32,10 +33,21 @@ const EXT_M: u32 = 0x08;
 const EXT_S: u32 = 0x10;
 const EXT_I: u32 = 0x20;
 const EXT_F: u32 = 0x40;
+const EXT_ATOMIC: u32 = 0x800; // Extension a (atomic instructions)
 const EXT_C: u32 = 0x400; // Extension C: split L1 instruction/data cache (doc/spec_CPU_cache.md)
 const EXT_P_SMALL: u32 = 0x80; // Extension p (lowercase): pipelining (micro-arch only, no ISA change)
-const CPU_FEATURES: u32 =
-    EXT_BASE | EXT_A | EXT_L | EXT_M | EXT_S | EXT_I | EXT_F | EXT_P_SMALL | EXT_P | EXT_V | EXT_C;
+const CPU_FEATURES: u32 = EXT_BASE
+    | EXT_A
+    | EXT_L
+    | EXT_M
+    | EXT_S
+    | EXT_I
+    | EXT_F
+    | EXT_P_SMALL
+    | EXT_P
+    | EXT_V
+    | EXT_C
+    | EXT_ATOMIC;
 const CPU_ID: u32 = 0x5352_4332;
 
 const INSN_SIZE: u32 = 4;
@@ -85,6 +97,7 @@ enum Instruction {
     Ldih { rd: u8, imm: u16 },
     Unknown(u32),
     Fpu(FpuInstruction),
+    Atomic(AtomicInstruction),
     Iret,
     Syscall { imm: u16 },
     Mfsr { rd: u8, sr: u16 },
@@ -177,6 +190,10 @@ struct ExMem {
     exception: Option<Exception>,
     /// `MTSR` (SR, value), written at commit followed by a flush.
     mtsr: Option<(u16, u32)>,
+    /// `CAS` or `A*`, performed by MEM (`is_load` is set as well).
+    atomic: Option<AtomicOp>,
+    /// `rs3` of `CAS`; `rs2` is in `store_value`.
+    atomic_new: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,6 +213,8 @@ struct MemWb {
     branch_new_mode: Option<InstructionMode>,
     exception: Option<Exception>,
     mtsr: Option<(u16, u32)>,
+    /// MEM already performed a `CAS` or `A*`, which must not run again.
+    atomic: bool,
 }
 
 /// Pipeline state after a taken-branch redirect that determines the next
@@ -360,6 +379,8 @@ fn invalid_ex_mem() -> ExMem {
         link_value: None,
         exception: None,
         mtsr: None,
+        atomic: None,
+        atomic_new: 0,
     }
 }
 
@@ -380,6 +401,7 @@ fn invalid_mem_wb() -> MemWb {
         branch_new_mode: None,
         exception: None,
         mtsr: None,
+        atomic: false,
     }
 }
 
@@ -926,6 +948,7 @@ impl PipelineCpu {
             Instruction::Ldih { rd, imm } => format!("LDIH R{rd}, 0x{imm:04X}"),
             Instruction::Unknown(raw) => format!(".dword 0x{raw:08X}"),
             Instruction::Fpu(fpu) => fpu.format(),
+            Instruction::Atomic(atomic) => atomic.format(),
         }
     }
 
@@ -1056,7 +1079,8 @@ impl PipelineCpu {
             0x3D => Instruction::Ldih { rd, imm: imm_u16 },
             cpu_fpu::EXTR_OPCODE_U8 => match FpuInstruction::decode(raw) {
                 Some(fpu) => Instruction::Fpu(fpu),
-                None => Instruction::Unknown(raw),
+                None => AtomicInstruction::decode(raw)
+                    .map_or(Instruction::Unknown(raw), Instruction::Atomic),
             },
             0x3E => Instruction::Cpuid,
             0x3F => Instruction::Halt,
@@ -1223,6 +1247,22 @@ impl PipelineCpu {
                         out.op_a = self.read_arch(rs as usize);
                     }
                     Instruction::Cpuid => {}
+                    Instruction::Atomic(atomic) => {
+                        if atomic.op != AtomicOp::Fence {
+                            out.srcs = [
+                                atomic.rs1 as usize,
+                                atomic.rs2 as usize,
+                                atomic.rs3 as usize,
+                            ];
+                            out.n_srcs = atomic.op.sources();
+                            out.op_a = self.read_arch(atomic.rs1 as usize);
+                            out.op_b = self.read_arch(atomic.rs2 as usize);
+                            out.op_c = self.read_arch(atomic.rs3 as usize);
+                            out.dest = Some(atomic.rd as usize);
+                            // The old word arrives in MEM, like a load.
+                            out.is_load = true;
+                        }
+                    }
                     Instruction::Fpu(fpu) => {
                         out.srcs = [fpu.rs1 as usize, fpu.rs2 as usize, fpu.rs3 as usize];
                         out.n_srcs = fpu.op.sources();
@@ -1425,6 +1465,17 @@ impl PipelineCpu {
                     out.valid = true;
                     out.writeback = false;
                     out.dest = None;
+                }
+                Instruction::Atomic(atomic) => {
+                    if atomic.op == AtomicOp::Fence {
+                        out.writeback = false;
+                    } else {
+                        out.atomic = Some(atomic.op);
+                        out.mem_addr = fwd_a;
+                        out.mem_size = 4;
+                        out.store_value = fwd_b;
+                        out.atomic_new = fwd_c;
+                    }
                 }
                 Instruction::Add { .. } => out.alu_result = fwd_a.wrapping_add(fwd_b),
                 Instruction::Fpu(fpu) => {
@@ -1771,6 +1822,11 @@ impl PipelineCpu {
                     [rd as usize, REG_ZERO, REG_ZERO]
                 }
                 Instruction::Fpu(fpu) => [fpu.rs1 as usize, fpu.rs2 as usize, fpu.rs3 as usize],
+                Instruction::Atomic(atomic) => [
+                    atomic.rs1 as usize,
+                    atomic.rs2 as usize,
+                    atomic.rs3 as usize,
+                ],
                 Instruction::Mtsr { rs, .. } => [rs as usize, REG_ZERO, REG_ZERO],
                 _ => [REG_ZERO, REG_ZERO, REG_ZERO],
             },
@@ -1805,6 +1861,11 @@ impl PipelineCpu {
 
     fn accept_pending_irq(&mut self) -> bool {
         if !self.sys.ie || !self.irq_pending {
+            return false;
+        }
+        // Taking the IRQ discards MEM/WB and resumes at that instruction, which
+        // would repeat an atomic update. Take it after the next commit instead.
+        if self.mem_wb.valid && self.mem_wb.atomic {
             return false;
         }
         if crate::devices::pec::pec::pec_trace_enabled() {
@@ -2099,7 +2160,15 @@ impl PipelineCpu {
                 Access::Write
             };
             let mut pa = em.mem_addr;
-            if (em.is_load || em.is_store) && em.mem_size != 0 {
+            if em.atomic.is_some() {
+                match self.sys.translate_atomic(&mut self.bus, em.mem_addr) {
+                    Ok(physical) => pa = physical,
+                    Err(exception) => {
+                        self.enter_exception(exception, em.pc, em.mode);
+                        return;
+                    }
+                }
+            } else if (em.is_load || em.is_store) && em.mem_size != 0 {
                 match self
                     .sys
                     .translate(&mut self.bus, em.mem_addr, u32::from(em.mem_size), access)
@@ -2112,7 +2181,22 @@ impl PipelineCpu {
                     }
                 }
             }
-            if em.is_load && em.mem_size != 0 {
+            if let Some(op) = em.atomic {
+                let (old, wrote) =
+                    cpu_atomic::access(&mut self.bus, op, pa, em.store_value, em.atomic_new);
+                let now = self.memory_clock();
+                let mut cache = self.cache.borrow_mut();
+                cache.set_now(now);
+                // MEM holds the read for one cycle and then the write.
+                self.cache_stall += 1 + cache.load(pa);
+                if wrote {
+                    self.cache_stall += cache.store(pa);
+                }
+                drop(cache);
+                next_mem_wb.value = old;
+                next_mem_wb.writeback = true;
+                next_mem_wb.atomic = true;
+            } else if em.is_load && em.mem_size != 0 {
                 let v = match em.mem_size {
                     size @ (1 | 2 | 4) => {
                         let now = self.memory_clock();
@@ -2683,6 +2767,8 @@ mod hazard_tests {
                 check(RawInstr::Normal((0x39 << 26) | mad));
                 check(RawInstr::Normal((0x39 << 26) | mad | fields));
                 check(RawInstr::Normal((0x39 << 26) | mad | (fields & !0x1F)));
+                check(RawInstr::Normal((0x39 << 26) | mad));
+                check(RawInstr::Normal((0x39 << 26) | (op2 << 20)));
             }
         }
         for raw in 0..=u16::MAX {

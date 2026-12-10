@@ -1,9 +1,10 @@
 // CPU: Central Processing Unit implementation
 // This module defines the SRC32 CPU struct, instruction set, and execution logic for the CPT32 emulator.
 
-// Features: SRC32-ALMSIPF
+// Features: SRC32-ALMSIPFa
 
 use crate::bus::{Bus, BusAccessSource, BusRegion};
+use crate::cpu_atomic::{self, AtomicInstruction, AtomicOp};
 use crate::cpu_fpu::{self, FpuInstruction};
 use crate::cpu_privilege::{
     Access, EXT_P, EXT_V, Exception, SystemState, format_sr, format_syscall,
@@ -103,6 +104,7 @@ enum Instruction {
     Ldih { rd: u8, imm: u16 },
     Unknown(u32),
     Fpu(FpuInstruction),
+    Atomic(AtomicInstruction),
     Iret,
     Syscall { imm: u16 },
     Mfsr { rd: u8, sr: u16 },
@@ -137,7 +139,9 @@ const EXT_M: u32 = 0x08; // Extension M (Mul/Div): adds multiplication and divis
 const EXT_S: u32 = 0x10; // Extension S (Short Mode)
 const EXT_I: u32 = 0x20; // Extension I (Interrupts)
 const EXT_F: u32 = 0x40; // Extension F (single-precision FPU)
-const CPU_FEATURES: u32 = EXT_BASE | EXT_A | EXT_L | EXT_M | EXT_S | EXT_I | EXT_F | EXT_P | EXT_V; // CPUID features bitfield
+const EXT_ATOMIC: u32 = 0x800; // Extension a (atomic instructions)
+const CPU_FEATURES: u32 =
+    EXT_BASE | EXT_A | EXT_L | EXT_M | EXT_S | EXT_I | EXT_F | EXT_P | EXT_V | EXT_ATOMIC; // CPUID features bitfield
 const CPU_ID: u32 = 0x5352_4332; // "SRC2" style tag
 pub const IRQ_VECTOR_BASE: u32 = 0xFFFF_0100;
 
@@ -627,7 +631,7 @@ impl Cpu {
             ) | PendingInstruction::Short(ShortInstruction::St { .. })
         )
     }
-    /// Cycles from issue to commit: 1, or more for multiply, divide and F.
+    /// Cycles from issue to commit: 1, or more for multiply, divide, F and a.
     fn latency(insn: PendingInstruction) -> u32 {
         match insn {
             PendingInstruction::Normal(Instruction::Mul { .. } | Instruction::Mulh { .. }) => 3,
@@ -635,6 +639,7 @@ impl Cpu {
                 Instruction::Div { .. } | Instruction::Divu { .. } | Instruction::Mod { .. },
             ) => 16,
             PendingInstruction::Normal(Instruction::Fpu(fpu)) => fpu.op.latency(),
+            PendingInstruction::Normal(Instruction::Atomic(atomic)) => atomic.latency(),
             _ => 1,
         }
     }
@@ -1406,7 +1411,8 @@ impl Cpu {
             0x3D => Instruction::Ldih { rd, imm: imm_u16 },
             cpu_fpu::EXTR_OPCODE_U8 => match FpuInstruction::decode(raw) {
                 Some(fpu) => Instruction::Fpu(fpu),
-                None => Instruction::Unknown(raw),
+                None => AtomicInstruction::decode(raw)
+                    .map_or(Instruction::Unknown(raw), Instruction::Atomic),
             },
             0x3E => Instruction::Cpuid,
             0x3F => Instruction::Halt,
@@ -1510,6 +1516,7 @@ impl Cpu {
             Instruction::Ldih { rd, imm } => format!("LDIH R{}, 0x{:04X}", rd, imm),
             Instruction::Unknown(raw) => format!(".dword 0x{:08X}", raw),
             Instruction::Fpu(fpu) => fpu.format(),
+            Instruction::Atomic(atomic) => atomic.format(),
         }
     }
 
@@ -1640,6 +1647,20 @@ impl Cpu {
         self.write_gpr(Self::short_reg_to_gpr(sr), value);
     }
 
+    /// `CAS` or `A*`: a fault changes neither memory nor `rd`.
+    fn execute_atomic(&mut self, atomic: AtomicInstruction, instruction_pc: u32) {
+        let addr = self.read_reg(atomic.rs1 as usize);
+        match self.sys.translate_atomic(&mut self.bus, addr) {
+            Ok(pa) => {
+                let b = self.read_reg(atomic.rs2 as usize);
+                let c = self.read_reg(atomic.rs3 as usize);
+                let (old, _) = cpu_atomic::access(&mut self.bus, atomic.op, pa, b, c);
+                self.write_gpr(atomic.rd as usize, old);
+            }
+            Err(exception) => self.enter_exception(exception, instruction_pc),
+        }
+    }
+
     fn execute_normal(&mut self, insn: Instruction) {
         let instruction_pc = self.pc;
         let next_pc = self.pc.wrapping_add(INSN_SIZE);
@@ -1668,6 +1689,11 @@ impl Cpu {
                     self.read_reg(fpu.rs3 as usize),
                 );
                 self.write_gpr(fpu.rd as usize, value);
+            }
+            Instruction::Atomic(atomic) => {
+                if atomic.op != AtomicOp::Fence {
+                    self.execute_atomic(atomic, instruction_pc);
+                }
             }
             Instruction::Ld { rd, base, offset } => {
                 let addr = Self::add_signed(self.read_reg(base as usize), offset);

@@ -35,6 +35,10 @@ enum Form {
     F2,
     F3,
     F4,
+    /// Extension a: `rd, [rs1], rs2[, rs3]` (also EXTR).
+    A0,
+    A3,
+    A4,
 }
 
 impl Form {
@@ -109,6 +113,10 @@ fn opcode(mnemonic: &str) -> Option<(u32, Form)> {
         b"FMAD" => (0x0E, F4),
         b"FMAX" => (0x0F, F3),
         b"FMIN" => (0x10, F3),
+        b"CAS" => (0x20, A4),
+        b"ASWAP" => (0x21, A3),
+        b"AADD" => (0x22, A3),
+        b"FENCE" => (0x2F, A0),
         b"S.MOV" => (0x0, ShortR2),
         b"S.ADD" => (0x1, ShortR3),
         b"S.ADDI" => (0x2, ShortI8),
@@ -1256,6 +1264,27 @@ impl<'a> Assembler<'a> {
                 let mut word = 0x39 << 26 | code << 20;
                 for (operand, shift) in operands.iter().zip([15, 10, 5, 0]) {
                     word |= register(operand, number)? << shift;
+                }
+                self.emit32(word);
+            }
+            Form::A0 => {
+                arity(0)?;
+                self.emit32(0x39 << 26 | code << 20);
+            }
+            Form::A3 | Form::A4 => {
+                arity(if matches!(form, Form::A3) { 3 } else { 4 })?;
+                let mut word = 0x39 << 26 | code << 20;
+                for (index, (operand, shift)) in operands.iter().zip([15, 10, 5, 0]).enumerate() {
+                    let token = if index == 1 {
+                        let inner = operand.strip_prefix('[').and_then(|t| t.strip_suffix(']'));
+                        let Some(inner) = inner else {
+                            bail!("line {number}: {mnemonic} expects [register] as operand 2");
+                        };
+                        inner.trim()
+                    } else {
+                        operand
+                    };
+                    word |= register(token, number)? << shift;
                 }
                 self.emit32(word);
             }

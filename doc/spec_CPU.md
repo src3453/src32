@@ -1,7 +1,9 @@
 # SRC32 Specification
-Revision 3.5 (2026-12-10)
+Revision 3.6 (2026-12-10)
 
 # Changelog
+- 3.6 (2026-12-10): Implemented Extension a (§4.9) in every CPU kind and fixed its
+  cycle counts. CPUID bit 11; scalar/cached/JIT report `0xB7F`, pipeline `0xFFF`.
 - 3.5 (2026-12-10): Defined Extension a (atomic instructions and `FENCE`, §4.9). Not implemented yet;
   CPUID values do not change.
 - 3.4 (2026-12-10): Implemented Extension F (single-precision floating point, §4.7)
@@ -53,7 +55,7 @@ The goal is clarity and experimentation over micro-architectural complexity.
 
 Select `--cpu cached-relaxed` or YAML `cpu.microarchitecture: cached-relaxed`
 without requiring the JIT feature. This uses Cached instructions and CPUID
-(`0x37F`), but batches idle device progression in groups of at most 256 CPU
+(`0xB7F`), but batches idle device progression in groups of at most 256 CPU
 cycles (5.3 us at 48 MHz). Accesses to timing-sensitive devices (DMAC, IDC,
 BMC, IRQC, PeC, CPU registers, expansion cards), timer IRQ deadlines,
 HALT/IRET, and `run` budget exits flush deferred cycles. Accesses to
@@ -78,7 +80,7 @@ Pipeline remains the default.
 
 Build with `--features jit` and select `--cpu jit` (or YAML
 `cpu.microarchitecture: jit`). Builds without the feature reject that selection.
-Pipeline remains the default. JIT reports CPUID features `0x37F` and follows
+Pipeline remains the default. JIT reports CPUID features `0xB7F` and follows
 Cached instruction, IRQ, bus, and cycle-budget semantics, including 3-cycle
 MUL/MULH and 16-cycle DIV/DIVU/MOD.
 
@@ -412,10 +414,10 @@ Bit positions:
   - Bit 8: Extension P (privilege levels and system calls)
   - Bit 9: Extension V (virtual memory; see `doc/spec_CPU_vm.md`)
   - Bit 10: Extension C (L1 cache; pipeline CPU only; see `doc/spec_CPU_cache.md`)
-  - Bit 11: Extension a (atomic instructions; §4.9, not implemented yet)
+  - Bit 11: Extension a (atomic instructions; §4.9)
 
-The current CPU implements Base and Extensions A, L, M, S, I, F, P and V. It reports
-`CPU_FEATURES = 0x0000037F` (pipeline, with Extensions p and C: `0x000007FF`).
+The current CPU implements Base and Extensions A, L, M, S, I, F, P, V and a. It reports
+`CPU_FEATURES = 0x00000B7F` (pipeline, with Extensions p and C: `0x00000FFF`).
 
 ### 4.6 Extension I (Interrupts)
 
@@ -591,8 +593,8 @@ they run in the Cached interpreter between native blocks.
 ## 4.9 Extension a (Atomic Instructions)
 Extension a adds atomic read-modify-write instructions for shared memory access. These instructions are useful for implementing synchronization primitives in multi-threaded or multi-core environments.
 
-Status: specified, **not implemented**. No CPU kind sets the CPUID bit yet, and
-`asm.py` does not accept the mnemonics.
+All CPU kinds implement `a`. The operations are in `src/cpu_atomic.rs`; compilers
+do not generate them yet.
 
 Like Extension F, it uses general-purpose registers only and adds no system
 register, so nothing extra has to be saved on a context switch. The instructions
@@ -600,8 +602,7 @@ are not privileged and have no Short Mode form. Lowercase `a` is unrelated to
 Extension A (ALU). Multithreading, multicore and SMP belong to Extension `s`;
 this section defines only what they need from atomic instructions.
 
-A CPU that implements `a` sets CPUID `CPU_FEATURES` bit 11 (`0x800`): `0xB7F`
-instead of `0x37F`, and `0xFFF` instead of `0x7FF` for the pipeline CPU. On a CPU
+A CPU that implements `a` sets CPUID `CPU_FEATURES` bit 11 (`0x800`). On a CPU
 without it these encodings are illegal instructions.
 
 ### Encoding
@@ -727,10 +728,16 @@ Suggested mapping for the C11/C++11 and Rust memory orders:
   because the cache is coherent with memory. Extension `s` must define coherence
   between cores before relying on this.
 - On the pipeline, the access occupies `MEM` for both the read and the write, and
-  the read and the write must commit together. `rd` is available as late as a
+  the read and the write commit together. `rd` is available as late as a
   load result, so the load-use stall applies. `CAS` reads three registers, as
-  `FMAD` does. Cycle counts are to be fixed with the implementation.
-- The JIT may leave these instructions to the Cached interpreter, as it does for F.
+  `FMAD` does. An IRQ is held back while an instruction that has finished `MEM`
+  has not committed, so it never runs twice.
+- Cycles from issue to commit on the Cached and JIT CPUs: 2 for `CAS` and `A*`,
+  1 for `FENCE`. The Scalar CPU adds its usual fetch, decode and writeback phases.
+  The pipeline spends one extra `MEM` cycle on `CAS` and `A*`, plus the data
+  cache stalls of the read and, if memory is written, of the write.
+- The JIT does not translate these instructions; they run in the Cached
+  interpreter between native blocks.
 
 ### Examples
 
@@ -913,5 +920,5 @@ P: Protection/Privilege Levels (implemented, see doc/spec_CPU_priv.md)
 p: Pipelining (implemented as Extension p, see doc/spec_CPU_p.md)
 v: Vector instructions, SIMD
 F: Floating-point instructions, FPU (implemented, see §4.7)
-a: Atomic instructions, memory barriers (specified in §4.9, not implemented)
+a: Atomic instructions, memory barriers (implemented, see §4.9)
 s: Multithreading, multicore, SMP

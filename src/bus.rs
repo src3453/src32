@@ -1756,6 +1756,13 @@ impl Bus {
             || (address >= IDC_BASE && address < IDC_BASE + IDC_SIZE && address & 3 != 0)
     }
 
+    /// Whether `[addr, addr + len)` lies in implemented Main RAM, the only
+    /// target of atomic instructions.
+    pub(crate) fn is_main_ram(&self, addr: u32, len: u32) -> bool {
+        // Main RAM is the memory window at address 0.
+        u64::from(addr) + u64::from(len) <= u64::from(self.memory_sizes.get()[0])
+    }
+
     pub fn read_u32_be(&mut self, addr: u32) -> u32 {
         self.note_cpu_access(addr, 4);
         if Self::invalid_idc_u32_access(addr) {

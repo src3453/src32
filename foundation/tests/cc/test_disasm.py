@@ -43,6 +43,10 @@ start:
     FMAD R31, R30, R29, R28
     FMAX R9, R10, R11
     FMIN R9, R10, R11
+    CAS R3, [R1], R4, R5
+    ASWAP R3, [R1], R2
+    AADD R3, [R1], R2
+    FENCE
     ADDI R28, R28, -8
     LD R5, [R29 - 4]
     ST [R28], R5

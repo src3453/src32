@@ -114,8 +114,41 @@ static const struct { const char *name; uint8_t count; } dis_fpu[] = {
     {"FMIN", 3},
 };
 
+/* Extension a: "rd, [rs1], rs2[, rs3]"; FENCE has no operands. */
+static void dis_atomic(uint32_t raw, uint32_t op2, struct dis_insn *in) {
+    const char *name;
+    uint32_t count;
+    if (op2 == 0x20u)
+        name = "CAS", count = 4;
+    else if (op2 == 0x21u)
+        name = "ASWAP", count = 3;
+    else if (op2 == 0x22u)
+        name = "AADD", count = 3;
+    else if (op2 == 0x2Fu)
+        name = "FENCE", count = 0;
+    else
+        return;
+    if (raw & ((1u << (5u * (4u - count))) - 1u)) /* unused register fields */
+        return;
+    struct dis_text *t = &in->text;
+    dis_str(t, name);
+    for (uint32_t i = 0; i < count; ++i) {
+        dis_str(t, i ? ", " : " ");
+        if (i == 1)
+            dis_str(t, "[");
+        dis_reg(t, (raw >> (15u - 5u * i)) & 31u);
+        if (i == 1)
+            dis_str(t, "]");
+    }
+    in->valid = 1;
+}
+
 static void dis_extr(uint32_t raw, struct dis_insn *in) {
     uint32_t op2 = (raw >> 20) & 63u;
+    if (op2 >= 0x20u) {
+        dis_atomic(raw, op2, in);
+        return;
+    }
     if (op2 >= sizeof dis_fpu / sizeof *dis_fpu)
         return;
     uint32_t count = dis_fpu[op2].count;

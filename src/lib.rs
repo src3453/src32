@@ -5,6 +5,7 @@ pub mod cartridge;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cge;
 pub mod cow;
+pub mod cpu_atomic;
 pub mod cpu;
 pub mod cpu_cache;
 pub mod cpu_fpu;

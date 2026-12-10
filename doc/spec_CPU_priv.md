@@ -130,13 +130,14 @@ read-only there too.
 | `0x8003_xxxx` | `SYSCALL` (`xxxx` = imm16) | next instruction | `0xFFFF000C` |
 | `0x8004_0000` | Privileged instruction in U | faulting instruction | `0xFFFF0004` |
 | `0x8005_000k` | Protection fault in U | faulting instruction | `0xFFFF0008` |
+| `0x8007_0000` | Misaligned atomic access (Extension a) | faulting instruction | `0xFFFF0008` |
 
 Layout:
 
 - bit 31: 0 = IRQ, 1 = exception.
 - bits 23..16: exception code (1..5). Code 6 is the Extension V page fault
   (`doc/spec_CPU_vm.md` §6); code 7 is the Extension a misaligned atomic access
-  (`doc/spec_CPU.md` §4.9, not implemented yet).
+  (`doc/spec_CPU.md` §4.9).
 - bits 15..0: detail. SYSCALL: `imm16` (bits 7..0 = number, 15..8 = context).
   Protection fault: `k` = 1 read, 2 write, 4 instruction fetch.
 

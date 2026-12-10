@@ -37,6 +37,7 @@ fn boot(kind: CpuKind, words: &[u32]) -> AnyCpu {
     let mut bus = Bus::new();
     connect_ram(&mut bus);
     let mut cpu = AnyCpu::new(kind, bus);
+    #[cfg(feature = "jit")]
     cpu.set_jit_tier_thresholds(16, 0);
     let image: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
     cpu.load_program(0, &image);

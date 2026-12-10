@@ -23,6 +23,9 @@ lowercase `p` (Pipelining) are different extensions:
   redirects at commit, not EX.
 - Bit 6 is Extension F (`doc/spec_CPU.md` §4.7). Its multi-cycle operations hold EX
   like `MUL`/`DIV`, and `FMAD` forwards and load-use stalls on three sources.
+- Bit 11 is Extension a (`doc/spec_CPU.md` §4.9). `CAS` and `A*` access memory in
+  `MEM`, which they hold for one extra cycle; `rd` has load-use timing. An IRQ
+  waits until a performed atomic instruction has committed.
 
 ## 2. Micro-architecture (what `p` guarantees)
 

@@ -87,6 +87,11 @@ OP_INFO = {
     "FMAD": (0x0E, "F4"),
     "FMAX": (0x0F, "F3"),
     "FMIN": (0x10, "F3"),
+    # Extension a (section 4.9), also EXTR: "rd, [rs1], rs2[, rs3]".
+    "CAS": (0x20, "A4"),
+    "ASWAP": (0x21, "A3"),
+    "AADD": (0x22, "A3"),
+    "FENCE": (0x2F, "A0"),
     "S.MOV": (0x0, "SR2"),
     "S.ADD": (0x1, "SR3"),
     "S.ADDI": (0x2, "SI8S"),
@@ -960,6 +965,20 @@ class Assembler:
                     raise ValueError(f"line {entry.lineno}: {op} expects {count} operands")
                 registers = [parse_reg(token, entry.lineno) for token in tokens[1:]]
                 self.emit_insn(enc_extr(opcode, *registers))
+                continue
+
+            if kind in {"A0", "A3", "A4"}:
+                count = int(kind[1])
+                if len(tokens) != count + 1:
+                    raise ValueError(f"line {entry.lineno}: {op} expects {count} operands")
+                registers = tokens[1:]
+                if count:
+                    address = registers[1]
+                    if not (address.startswith("[") and address.endswith("]")):
+                        raise ValueError(f"line {entry.lineno}: {op} expects [register] as operand 2")
+                    registers[1] = address[1:-1].strip()
+                registers = [parse_reg(token, entry.lineno) for token in registers]
+                self.emit_insn(enc_extr(opcode, *(registers or [0, 0])))
                 continue
 
             if kind == "I2":

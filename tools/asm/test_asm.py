@@ -59,6 +59,22 @@ def test_extension_f_instructions_use_the_extr_format():
             assemble_hex(bad)
 
 
+def test_extension_a_instructions_use_the_extr_format():
+    from disasm import disassemble
+
+    assert assemble_hex("CAS R3, [R1], R4, R5") == "e6018485"
+    assert assemble_hex("ASWAP R3, [R1], R2") == "e6118440"
+    assert assemble_hex("AADD R3, [ R1 ], R2") == "e6218440"
+    assert assemble_hex("FENCE") == "e6f00000"
+    source = "\n".join(["CAS R3, [R1], R4, R5", "ASWAP R0, [SP], R2", "AADD R1, [R1], R1", "FENCE"])
+    image = Assembler().assemble(source)
+    listing = disassemble(image)
+    assert Assembler().assemble(listing) == image, listing
+    for bad in ("CAS R3, R1, R4, R5", "ASWAP R3, [R1 + 4], R2", "AADD R3, [R1]", "FENCE R1"):
+        with pytest.raises(ValueError):
+            assemble_hex(bad)
+
+
 def test_extension_p_instructions_encode_imm16_fields():
     assert assemble_hex("SYSCALL 42") == "8c00002a"
     assert assemble_hex("SYSCALL 42, 3") == "8c00032a"

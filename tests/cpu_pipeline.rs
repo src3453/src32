@@ -284,7 +284,7 @@ fn cpuid_advertises_p_and_r0_stays_zero() {
     cpu.load_program(0, &image);
     cpu.run(32);
     assert_eq!(cpu.read_reg(1), 0x5352_4332);
-    assert_eq!(cpu.read_reg(2), 0x37F | 0x80 | 0x400); // Base|A|L|M|S|I|F + P + V + p
+    assert_eq!(cpu.read_reg(2), 0xB7F | 0x80 | 0x400); // Base|A|L|M|S|I|F + P + V + a + p + C
     assert_eq!(cpu.read_reg(0), 0);
 }
 
@@ -305,7 +305,7 @@ fn cpuid_results_forward_to_immediately_following_readers() {
         cpu.load_program(0, &image);
         cpu.run(64);
         let id = 0x5352_4332u32;
-        let features = 0x37F | 0x80 | 0x400;
+        let features = 0xB7F | 0x80 | 0x400;
         assert_eq!(cpu.read_reg(3), id.wrapping_add(features), "gap {gap}");
     }
 }
@@ -322,7 +322,7 @@ fn younger_writer_of_r1_wins_over_cpuid_forwarding() {
     cpu.run(64);
     assert_eq!(
         cpu.read_reg(3),
-        (0x37Fu32 | 0x80 | 0x400).wrapping_add(cpu.read_reg(1))
+        (0xB7Fu32 | 0x80 | 0x400).wrapping_add(cpu.read_reg(1))
     );
 }
 

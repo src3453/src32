@@ -19,6 +19,7 @@ unsafe extern "C" {
 pub const FEATURE_F: u32 = 0x40;
 pub const FEATURE_P: u32 = 0x100;
 pub const FEATURE_V: u32 = 0x200;
+pub const FEATURE_ATOMIC: u32 = 0x800;
 
 /// System register numbers for [`mfsr`] / [`mtsr`].
 pub mod sr {

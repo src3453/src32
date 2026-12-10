@@ -287,6 +287,7 @@ pub fn describe_cause(cause: u32) -> String {
                 "not present"
             }
         ),
+        7 => "Misaligned atomic access".to_string(),
         code => format!("Unknown exception {code}"),
     }
 }
@@ -311,6 +312,8 @@ pub enum Exception {
     Syscall(u16),
     PrivilegedInstruction,
     ProtectionFault(Access),
+    /// Extension a access to an address that is not a multiple of 4.
+    MisalignedAtomic,
     /// Extension V page fault in U mode. `protection` separates a present
     /// leaf that denies the access from a missing translation; `addr` goes
     /// to `VFAULT`.
@@ -332,6 +335,7 @@ impl Exception {
             Exception::PageFault {
                 access, protection, ..
             } => (6, access as u32 | if protection { 8 } else { 0 }),
+            Exception::MisalignedAtomic => (7, 0),
         };
         CAUSE_EXCEPTION | (code << 16) | detail
     }
@@ -342,9 +346,10 @@ impl Exception {
             Exception::IllegalInstruction | Exception::PrivilegedInstruction => {
                 ILLEGAL_INSTRUCTION_VECTOR
             }
-            Exception::BusError | Exception::ProtectionFault(_) | Exception::PageFault { .. } => {
-                BUS_ERROR_VECTOR
-            }
+            Exception::BusError
+            | Exception::ProtectionFault(_)
+            | Exception::PageFault { .. }
+            | Exception::MisalignedAtomic => BUS_ERROR_VECTOR,
             Exception::Syscall(_) => SYSCALL_VECTOR,
         }
     }
@@ -705,6 +710,21 @@ impl SystemState {
         Ok(self.physical(addr))
     }
 
+    /// Checks of an atomic access in the order of doc/spec_CPU.md section 4.9:
+    /// alignment, user-mode write then read permission, Main RAM. Returns the
+    /// physical address; nothing but page tables has been read.
+    pub fn translate_atomic(&mut self, bus: &mut Bus, addr: u32) -> Result<u32, Exception> {
+        if addr & 3 != 0 {
+            return Err(Exception::MisalignedAtomic);
+        }
+        let pa = self.translate(bus, addr, 4, Access::Write)?;
+        self.translate(bus, addr, 4, Access::Read)?;
+        if !bus.is_main_ram(pa, 4) {
+            return Err(Exception::BusError);
+        }
+        Ok(pa)
+    }
+
     /// Changes whenever a user-mode translation or permission may have
     /// changed (see `Vm::epoch`). Not architectural.
     pub fn translation_epoch(&self) -> u64 {
@@ -939,5 +959,34 @@ mod tests {
         state.set_status(STATUS_U | STATUS_PU);
         assert!(!state.user && state.pu && !state.ie);
         assert_eq!(state.status(), STATUS_PU);
+    }
+
+    #[test]
+    fn atomic_access_needs_alignment_then_write_then_read_then_main_ram() {
+        let mut bus = Bus::new();
+        crate::devices::ram::connect_ram_with_size(&mut bus, 0x1000);
+        let mut state = SystemState::default();
+        let mut reg = [0u32; 32];
+        assert_eq!(state.translate_atomic(&mut bus, 0x100), Ok(0x100));
+        assert_eq!(
+            state.translate_atomic(&mut bus, 0x1000),
+            Err(Exception::BusError)
+        );
+        state.user = true;
+        assert_eq!(
+            state.translate_atomic(&mut bus, 0x102),
+            Err(Exception::MisalignedAtomic)
+        );
+        state.write_sr(SR_REGION_BASE, 0, &mut reg);
+        state.write_sr(SR_REGION_BASE + 1, 0x2000, &mut reg);
+        for (flags, expected) in [
+            (0, Err(Exception::ProtectionFault(Access::Write))),
+            (1, Err(Exception::ProtectionFault(Access::Write))),
+            (2, Err(Exception::ProtectionFault(Access::Read))),
+            (3, Ok(0x100)),
+        ] {
+            state.write_sr(SR_REGION_BASE + 2, flags, &mut reg);
+            assert_eq!(state.translate_atomic(&mut bus, 0x100), expected, "{flags}");
+        }
     }
 }

@@ -100,6 +100,9 @@ FPU_OPS = (("FADD", 3), ("FSUB", 3), ("FMUL", 3), ("FDIV", 3),
            ("FLT", 3), ("FLE", 3), ("FMAD", 4), ("FMAX", 3),
            ("FMIN", 3))
 
+# Extension a (EXTR op2): mnemonic and operand count including rd.
+ATOMIC_OPS = {0x20: ("CAS", 4), 0x21: ("ASWAP", 3), 0x22: ("AADD", 3), 0x2F: ("FENCE", 0)}
+
 
 def decode_normal(pc: int, raw: int) -> DecodedInsn:
     op = (raw >> 26) & 0x3F
@@ -246,6 +249,17 @@ def decode_normal(pc: int, raw: int) -> DecodedInsn:
             fields = [(raw >> shift) & 0x1F for shift in (15, 10, 5, 0)]
             if not any(fields[count:]):
                 base.asm = f"{name} " + ", ".join(reg_name(r) for r in fields[:count])
+                return base
+    if op == 0x39:
+        op2 = (raw >> 20) & 0x3F
+        if op2 in ATOMIC_OPS:
+            name, count = ATOMIC_OPS[op2]
+            fields = [(raw >> shift) & 0x1F for shift in (15, 10, 5, 0)]
+            if not any(fields[count:]) and (count or not raw & 0xFFFFF):
+                operands = [reg_name(r) for r in fields[:count]]
+                if operands:
+                    operands[1] = f"[{operands[1]}]"
+                base.asm = f"{name} {', '.join(operands)}".rstrip()
                 return base
     if op == 0x3E:
         base.asm = "CPUID"
