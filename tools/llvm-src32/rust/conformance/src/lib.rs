@@ -152,6 +152,33 @@ fn overflow() -> i32 {
     0
 }
 
+// Extension a: core::sync::atomic (max-atomic-width 32 in rust/src32-none.json).
+fn atomics() -> i32 {
+    use core::sync::atomic::{AtomicBool, AtomicI16, AtomicU8, AtomicU32, Ordering::*, compiler_fence, fence};
+    static FLAG: AtomicBool = AtomicBool::new(false);
+    static BYTE: AtomicU8 = AtomicU8::new(250);
+    static HALF: AtomicI16 = AtomicI16::new(-5);
+    static WORD: AtomicU32 = AtomicU32::new(40);
+    if FLAG.compare_exchange(false, true, Acquire, Relaxed) != Ok(false) || !FLAG.swap(false, SeqCst) {
+        return 30;
+    }
+    if BYTE.fetch_add(black_box(10), Relaxed) != 250 || BYTE.load(Acquire) != 4 {
+        return 31;
+    }
+    if HALF.fetch_max(black_box(3), AcqRel) != -5 || HALF.fetch_min(-9, SeqCst) != 3 || HALF.load(Relaxed) != -9 {
+        return 32;
+    }
+    if WORD.fetch_sub(black_box(1), Release) != 40 || WORD.fetch_nand(0xff, SeqCst) != 39 {
+        return 33;
+    }
+    fence(SeqCst);
+    compiler_fence(SeqCst);
+    if WORD.fetch_update(SeqCst, SeqCst, |v| Some(!v)) != Ok(!39) || WORD.load(Relaxed) != 39 {
+        return 34;
+    }
+    0
+}
+
 static mut PANIC_INDEX: usize = 7;
 
 #[unsafe(no_mangle)]
@@ -172,6 +199,10 @@ pub extern "C" fn main() -> i32 {
         return result;
     }
     let result = overflow();
+    if result != 0 {
+        return result;
+    }
+    let result = atomics();
     if result != 0 {
         return result;
     }

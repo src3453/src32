@@ -5,6 +5,7 @@ CLANG and SRC32_TESTBENCH override executable discovery. No BIOS or host disk
 configuration is inherited: execution uses an isolated working directory.
 """
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -632,6 +633,161 @@ define i32 @main() {
         result = self.driver('app.c', '--wax3', '--import-wal', 'lib.wal', '--origin', '0x800000',
                              '--stack-top', '0xC00000', '-o', 'app.wax', success=False)
         self.assertIn('variadic', result.stderr)
+
+    def test_atomic_operations_from_c(self):
+        # Extension a: every operation on 8/16/32 bits at every byte offset returns the old
+        # value, stores what the plain operator computes and leaves the other bytes of the
+        # (big-endian) word alone. `signed char` makes __atomic_fetch_max a signed one.
+        source = r"""
+#include <stdint.h>
+static union { uint32_t word; uint8_t b[4]; } cell;
+static volatile uint32_t seeds[] = {0, 1, 0x7f, 0x80, 0xff, 0x7fff, 0x8000, 0xffffffffu, 0x12345678u};
+static int fail;
+
+#define OP(call, expected) do { \
+    cell.word = 0xa1b2c3d4u; *p = a; \
+    __typeof__(*p) old = *p, r = (call), now = *p; \
+    if (r != old || now != (__typeof__(*p))(expected)) fail++; \
+    *p = old; uint32_t restored = cell.word; \
+    cell.word = 0xa1b2c3d4u; *p = a; if (restored != cell.word) fail++; \
+} while (0)
+
+#define DEFINE(NAME, T, U) \
+__attribute__((noinline)) static void NAME(T *p, T a, T x) { \
+    OP(__atomic_fetch_add(p, x, 5), (U)old + (U)x); \
+    OP(__atomic_fetch_sub(p, x, 0), (U)old - (U)x); \
+    OP(__atomic_fetch_and(p, x, 2), old & x); \
+    OP(__atomic_fetch_or(p, x, 3), old | x); \
+    OP(__atomic_fetch_xor(p, x, 4), old ^ x); \
+    OP(__atomic_fetch_nand(p, x, 5), ~(old & x)); \
+    OP(__atomic_exchange_n(p, x, 5), x); \
+    OP(__atomic_fetch_max(p, x, 5), old > x ? old : x); \
+    OP(__atomic_fetch_min(p, x, 5), old < x ? old : x); \
+    T e; \
+    cell.word = 0xa1b2c3d4u; *p = a; e = *p; \
+    if (!__atomic_compare_exchange_n(p, &e, x, 0, 5, 5) || *p != x || e != (T)a) fail++; \
+    *p = a; e = (T)((U)a ^ 1); \
+    if (__atomic_compare_exchange_n(p, &e, x, 0, 4, 2) || *p != (T)a || e != (T)a) fail++; \
+    if (__sync_val_compare_and_swap(p, a, x) != (T)a || *p != x) fail++; \
+    __atomic_store_n(p, a, 5); if (__atomic_load_n(p, 5) != (T)a) fail++; \
+    __atomic_store_n(p, x, 3); if (__atomic_load_n(p, 2) != (T)x) fail++; \
+    __atomic_signal_fence(5); __sync_synchronize(); \
+}
+#define UNSIGNED(NAME, T) \
+__attribute__((noinline)) static void NAME(T *p, T a, T x) { \
+    OP(__atomic_fetch_max(p, x, 5), old > x ? old : x); \
+    OP(__atomic_fetch_min(p, x, 5), old < x ? old : x); \
+    OP(__atomic_fetch_uinc(p, x, 5), old >= x ? 0 : (T)(old + 1)); \
+    OP(__atomic_fetch_udec(p, x, 5), old == 0 || old > x ? x : (T)(old - 1)); \
+}
+DEFINE(s8, int8_t, uint8_t) DEFINE(s16, int16_t, uint16_t) DEFINE(s32, int32_t, uint32_t)
+UNSIGNED(u8, uint8_t) UNSIGNED(u16, uint16_t) UNSIGNED(u32, uint32_t)
+
+int main(void) {
+    for (int i = 0; i < 9; i++)
+        for (int j = 0; j < 9; j++) {
+            uint32_t a = seeds[i], x = seeds[j];
+            for (int n = 0; n < 4; n++) { s8((int8_t *)&cell.b[n], a, x); u8(&cell.b[n], a, x); }
+            for (int n = 0; n < 4; n += 2) { s16((int16_t *)&cell.b[n], a, x); u16((uint16_t *)&cell.b[n], a, x); }
+            s32((int32_t *)&cell.word, a, x); u32(&cell.word, a, x);
+        }
+    return fail ? 1 : 42;
+}
+"""
+        self.run_c(source, opts=('-O0', '-O2'), frames=600, name='atomics')
+
+    def test_atomic_float_operations(self):
+        source = r"""
+static float f = 1.5f;
+int main(void) {
+    volatile float two = 2.0f, nine = 9.0f;
+    int ok = __atomic_fetch_add(&f, two, 5) == 1.5f && f == 3.5f;
+    ok += __atomic_fetch_sub(&f, nine, 5) == 3.5f && f == -5.5f;
+    ok += __atomic_exchange_n((unsigned *)&f, 0x40000000u, 5) == 0xc0b00000u && f == 2.0f;
+#ifdef __SRC32_FPU__
+    ok += __atomic_fetch_max(&f, nine, 5) == 2.0f && f == 9.0f;
+    ok += __atomic_fetch_min(&f, two, 5) == 9.0f && f == 2.0f;
+#else
+    ok += 2;
+#endif
+    return ok == 5 ? 42 : ok;
+}
+"""
+        self.run_c(source, opts=('-O0', '-O2'), name='atomic_float')
+        self.run_c(source, opts=('-O0', '-O2'), name='atomic_soft', flags=('--no-fpu',))
+
+    def test_atomic_ir_operations_and_memory_orders(self):
+        # The operations C has no builtin for, then the FENCEs of doc/spec_CPU.md §4.9:
+        # 1 (acquire load) + 2 (seq_cst load) + 1 (release store) + 2 (seq_cst store) + 1.
+        self.ir("""
+@v = global i16 5
+@w = global i32 7
+@p = global ptr null
+define i32 @main() {
+  %a = atomicrmw usub_cond ptr @v, i16 3 seq_cst
+  %b = atomicrmw usub_cond ptr @v, i16 3 seq_cst
+  %c = atomicrmw usub_sat ptr @v, i16 3 seq_cst
+  %d = atomicrmw usub_sat ptr @w, i32 3 monotonic
+  %e = atomicrmw usub_cond ptr @w, i32 9 monotonic
+  %f = atomicrmw xchg ptr @p, ptr @w seq_cst
+  %g = load atomic ptr, ptr @p monotonic, align 4
+  %h = cmpxchg ptr @p, ptr @w, ptr null seq_cst seq_cst
+  %old = extractvalue { ptr, i1 } %h, 0
+  %won = extractvalue { ptr, i1 } %h, 1
+  %k0 = icmp eq i16 %a, 5
+  %k1 = icmp eq i16 %b, 2
+  %k2 = icmp eq i16 %c, 2
+  %v = load i16, ptr @v
+  %k3 = icmp eq i16 %v, 0
+  %k4 = icmp eq i32 %d, 7
+  %k5 = icmp eq i32 %e, 4
+  %k6 = icmp eq ptr %f, null
+  %k7 = icmp eq ptr %g, @w
+  %k8 = icmp eq ptr %old, @w
+  %x0 = and i1 %k0, %k1
+  %x1 = and i1 %k2, %k3
+  %x2 = and i1 %k4, %k5
+  %x3 = and i1 %k6, %k7
+  %x4 = and i1 %k8, %won
+  %y0 = and i1 %x0, %x1
+  %y1 = and i1 %x2, %x3
+  %y2 = and i1 %y0, %y1
+  %all = and i1 %y2, %x4
+  %r = select i1 %all, i32 42, i32 1
+  ret i32 %r
+}
+""", 'rmw.ll')
+        self.driver('rmw.ll', '-o', 'rmw.wax')
+        for cpu in ('scalar', 'pipeline', 'cached'):
+            self.execute(self.work / 'rmw.wax', 42, cpu)
+        self.ir("""
+@w = global i32 7
+define i32 @main() {
+  %a = load atomic i32, ptr @w monotonic, align 4
+  %b = load atomic i32, ptr @w acquire, align 4
+  %c = load atomic i32, ptr @w seq_cst, align 4
+  store atomic i32 1, ptr @w monotonic, align 4
+  store atomic i32 2, ptr @w release, align 4
+  store atomic i32 %c, ptr @w seq_cst, align 4
+  fence acquire
+  fence syncscope("singlethread") seq_cst
+  %d = load atomic i32, ptr @w syncscope("singlethread") seq_cst, align 4
+  ret i32 %d
+}
+""", 'order.ll')
+        self.driver('order.ll', '-S', '-o', 'order.a')
+        text = (self.work / 'order.a').read_text(encoding='utf-8')
+        self.assertEqual(len(re.findall(r'(?m)^\s*FENCE\b', text)), 7, text)
+
+    def test_atomic_diagnostics(self):
+        for name, body, flags, message in (
+                ('wide', '  %a = atomicrmw add ptr @w, i64 1 seq_cst', (), 'wider than 32 bits'),
+                ('load', '  %a = load atomic i64, ptr @w seq_cst, align 8', (), 'wider than 32 bits'),
+                ('double', '  %a = atomicrmw fadd ptr @w, double 1.0 seq_cst', (), 'wider than 32 bits'),
+                ('fmin', '  %a = atomicrmw fmin ptr @w, float 1.0 seq_cst', ('--no-fpu',), 'needs the FPU')):
+            self.ir('@w = global i64 0\ndefine i32 @main() {\n' + body + '\n  ret i32 0\n}\n', name + '.ll')
+            result = self.driver(name + '.ll', *flags, '-o', name + '.wax', success=False)
+            self.assertIn(message, result.stdout + result.stderr)
 
     def test_float_instructions_against_ieee_vectors(self):
         # float/double are carried as bit patterns and every instruction calls

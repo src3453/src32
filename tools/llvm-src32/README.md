@@ -229,6 +229,24 @@ C++ の起動関数は `extern "C" int main()` とし、C SDK ヘッダーも `e
 - Extension F のない CPU では不正命令になるので、そのときは全体（ライブラリを含む）を `--no-fpu` でビルドします。CPU の対応は CPUID の `CPU_FEATURES` bit 6（`CPT32_FEATURE_F`）で確かめられます。
 - テストは `test_fpu_*`。同じ IEEE ベクトルを `test_float_instructions_against_ieee_vectors` が `--no-fpu` で実行します。
 
+### アトミック（Extension a）
+
+LLVM IR の `load atomic`／`store atomic`／`fence`／`cmpxchg`／`atomicrmw`（C11 の `_Atomic` と `<stdatomic.h>`、`__atomic_*`／`__sync_*`、C++ の `std::atomic` 相当の組み込み、Rust の `core::sync::atomic`）を Extension a の命令（[`doc/spec_CPU.md`](../../doc/spec_CPU.md) §4.9）にします。実装は `atomics.py` です。
+
+| 操作 | 生成する命令 |
+| --- | --- |
+| load／store | `LD`／`ST` と、メモリオーダーに応じた `FENCE`（§4.9 の表） |
+| 32 bit の compare-exchange、exchange、fetch-add、fetch-sub | `CAS`、`ASWAP`、`AADD`（`FENCE` は不要） |
+| 8／16 bit の read-modify-write すべて、32 bit のそれ以外（`and`/`or`/`xor`/`nand`/`max`/`min`/`umax`/`umin`/`uinc_wrap`/`udec_wrap`/`usub_cond`/`usub_sat`） | 整列したワードの `CAS` ループ（big-endian のバイト位置） |
+| `float` の `fadd`／`fsub`／`fmin`／`fmax` | `CAS` ループ。`--no-fpu` では `fadd`／`fsub` が SoftFloat の呼び出しになり、`fmin`／`fmax` はエラー |
+| `syncscope("singlethread")`（`atomic_signal_fence` など） | `FENCE` を出さない |
+
+- 値は 8／16／32 bit（ポインタと `float` を含む）で、自然な境界に整列している必要があります。64 bit は命令がないのでエラーです。Clang が `double`、64 bit、大きい構造体を `__atomic_*` のライブラリ呼び出しにした場合は、未定義シンボルのエラーになります（`libatomic` はありません）。
+- 対象は Main RAM だけです。MMIO や VRAM への操作はバスエラーになります。DMA が書き込み中のメモリには使えません。
+- `--no-fpu` に相当する無効化オプションはありません。アトミックを使わないプログラムは Extension a の命令を含まず、ない CPU でアトミックを正しく代替する手段（割り込み禁止）はユーザーモードにないためです。CPU の対応は CPUID の `CPU_FEATURES` bit 11（`CPT32_FEATURE_ATOMIC`）で確かめます。エミュレータの CPU はすべて対応しています。
+- `tools/chibicc`（Foundation の `cc`）は対応していません。`_Atomic` への代入と読み出しは通常の `ST`／`LD`（`FENCE` なし）、`+=` や `++` はコンパイルエラーで、`<stdatomic.h>` はなく `__STDC_NO_ATOMICS__` を定義します。
+- テストは `test_atomic_*` と、Rust の conformance（`test_rust.py`）です。
+
 ### 浮動小数点ランタイム
 
 浮動小数点命令または `__addsf3`/`__ltdf2`/`__fixdfdi`/`fmod`/`sqrt`/`fma` 等の未定義宣言があるときだけ、ドライバが `runtime/softfloat` を `-O2` でコンパイルしてリンクします（`-ffp-contract=off` で `fmuladd` を避けますが、IR 入力の `llvm.fmuladd` は乗算→加算の2回丸めで処理します）。
@@ -249,7 +267,7 @@ LLVM の `ccc` / `fastcc` と元ターゲット ABI ヒント `inreg` は、直�
 
 ### 明示的に非対応
 
-SIMD・ベクトル、`half`/`fp128`、atomic、例外、inline asm（空のバリアを除く）、TLS、alias/ifunc、weak/comdat 等の未対応 linkage、`ccc` / `fastcc` 以外の calling convention、`musttail`、i33–i63/i65以上。
+SIMD・ベクトル、`half`/`fp128`、64 bit のアトミック、例外、inline asm（空のバリアを除く）、TLS、alias/ifunc、weak/comdat 等の未対応 linkage、`ccc` / `fastcc` 以外の calling convention、`musttail`、i33–i63/i65以上。
 未対応命令・intrinsic・定数は位置情報を含むエラーにし、不正な命令へ置換しません。
 LLVM IR 全仕様／C11 全仕様を実装したという意味ではありません。
 

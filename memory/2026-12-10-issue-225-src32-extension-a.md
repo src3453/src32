@@ -10,7 +10,8 @@ Issue #225。仕様は `doc/spec_CPU.md` §4.9、演算は `src/cpu_atomic.rs`�
   RAM では害がないが、副作用のある MMIO では二重アクセスになる。
 - 命令表は `src/cpu_atomic.rs`、`tools/asm/asm.py`、`tools/asm/disasm.py`、
   `tools/solc-rs/asm/src/asm.rs`、`foundation/bin/disasm_core.h`。
-- JIT は変換せず Cached で実行する。コンパイラ（llvm-src32、chibicc）はまだ生成しない。
+- JIT は変換せず Cached で実行する。llvm-src32 は生成する
+  （`2026-12-10-llvm-src32-atomics.md`）。chibicc はまだ生成しない。
 - 割り込みのテストで `run()` だけに頼ると、IRQ が `HALT` 直前に届いたとき起床しない。
   `tick()` を回し、`HALT` を 2 つ並べる。
 - `set_jit_tier_thresholds` は feature `jit` のときだけある。テストで呼ぶときは `#[cfg]` を付ける。

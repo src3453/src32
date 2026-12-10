@@ -9,7 +9,7 @@
   "cpu": "mips32r2",
   "features": "+mips32r2,+soft-float,+noabicalls",
   "llvm-abiname": "o32",
-  "max-atomic-width": 0,
+  "max-atomic-width": 32,
   "singlethread": true,
   "panic-strategy": "abort",
   "relocation-model": "static",

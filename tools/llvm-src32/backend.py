@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from llvmlite import binding as llvm
 
 import abi2
+import atomics
 import fp
 from data import CompileError, DataImage, Layout, parse_type, split_top, symbol
 from irview import ModuleView
@@ -318,6 +319,8 @@ class _Function:
         intrinsic, or floating point done by runtime routines."""
         if self.owner.fpu and fp.native(inst):
             return False
+        if inst.opcode == "atomicrmw":
+            return atomics.operation(inst) in ("fadd", "fsub")
         if inst.opcode in ("fadd", "fsub", "fmul", "fdiv", "frem", "fcmp", "fpext", "fptrunc",
                            "fptosi", "fptoui", "sitofp", "uitofp"):
             return True
@@ -751,14 +754,14 @@ class _Function:
                 c.move(1, 28)
             self.store(inst)
         elif op in ("load", "store"):
-            operation = _mask_identifiers(str(inst))
-            if re.search(r"\b(?:atomic|syncscope)\b", operation):
-                self.fail("atomic memory operations are unsupported")
+            atomic = re.search(r"\batomic\b", _mask_identifiers(str(inst)))
             value, ptr = (inst, args[0]) if op == "load" else (args[0], args[1])
             base = self.operand(ptr, 3)
             bits = _bits(value.type)
             size = self.layout.size(value.type)
-            if bits and bits <= 32:
+            if atomic:
+                atomics.load_store(self, inst, op, value, base)
+            elif bits and bits <= 32:
                 self.scalar_memory(op, value, base, bits)
             elif bits:
                 for w in range(2):
@@ -801,6 +804,12 @@ class _Function:
         elif op in ("fadd", "fsub", "fmul", "fdiv", "frem", "fneg", "fcmp",
                     "fpext", "fptrunc", "fptosi", "fptoui", "sitofp", "uitofp"):
             self.float_op(inst, op, args)
+        elif op == "fence":
+            atomics.fence(self, inst)
+        elif op == "cmpxchg":
+            atomics.cmpxchg(self, inst, args)
+        elif op == "atomicrmw":
+            atomics.atomicrmw(self, inst, args)
         elif op == "freeze":
             self.copy_into(args[0], inst)
         else:

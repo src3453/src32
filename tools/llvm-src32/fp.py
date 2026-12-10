@@ -128,7 +128,7 @@ def native(inst):
     """Whether `inst` lowers to Extension F instructions when the FPU is used."""
     op = inst.opcode
     operands = list(inst.operands)
-    if op in _ARITHMETIC:
+    if op in _ARITHMETIC or op == "atomicrmw":  # atomics.py emits the FPU instruction
         return kind(inst.type) == "sf"
     if op == "fcmp":
         return kind(operands[0].type) == "sf"
@@ -150,6 +150,9 @@ def instruction_routines(inst):
     """The runtime routines instruction `inst` calls once lowered."""
     op = inst.opcode
     operands = list(inst.operands)
+    if op == "atomicrmw":
+        match = re.search(r"\batomicrmw\s+(?:volatile\s+)?f(add|sub)\b", str(inst))
+        return [f"__{match.group(1)}sf3"] if match and kind(inst.type) == "sf" else []
     if op in _ARITHMETIC:
         return [f"__{_ARITHMETIC[op]}{kind(inst.type)}3"]
     if op == "frem":

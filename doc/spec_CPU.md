@@ -593,8 +593,9 @@ they run in the Cached interpreter between native blocks.
 ## 4.9 Extension a (Atomic Instructions)
 Extension a adds atomic read-modify-write instructions for shared memory access. These instructions are useful for implementing synchronization primitives in multi-threaded or multi-core environments.
 
-All CPU kinds implement `a`. The operations are in `src/cpu_atomic.rs`; compilers
-do not generate them yet.
+All CPU kinds implement `a`. The operations are in `src/cpu_atomic.rs`.
+`tools/llvm-src32` generates them from LLVM atomics, for C, C++ and Rust guests;
+`tools/chibicc` does not yet.
 
 Like Extension F, it uses general-purpose registers only and adds no system
 register, so nothing extra has to be saved on a context switch. The instructions
