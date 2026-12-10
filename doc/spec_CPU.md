@@ -621,9 +621,9 @@ instruction.
 | op2 | Instruction | Operation |
 | --- | --- | --- |
 | `0x20` | `CAS rd, [rs1], rs2, rs3` | `t = M[rs1]`; if `t == rs2` then `M[rs1] = rs3`; `rd = t` |
-| `0x21` | `AMOSWAP rd, [rs1], rs2` | `t = M[rs1]`; `M[rs1] = rs2`; `rd = t` |
-| `0x22` | `AMOADD rd, [rs1], rs2` | `t = M[rs1]`; `M[rs1] = t + rs2` (wraps); `rd = t` |
-| `0x23`-`0x25` | - | Reserved for `AMOAND`, `AMOOR`, `AMOXOR` |
+| `0x21` | `ASWAP rd, [rs1], rs2` | `t = M[rs1]`; `M[rs1] = rs2`; `rd = t` |
+| `0x22` | `AADD rd, [rs1], rs2` | `t = M[rs1]`; `M[rs1] = t + rs2` (wraps); `rd = t` |
+| `0x23`-`0x25` | - | Reserved for `AAND`, `AOR`, `AXOR` |
 | `0x2F` | `FENCE` | Memory barrier; all register fields are 0 |
 
 - The address is the value of `rs1`. There is no offset field.
@@ -644,7 +644,7 @@ at word offset `n` is at bits `31-8n..24-8n`, and the halfword at offset `n`
 
 ### Atomicity
 
-- The read and the write of one `CAS` or `AMO*` are indivisible with respect to
+- The read and the write of one `CAS` or `A*` are indivisible with respect to
   every other instruction that accesses any byte of the word, including plain
   loads and stores and instructions of other hardware threads or cores.
 - An IRQ is accepted only between instructions (§4.6), so a handler or a thread
@@ -685,7 +685,7 @@ RAM. The following checks apply in this order, and the first failure is raised:
 
 ### Memory ordering
 
-- `CAS` (also when the comparison fails) and `AMO*` are sequentially consistent:
+- `CAS` (also when the comparison fails) and `A*` are sequentially consistent:
   each acts as if a `FENCE` came immediately before and after it.
 - `FENCE` orders every load and store, including MMIO, that precedes it in program
   order before every load and store that follows it, as observed by other
@@ -713,9 +713,9 @@ Suggested mapping for the C11/C++11 and Rust memory orders:
 | Store, release | `FENCE`; `ST` |
 | Store, seq_cst | `FENCE`; `ST`; `FENCE` |
 | Compare-exchange, any order | `CAS` |
-| Exchange, any order | `AMOSWAP` |
-| Fetch-add, any order | `AMOADD` |
-| Fetch-sub, any order | Negate the operand, then `AMOADD` |
+| Exchange, any order | `ASWAP` |
+| Fetch-add, any order | `AADD` |
+| Fetch-sub, any order | Negate the operand, then `AADD` |
 | Other read-modify-write, any order | `CAS` loop |
 | Thread fence, acquire or stronger | `FENCE` |
 
@@ -751,7 +751,7 @@ Try to take a lock (`R1` = address, 0 = free, 1 = held):
 
 ```
     ADDI R2, R0, 1
-    AMOSWAP R3, [R1], R2
+    ASWAP R3, [R1], R2
     BNE R3, R0, busy      ; it was already held
     ; critical section
     FENCE
