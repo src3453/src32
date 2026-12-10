@@ -37,8 +37,10 @@ tex r0, v1, s1
 mul o0, r0, v2
 """
 FS_COLOR = """
-.fs fp16
+.fs vsi2 fp16
+loop 1
 mov o0, v2
+endloop
 """
 
 GUEST = r"""
@@ -73,7 +75,7 @@ static void vertex(uint32_t base, int i, float x, float y, float u, float v, uin
 }
 
 int main(void) {
-    if (CPT32_MMIO32(VPU_CAPS) != 0xFFFu || CPT32_MMIO32(VPU_LIMITS) != 0x20102004u) return 1;
+    if (CPT32_MMIO32(VPU_CAPS) != 0x1FFFu || CPT32_MMIO32(VPU_LIMITS) != 0x20102004u) return 1;
     upload(1, vs_words);
     upload(2, fs_texture_words);
     upload(3, fs_color_words);

@@ -30,6 +30,7 @@
 #define VPU_CAPS_COLOR8 0x200u
 #define VPU_CAPS_RGBA16F 0x400u
 #define VPU_CAPS_RGBA32F 0x800u
+#define VPU_CAPS_VSI2 0x1000u
 #define VPU_SHADER_UPLOAD 0x20u
 #define VPU_SET_SHADER 0x21u
 #define VPU_SET_CONST 0x22u
@@ -42,6 +43,8 @@
 #define VPU_STAGE_VS 0u
 #define VPU_STAGE_FS 1u
 #define VPU_STAGE_FS_FP16 0x11u
+/* stage word に OR すると VSIv2（分岐とループ、doc/spec_VPU.md §11.14） */
+#define VPU_STAGE_VSI2 0x100u
 /* SET_ATTR_LAYOUT の format: 型 | 成分数 << 4 */
 #define VPU_ATTR_F32(n) (0u | (uint32_t)(n) << 4)
 #define VPU_ATTR_U8N(n) (1u | (uint32_t)(n) << 4)

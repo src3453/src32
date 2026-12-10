@@ -78,6 +78,31 @@ class AssemblerTests(unittest.TestCase):
                 with self.assertRaises(vpuasm.AsmError):
                     vpuasm.assemble(source)
 
+    def test_vsi2_control_flow(self):
+        stage, words = vpuasm.assemble((HERE / 'fixtures/loop.fsh').read_text(encoding='utf-8'))
+        expected = [int(x, 16) for x in (HERE / 'fixtures/loop.hex').read_text().split()]
+        self.assertEqual([stage, len(words) // 4] + words, expected)
+        self.assertEqual(stage, 0x101)
+        self.assertEqual(vpuasm.assemble(vpuasm.disassemble(stage, words)), (stage, words))
+        vpuasm.assemble('.fs vsi2 fp16\nmov o0, v1\n')
+        vpuasm.assemble('.fs vsi2\nloop 255\nnop\nnop\nnop\nendloop\nmov o0, v1\nmov o0, v1\nnop\n')
+        bad = [
+            '.fs\nloop 2\nendloop\nmov o0, v1\n',                     # needs vsi2
+            '.fs vsi2\nloop 0\nendloop\nmov o0, v1\n',
+            '.fs vsi2\nloop 2\nmov o0, v1\n',                          # unclosed
+            '.fs vsi2\nelse\nmov o0, v1\n',
+            '.fs vsi2\nbrk\nmov o0, v1\n',                             # outside a loop
+            '.fs vsi2\nif c0, c1\nendif\nmov o0, v1\n',               # no condition
+            '.fs vsi2\nldc r0, r1, r2\nmov o0, v1\n',                  # table must be c
+            '.fs vsi2\n' + 'loop 1\n' * 5 + 'endloop\n' * 5 + 'mov o0, v1\n',
+            '.fs vsi2\nloop 33\ntex r0, v1, s0\nendloop\nmov o0, v1\n',
+            '.fs vsi2\nloop 255\nnop\nnop\nnop\nendloop\nmov o0, v1\nmov o0, v1\nnop\nnop\n',
+        ]
+        for text in bad:
+            with self.subTest(text=text[:40]):
+                with self.assertRaises(vpuasm.AsmError):
+                    vpuasm.assemble(text)
+
     def test_c_output(self):
         src = HERE / 'fixtures/sample.fsh'
         out = subprocess.run([sys.executable, str(HERE / 'vpuasm.py'), str(src), '--format', 'c'],

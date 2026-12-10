@@ -12,6 +12,14 @@ pub type Reg = [[f32; LANES]; 4];
 pub const VS_MAX_INSTRUCTIONS: usize = 128;
 pub const FS_MAX_INSTRUCTIONS: usize = 64;
 pub const FS_MAX_TEX: usize = 8;
+/// VSIv2 static and worst-case executed limits (spec §11.14).
+pub const VSI2_VS_MAX_INSTRUCTIONS: usize = 256;
+pub const VSI2_FS_MAX_INSTRUCTIONS: usize = 128;
+pub const VSI2_VS_MAX_EXECUTED: u64 = 4096;
+pub const VSI2_FS_MAX_EXECUTED: u64 = 1024;
+pub const VSI2_MAX_TEX_EXECUTED: u64 = 32;
+pub const VSI2_MAX_NESTING: usize = 8;
+pub const VSI2_MAX_LOOP_NESTING: usize = 4;
 pub const CONSTANTS: usize = 256;
 pub const SAMPLERS: usize = 4;
 pub const VARYINGS: usize = 8;
@@ -52,6 +60,16 @@ pub enum Op {
     Rsq = 0x0f,
     Ex2 = 0x10,
     Lg2 = 0x11,
+    /// Indexed constant load (VSIv2).
+    Ldc = 0x12,
+    // Structured control flow (VSIv2, spec §11.14).
+    If = 0x30,
+    Else = 0x31,
+    Endif = 0x32,
+    Loop = 0x33,
+    Endloop = 0x34,
+    Brk = 0x35,
+    Cont = 0x36,
     Tex = 0x20,
     Kil = 0x21,
     Txb = 0x22,
@@ -105,6 +123,14 @@ impl Op {
             0x0f => Rsq,
             0x10 => Ex2,
             0x11 => Lg2,
+            0x12 => Ldc,
+            0x30 => If,
+            0x31 => Else,
+            0x32 => Endif,
+            0x33 => Loop,
+            0x34 => Endloop,
+            0x35 => Brk,
+            0x36 => Cont,
             0x20 => Tex,
             0x21 => Kil,
             0x22 => Txb,
@@ -136,20 +162,31 @@ impl Op {
         })
     }
 
-    /// Number of source operands.
+    /// Number of source operands (the maximum for control ops, whose actual
+    /// count is `Instr::sources`).
     pub(crate) fn sources(self) -> usize {
         use Op::*;
         match self {
-            Nop | End => 0,
+            Nop | End | Else | Endif | Endloop => 0,
             Mov | Frc | Flr | Rcp | Rsq | Ex2 | Lg2 | Tex | Kil | Txb | Txl | Pmov | Uph0 | Uph1
-            | Pk8 | Up8 | Spa8 | Tex8 => 1,
+            | Pk8 | Up8 | Spa8 | Tex8 | Loop => 1,
             Mad | Cmp | Pmad | Pcmp | Lrp8 | Mad8 => 3,
             _ => 2,
         }
     }
 
     fn has_dst(self) -> bool {
-        !matches!(self, Op::Nop | Op::End | Op::Kil)
+        !matches!(self, Op::Nop | Op::End | Op::Kil) && !self.is_control()
+    }
+
+    /// VSIv2 structured control flow.
+    pub fn is_control(self) -> bool {
+        (0x30..=0x36).contains(&(self as u8))
+    }
+
+    /// Opcodes that exist only from VSIv2.
+    pub fn is_vsi2(self) -> bool {
+        self.is_control() || self == Op::Ldc
     }
 
     pub fn is_texture(self) -> bool {
@@ -190,6 +227,16 @@ pub struct Src {
     pub abs: bool,
 }
 
+/// Condition of `IF`, `BRK` and `CONT` (`W0[23:21]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cond {
+    Always = 0,
+    Lt = 1,
+    Ge = 2,
+    Eq = 3,
+    Ne = 4,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Instr {
     pub op: Op,
@@ -202,10 +249,17 @@ pub struct Instr {
     /// H flag (`W0[4]`, v2.1 §11.11): round the sources and the result to FP16.
     pub half: bool,
     pub src: [Src; 3],
+    pub cond: Cond,
+    /// `LOOP`: the immediate maximum iteration count.
+    pub max: u8,
+    /// `LOOP`: the count comes from `src[0].x`.
+    pub count_src: bool,
 }
 
 #[derive(Clone, Debug)]
 pub struct Program {
+    /// Shader ISA version: 1 (VSIv1) or 2 (VSIv2).
+    pub isa: u8,
     pub stage: Stage,
     pub precision: Precision,
     pub code: Vec<Instr>,
@@ -243,11 +297,19 @@ fn decode_src(word: u32) -> Option<Src> {
     })
 }
 
+/// An open block during validation.
+enum Block {
+    If { else_seen: bool },
+    /// Execution multiplier outside the loop.
+    Loop { outer: u64 },
+}
+
 /// Decodes and statically checks a program (`SHADER_UPLOAD`). `stage_word` is
-/// bits 3:0 stage, bits 7:4 precision, other bits zero. Any violation rejects
+/// bits 3:0 stage, bits 7:4 precision, bits 11:8 ISA (0 = VSIv1, 1 = VSIv2),
+/// other bits zero. Any violation rejects
 /// the whole program (spec §11.3).
 pub fn decode(stage_word: u32, words: &[u32]) -> Result<Program, &'static str> {
-    if stage_word & !0xff != 0 {
+    if stage_word & !0xfff != 0 {
         return Err("reserved stage bits");
     }
     let stage = match stage_word & 0xf {
@@ -260,6 +322,11 @@ pub fn decode(stage_word: u32, words: &[u32]) -> Result<Program, &'static str> {
         1 => Precision::Fp16,
         _ => return Err("precision"),
     };
+    let isa = match (stage_word >> 8) & 0xf {
+        0 => 1u8,
+        1 => 2,
+        _ => return Err("ISA version"),
+    };
     if words.is_empty() || words.len() % 4 != 0 {
         return Err("length");
     }
@@ -268,10 +335,16 @@ pub fn decode(stage_word: u32, words: &[u32]) -> Result<Program, &'static str> {
         Stage::Vertex => (VS_MAX_INSTRUCTIONS, ATTRIBUTES, 1 + VARYINGS),
         Stage::Fragment => (FS_MAX_INSTRUCTIONS, 1 + VARYINGS, 2),
     };
+    let limit = match (isa, stage) {
+        (1, _) => limit,
+        (_, Stage::Vertex) => VSI2_VS_MAX_INSTRUCTIONS,
+        (_, Stage::Fragment) => VSI2_FS_MAX_INSTRUCTIONS,
+    };
     if count > limit {
         return Err("too many instructions");
     }
     let mut program = Program {
+        isa,
         stage,
         precision,
         code: Vec::with_capacity(count),
@@ -283,6 +356,9 @@ pub fn decode(stage_word: u32, words: &[u32]) -> Result<Program, &'static str> {
     };
     let mut o0_mask = 0u8;
     let mut tex = 0;
+    let mut blocks: Vec<Block> = Vec::new();
+    // Worst-case executions of the current instruction, and the totals.
+    let (mut times, mut executed, mut tex_executed) = (1u64, 0u64, 0u64);
     for (n, w) in words.chunks_exact(4).enumerate() {
         let op = Op::decode((w[0] >> 24) as u8).ok_or("opcode")?;
         if op == Op::End && n != count - 1 {
@@ -292,8 +368,15 @@ pub fn decode(stage_word: u32, words: &[u32]) -> Result<Program, &'static str> {
             return Err("reserved bits");
         }
         let half = w[0] & (1 << 4) != 0;
-        if half && (op.uses_raw_bits() || matches!(op, Op::Nop | Op::End)) {
-            return Err("H flag on a packed, colour-8, NOP or END op");
+        if half && (op.uses_raw_bits() || op.is_control() || matches!(op, Op::Nop | Op::End)) {
+            return Err("H flag on a packed, colour-8, control, NOP or END op");
+        }
+        if op.is_vsi2() && isa < 2 {
+            return Err("VSIv2 instruction in a VSIv1 program");
+        }
+        executed += times;
+        if op.is_texture() {
+            tex_executed += times;
         }
         let fragment_only = op.is_texture() || op == Op::Kil || op.is_color8();
         if fragment_only && stage != Stage::Fragment {
@@ -333,8 +416,73 @@ pub fn decode(stage_word: u32, words: &[u32]) -> Result<Program, &'static str> {
                 }
                 _ => return Err("destination"),
             }
-        } else if w[0] & 0x00ff_ffe0 != 0 {
-            return Err("destination of a no-destination op");
+        } else {
+            let allowed = match op {
+                Op::If | Op::Brk | Op::Cont => 0x00e0_0000,
+                Op::Loop => 0x00ff_8000,
+                _ => 0,
+            };
+            if w[0] & 0x00ff_ffe0 & !allowed != 0 {
+                return Err("destination of a no-destination op");
+            }
+        }
+        let cond = match op {
+            Op::If | Op::Brk | Op::Cont => match (w[0] >> 21) & 7 {
+                0 if op != Op::If => Cond::Always,
+                1 => Cond::Lt,
+                2 => Cond::Ge,
+                3 => Cond::Eq,
+                4 => Cond::Ne,
+                _ => return Err("condition"),
+            },
+            _ => Cond::Always,
+        };
+        let max = if op == Op::Loop { ((w[0] >> 16) & 0xff) as u8 } else { 0 };
+        let count_src = op == Op::Loop && w[0] & (1 << 15) != 0;
+        let sources = match op {
+            Op::Brk | Op::Cont if cond == Cond::Always => 0,
+            Op::Loop => usize::from(count_src),
+            _ => op.sources(),
+        };
+        match op {
+            Op::If | Op::Loop => {
+                if blocks.len() == VSI2_MAX_NESTING {
+                    return Err("nesting too deep");
+                }
+                if op == Op::If {
+                    blocks.push(Block::If { else_seen: false });
+                } else {
+                    if max == 0 {
+                        return Err("LOOP maximum is 0");
+                    }
+                    let loops = blocks.iter().filter(|b| matches!(b, Block::Loop { .. })).count();
+                    if loops == VSI2_MAX_LOOP_NESTING {
+                        return Err("loop nesting too deep");
+                    }
+                    blocks.push(Block::Loop { outer: times });
+                    times *= u64::from(max);
+                }
+            }
+            Op::Else => match blocks.last_mut() {
+                Some(Block::If { else_seen }) if !*else_seen => *else_seen = true,
+                _ => return Err("ELSE without IF"),
+            },
+            Op::Endif => {
+                if !matches!(blocks.pop(), Some(Block::If { .. })) {
+                    return Err("ENDIF without IF");
+                }
+            }
+            Op::Endloop => match blocks.pop() {
+                Some(Block::Loop { outer }) => times = outer,
+                _ => return Err("ENDLOOP without LOOP"),
+            },
+            Op::Brk | Op::Cont => {
+                if !blocks.iter().any(|b| matches!(b, Block::Loop { .. })) {
+                    return Err("BRK or CONT outside a loop");
+                }
+            }
+            Op::End if !blocks.is_empty() => return Err("END inside a block"),
+            _ => {}
         }
         if op.is_color8() && (saturate || w[1] & (1 << 13) != 0 || w[1] & (1 << 12) != 0) {
             return Err("colour-8 op with saturate, abs or negate");
@@ -348,7 +496,7 @@ pub fn decode(stage_word: u32, words: &[u32]) -> Result<Program, &'static str> {
         }
         let mut src = [Src { bank: Bank::Input, index: 0, swizzle: [0; 4], negate: false, abs: false }; 3];
         for k in 0..3 {
-            if k >= op.sources() {
+            if k >= sources {
                 if w[1 + k] != 0 {
                     return Err("unused source");
                 }
@@ -361,7 +509,7 @@ pub fn decode(stage_word: u32, words: &[u32]) -> Result<Program, &'static str> {
                 Bank::Temp => (s.index as usize) < TEMPS,
                 Bank::Output => false,
             };
-            if !ok {
+            if !ok || (op == Op::Ldc && k == 0 && s.bank != Bank::Const) {
                 return Err("source register");
             }
             if s.bank == Bank::Input {
@@ -372,7 +520,22 @@ pub fn decode(stage_word: u32, words: &[u32]) -> Result<Program, &'static str> {
         if op == Op::Kil {
             program.kills = true;
         }
-        program.code.push(Instr { op, dst_bank, dst_index, mask, saturate, sampler, half, src });
+        program.code.push(Instr { op, dst_bank, dst_index, mask, saturate, sampler, half, src, cond, max, count_src });
+    }
+    if !blocks.is_empty() {
+        return Err("unclosed block");
+    }
+    if isa >= 2 {
+        let limit = match stage {
+            Stage::Vertex => VSI2_VS_MAX_EXECUTED,
+            Stage::Fragment => VSI2_FS_MAX_EXECUTED,
+        };
+        if executed > limit {
+            return Err("too many executed instructions");
+        }
+        if tex_executed > VSI2_MAX_TEX_EXECUTED {
+            return Err("too many executed texture instructions");
+        }
     }
     if tex > FS_MAX_TEX {
         return Err("too many texture instructions");
@@ -410,6 +573,31 @@ pub struct Machine<'a> {
     temps: [Reg; TEMPS],
     /// Lanes discarded by KIL.
     pub killed: [bool; LANES],
+    /// Lanes that execute the current instruction.
+    active: [bool; LANES],
+}
+
+/// An open block at run time.
+enum Frame {
+    If { outer: [bool; LANES], taken: [bool; LANES] },
+    Loop {
+        outer: [bool; LANES],
+        start: usize,
+        count: [u32; LANES],
+        iteration: u32,
+        broken: [bool; LANES],
+        continued: [bool; LANES],
+    },
+}
+
+/// `mask` without the lanes that left the innermost loop's current iteration.
+fn alive(frames: &[Frame], mask: [bool; LANES]) -> [bool; LANES] {
+    for f in frames.iter().rev() {
+        if let Frame::Loop { broken, continued, .. } = f {
+            return std::array::from_fn(|l| mask[l] && !broken[l] && !continued[l]);
+        }
+    }
+    mask
 }
 
 const ZERO: Reg = [[0.0; LANES]; 4];
@@ -423,6 +611,7 @@ impl<'a> Machine<'a> {
             outputs: [ZERO; 1 + VARYINGS],
             temps: [ZERO; TEMPS],
             killed: [false; LANES],
+            active: [true; LANES],
         }
     }
 
@@ -435,26 +624,137 @@ impl<'a> Machine<'a> {
         for c in 0..4 {
             let from = s.swizzle[c] as usize;
             for lane in 0..LANES {
-                let mut v = match s.bank {
+                let v = match s.bank {
                     Bank::Input => self.inputs[s.index as usize][from][lane],
                     Bank::Const => self.constants[s.index as usize][from],
                     Bank::Temp => self.temps[s.index as usize][from][lane],
                     Bank::Output => 0.0,
                 };
-                v = fmath::ftz(v);
-                if half || (self.fp16() && s.bank != Bank::Temp) {
-                    v = fmath::round_f16(v);
-                }
-                if s.abs {
-                    v = v.abs();
-                }
-                if s.negate {
-                    v = -v;
-                }
-                out[c][lane] = v;
+                out[c][lane] = self.modify(s, half, v);
             }
         }
         out
+    }
+
+    /// DAZ, FP16 rounding, `abs` and `negate` of one source component.
+    fn modify(&self, s: &Src, half: bool, v: f32) -> f32 {
+        let mut v = fmath::ftz(v);
+        if half || (self.fp16() && s.bank != Bank::Temp) {
+            v = fmath::round_f16(v);
+        }
+        if s.abs {
+            v = v.abs();
+        }
+        if s.negate {
+            v = -v;
+        }
+        v
+    }
+
+    /// `LDC`: `c[clamp(base + floor(offset.x), 0, 255)]` per lane; NaN offsets are 0.
+    fn load_constant(&self, i: &Instr) -> Reg {
+        let base = &i.src[0];
+        let offset = self.read(&i.src[1], i.half);
+        let mut out = ZERO;
+        for lane in 0..LANES {
+            let index = (offset[0][lane].floor() as i32)
+                .saturating_add(i32::from(base.index))
+                .clamp(0, CONSTANTS as i32 - 1) as usize;
+            for c in 0..4 {
+                out[c][lane] = self.modify(base, i.half, self.constants[index][base.swizzle[c] as usize]);
+            }
+        }
+        out
+    }
+
+    /// Per-lane result of an `IF`/`BRK`/`CONT` comparison (NaN is true only for NE).
+    fn condition(&self, i: &Instr) -> [bool; LANES] {
+        if i.cond == Cond::Always {
+            return [true; LANES];
+        }
+        let (a, b) = (self.read(&i.src[0], false), self.read(&i.src[1], false));
+        std::array::from_fn(|l| {
+            let (x, y) = (a[0][l], b[0][l]);
+            match i.cond {
+                Cond::Lt => x < y,
+                Cond::Ge => x >= y,
+                Cond::Eq => x == y,
+                _ => x != y,
+            }
+        })
+    }
+
+    /// Updates the lane mask for a control instruction; `pc` already points past it.
+    fn control(&mut self, i: &Instr, frames: &mut Vec<Frame>, pc: &mut usize) {
+        match i.op {
+            Op::If => {
+                let taken = self.condition(i);
+                let outer = self.active;
+                self.active = std::array::from_fn(|l| outer[l] && taken[l]);
+                frames.push(Frame::If { outer, taken });
+            }
+            Op::Else => {
+                if let Some(Frame::If { outer, taken }) = frames.last() {
+                    let mask = std::array::from_fn(|l| outer[l] && !taken[l]);
+                    self.active = alive(frames, mask);
+                }
+            }
+            Op::Endif => {
+                if let Some(Frame::If { outer, .. }) = frames.pop() {
+                    self.active = alive(frames, outer);
+                }
+            }
+            Op::Loop => {
+                let count: [u32; LANES] = if i.count_src {
+                    // `as u32` saturates: NaN and negative counts are 0.
+                    let s = self.read(&i.src[0], false);
+                    std::array::from_fn(|l| (s[0][l].floor() as u32).min(u32::from(i.max)))
+                } else {
+                    [u32::from(i.max); LANES]
+                };
+                let outer = self.active;
+                self.active = std::array::from_fn(|l| outer[l] && count[l] > 0);
+                frames.push(Frame::Loop {
+                    outer,
+                    start: *pc,
+                    count,
+                    iteration: 0,
+                    broken: [false; LANES],
+                    continued: [false; LANES],
+                });
+            }
+            Op::Endloop => {
+                if let Some(Frame::Loop { outer, start, count, iteration, broken, continued }) = frames.last_mut() {
+                    *iteration += 1;
+                    *continued = [false; LANES];
+                    self.active = std::array::from_fn(|l| outer[l] && !broken[l] && *iteration < count[l]);
+                    if self.active.iter().any(|&a| a) {
+                        *pc = *start;
+                    } else {
+                        let outer = *outer;
+                        frames.pop();
+                        self.active = alive(frames, outer);
+                    }
+                }
+            }
+            Op::Brk | Op::Cont => {
+                let taken = self.condition(i);
+                let leaving: [bool; LANES] = std::array::from_fn(|l| self.active[l] && taken[l]);
+                for f in frames.iter_mut().rev() {
+                    if let Frame::Loop { broken, continued, .. } = f {
+                        let mask = if i.op == Op::Brk { broken } else { continued };
+                        for l in 0..LANES {
+                            mask[l] |= leaving[l];
+                        }
+                        break;
+                    }
+                }
+                for l in 0..LANES {
+                    self.active[l] &= !leaving[l];
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Swizzled raw bits, with no floating-point conversion (`v2.1` packed and
@@ -478,6 +778,7 @@ impl<'a> Machine<'a> {
 
     fn write(&mut self, i: &Instr, value: Reg) {
         let fp16 = self.fp16() || i.half;
+        let active = self.active;
         let dst = match i.dst_bank {
             Bank::Temp => &mut self.temps[i.dst_index as usize],
             _ => &mut self.outputs[i.dst_index as usize],
@@ -487,6 +788,9 @@ impl<'a> Machine<'a> {
                 continue;
             }
             for lane in 0..LANES {
+                if !active[lane] {
+                    continue;
+                }
                 let mut v = fmath::ftz(value[c][lane]);
                 if i.saturate {
                     v = fmath::saturate(v);
@@ -501,6 +805,7 @@ impl<'a> Machine<'a> {
 
     /// Writes raw words (packed half pairs or RGBA8) without FTZ or FP16.
     fn write_raw(&mut self, i: &Instr, value: Reg) {
+        let active = self.active;
         let dst = match i.dst_bank {
             Bank::Temp => &mut self.temps[i.dst_index as usize],
             _ => &mut self.outputs[i.dst_index as usize],
@@ -510,7 +815,9 @@ impl<'a> Machine<'a> {
                 continue;
             }
             for lane in 0..LANES {
-                dst[c][lane] = value[c][lane];
+                if active[lane] {
+                    dst[c][lane] = value[c][lane];
+                }
             }
         }
     }
@@ -518,7 +825,22 @@ impl<'a> Machine<'a> {
     /// Run the program to completion. `sampling` is used by FS texture instructions.
     pub fn run(&mut self, sampling: Option<&dyn Sampling>) {
         let program = self.program;
-        for i in &program.code {
+        self.active = [true; LANES];
+        // VSIv2: lanes that skip an `o1` write keep the interpolated depth.
+        if program.isa >= 2 && program.stage == Stage::Fragment && program.writes_depth {
+            self.outputs[1][0] = self.inputs[0][2];
+        }
+        let mut frames = Vec::new();
+        let mut pc = 0;
+        while let Some(i) = program.code.get(pc) {
+            pc += 1;
+            if i.op.is_control() {
+                self.control(i, &mut frames, &mut pc);
+                continue;
+            }
+            if !self.active.iter().any(|&a| a) {
+                continue;
+            }
             if i.op.uses_raw_bits() {
                 self.run_raw(i, sampling);
                 continue;
@@ -603,6 +925,7 @@ impl<'a> Machine<'a> {
                     }
                     r
                 }
+                Op::Ldc => self.load_constant(i),
                 Op::Frc => map1(self, &|x| fmath::sub(x, x.floor())),
                 Op::Flr => map1(self, &|x| x.floor()),
                 Op::Rcp => scalar(self, &fmath::rcp),
@@ -612,7 +935,7 @@ impl<'a> Machine<'a> {
                 Op::Kil => {
                     let s = a(self);
                     for l in 0..LANES {
-                        if (0..4).any(|c| s[c][l] < 0.0) {
+                        if self.active[l] && (0..4).any(|c| s[c][l] < 0.0) {
                             self.killed[l] = true;
                         }
                     }
@@ -854,6 +1177,21 @@ pub fn encode_h(op: Op, dst: (Bank, u8, u8), saturate: bool, sampler: u8, half: 
     w[0] = (op as u32) << 24 | (u32::from(sampler) << 5) | (u32::from(saturate) << 9) | (u32::from(half) << 4);
     if op.has_dst() {
         w[0] |= (dst.0 as u32) << 22 | u32::from(dst.1) << 14 | u32::from(enc_mask) << 10;
+    }
+    for (k, s) in src.iter().enumerate() {
+        w[1 + k] = *s;
+    }
+    w
+}
+
+/// Encodes a VSIv2 control instruction. `max` and the count source apply to
+/// `LOOP` only (pass the count as the single source).
+pub fn encode_control(op: Op, cond: Cond, max: u8, src: &[u32]) -> [u32; 4] {
+    let mut w = [0u32; 4];
+    w[0] = (op as u32) << 24;
+    match op {
+        Op::Loop => w[0] |= u32::from(max) << 16 | u32::from(!src.is_empty()) << 15,
+        _ => w[0] |= (cond as u32) << 21,
     }
     for (k, s) in src.iter().enumerate() {
         w[1 + k] = *s;
@@ -1169,6 +1507,130 @@ mod tests {
         }
         m.run(None);
         assert_eq!([0, 1, 2, 3].map(|c| m.outputs[0][c][0]), [0.0, 2.0, 0.0, 2.0]);
+    }
+
+    fn ctrl(op: Op, cond: Cond, src: &[u32]) -> [u32; 4] {
+        encode_control(op, cond, 0, src)
+    }
+
+    /// `v0.x` iterations (max 8) of `r0 += c1`, skipping or leaving by `v0.y`.
+    #[test]
+    fn vsi2_branches_and_loops_per_lane() {
+        let mut consts = [[0.0; 4]; CONSTANTS];
+        consts[1] = [1.0; 4];
+        for k in 0..8 {
+            consts[8 + k] = [(1 << k) as f32; 4];
+        }
+        let temp = |i| (Bank::Temp, i, XYZW);
+        let (r0, r1, c1) = (src(Bank::Temp, 0), src(Bank::Temp, 1), src(Bank::Const, 1));
+        let v0x = src_swizzle(Bank::Input, 0, [0; 4]);
+        let v0y = src_swizzle(Bank::Input, 0, [1; 4]);
+        let code = [
+            encode_control(Op::Loop, Cond::Always, 8, &[v0x]),
+            // if i == v0.y: i += 1, continue
+            ctrl(Op::If, Cond::Eq, &[r1, v0y]),
+            encode(Op::Add, temp(1), false, 0, &[r1, c1]),
+            ctrl(Op::Cont, Cond::Always, &[]),
+            ctrl(Op::Endif, Cond::Always, &[]),
+            encode(Op::Ldc, temp(2), false, 0, &[src(Bank::Const, 8), r1]),
+            encode(Op::Add, temp(0), false, 0, &[r0, src(Bank::Temp, 2)]),
+            encode(Op::Add, temp(1), false, 0, &[r1, c1]),
+            ctrl(Op::Endloop, Cond::Always, &[]),
+            encode(Op::Mov, (Bank::Output, 0, XYZW), false, 0, &[r0]),
+        ];
+        let program = decode(0x100, &words(&code)).unwrap();
+        let mut m = Machine::new(&program, &consts);
+        m.inputs[0][0] = [0.0, 3.0, 100.0, f32::NAN]; // iteration counts
+        m.inputs[0][1] = [9.0, 1.0, 9.0, 9.0]; // skipped index
+        m.run(None);
+        assert_eq!(m.outputs[0][0], [0.0, 5.0, 255.0, 0.0]);
+
+        // IF/ELSE and a conditional BRK.
+        let code = [
+            ctrl(Op::Loop, Cond::Always, &[]),
+            ctrl(Op::Endloop, Cond::Always, &[]),
+        ];
+        assert!(decode(0x100, &words(&code)).is_err()); // max 0 and no o0
+        let code = [
+            encode_control(Op::Loop, Cond::Always, 10, &[]),
+            ctrl(Op::Brk, Cond::Ge, &[r0, v0x]),
+            encode(Op::Add, temp(0), false, 0, &[r0, c1]),
+            ctrl(Op::Endloop, Cond::Always, &[]),
+            ctrl(Op::If, Cond::Lt, &[r0, v0y]),
+            encode(Op::Mov, (Bank::Output, 0, XYZW), false, 0, &[r0]),
+            ctrl(Op::Else, Cond::Always, &[]),
+            encode(Op::Mov, (Bank::Output, 0, XYZW), false, 0, &[c1]),
+            ctrl(Op::Endif, Cond::Always, &[]),
+        ];
+        let program = decode(0x100, &words(&code)).unwrap();
+        let mut m = Machine::new(&program, &consts);
+        m.inputs[0][0] = [2.0, 7.0, 20.0, f32::NAN];
+        m.inputs[0][1] = [5.0, 5.0, 50.0, 50.0];
+        m.run(None);
+        assert_eq!(m.outputs[0][0], [2.0, 1.0, 10.0, 10.0]);
+    }
+
+    #[test]
+    fn vsi2_validation() {
+        let o0 = mov_o0();
+        let c = src(Bank::Const, 0);
+        let if_ = ctrl(Op::If, Cond::Lt, &[c, c]);
+        let endif = ctrl(Op::Endif, Cond::Always, &[]);
+        let else_ = ctrl(Op::Else, Cond::Always, &[]);
+        let looped = |max| encode_control(Op::Loop, Cond::Always, max, &[]);
+        let endloop = ctrl(Op::Endloop, Cond::Always, &[]);
+        let brk = ctrl(Op::Brk, Cond::Always, &[]);
+        let ok = |code: &[[u32; 4]]| decode(0x101, &words(code)).is_ok();
+        assert!(ok(&[if_, else_, endif, o0]));
+        assert!(decode(1, &words(&[if_, endif, o0])).is_err()); // VSIv1
+        assert!(decode(0x201, &words(&[o0])).is_err()); // unknown ISA
+        assert!(!ok(&[if_, o0]));
+        assert!(!ok(&[endif, o0]));
+        assert!(!ok(&[if_, else_, else_, endif, o0]));
+        assert!(!ok(&[looped(2), endif, o0]));
+        assert!(!ok(&[brk, o0]));
+        assert!(!ok(&[ctrl(Op::If, Cond::Always, &[c, c]), endif, o0]));
+        assert!(!ok(&[looped(0), endloop, o0]));
+        let nest = |open: [u32; 4], close: [u32; 4], n: usize| {
+            [vec![open; n], vec![close; n], vec![o0]].concat()
+        };
+        assert!(ok(&nest(if_, endif, 8)) && !ok(&nest(if_, endif, 9)));
+        assert!(ok(&nest(looped(1), endloop, 4)) && !ok(&nest(looped(1), endloop, 5)));
+        // Executed: 1 + 255 * 4 + 2 = 1023, so one more NOP reaches the FS limit.
+        let nop = encode(Op::Nop, (Bank::Input, 0, 0), false, 0, &[]);
+        let body = |extra: usize| {
+            let mut v = vec![looped(255), nop, nop, nop, endloop, o0, o0];
+            v.extend(vec![nop; extra]);
+            v
+        };
+        assert!(ok(&body(1)) && !ok(&body(2)));
+        let tex = encode(Op::Tex, (Bank::Temp, 0, XYZW), false, 0, &[src(Bank::Input, 1)]);
+        assert!(ok(&[looped(32), tex, endloop, o0]));
+        assert!(!ok(&[looped(33), tex, endloop, o0]));
+        // LDC reads its table from the constant bank only.
+        let ldc = |s| encode(Op::Ldc, (Bank::Temp, 0, XYZW), false, 0, &[s, c]);
+        assert!(ok(&[ldc(c), o0]));
+        assert!(!ok(&[ldc(src(Bank::Temp, 1)), o0]));
+    }
+
+    /// `tools/vpu/fixtures/loop.fsh` as assembled by `vpuasm.py`.
+    #[test]
+    fn decodes_the_vsi2_fixture() {
+        let hex = include_str!("../../../tools/vpu/fixtures/loop.hex");
+        let w: Vec<u32> = hex.split_whitespace().map(|x| u32::from_str_radix(x, 16).unwrap()).collect();
+        let p = decode(w[0], &w[2..]).unwrap();
+        assert_eq!((p.isa, p.stage), (2, Stage::Fragment));
+        let mut consts = [[0.0; 4]; CONSTANTS];
+        consts[1] = [0.0, 1.0, 0.0, 0.0];
+        consts[2] = [3.0; 4];
+        for k in 0..3 {
+            consts[16 + k] = [1.0, 0.0, 0.0, 0.0];
+            consts[24 + k] = [0.125; 4];
+        }
+        let mut m = Machine::new(&p, &consts);
+        m.inputs[1][0] = [1.0, -1.0, 1.0, -1.0];
+        m.run(None);
+        assert_eq!(m.outputs[0][0], [0.375, 0.0, 0.375, 0.0]);
     }
 
     #[test]

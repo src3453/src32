@@ -24,7 +24,7 @@ use std::sync::{LazyLock, Mutex};
 
 use super::fmath;
 use super::pipeline::{self, Coverage, DrawState, RasterStats};
-use super::shader::{self, ATTRIBUTES, Bank, CONSTANTS, Instr, Op, Precision, Program, SAMPLERS, Src};
+use super::shader::{self, ATTRIBUTES, Bank, CONSTANTS, Cond, Instr, Op, Precision, Program, SAMPLERS, Stage, Src};
 use super::texture::{SamplerMode, Texture, Wrap};
 use super::vpu::Target;
 
@@ -402,8 +402,12 @@ fn source_expr_raw(src: &Src) -> String {
         Bank::Temp => format!("r{}", src.index),
         Bank::Output => "vec4<f32>(0.0)".to_string(),
     };
+    swizzled(src, &base)
+}
+
+fn swizzled(src: &Src, base: &str) -> String {
     if src.swizzle == [0, 1, 2, 3] {
-        base
+        base.to_string()
     } else {
         let sw = src.swizzle.map(|c| COMPONENTS[c as usize]);
         format!("vec4<f32>({base}.{}, {base}.{}, {base}.{}, {base}.{})", sw[0], sw[1], sw[2], sw[3])
@@ -411,7 +415,11 @@ fn source_expr_raw(src: &Src) -> String {
 }
 
 fn source_expr(src: &Src, half: bool) -> String {
-    let raw = source_expr_raw(src);
+    modified(src, half, source_expr_raw(src))
+}
+
+/// Applies the source conversions and modifiers to a swizzled register.
+fn modified(src: &Src, half: bool, raw: String) -> String {
     let helper = if src.bank == Bank::Temp { "rdt" } else { "rdv" };
     let mut e = format!("{helper}({raw})");
     if half {
@@ -447,6 +455,10 @@ fn op_expr(i: &Instr) -> String {
         Op::Rsq => "vec4<f32>(rsq1(s0.x))".into(),
         Op::Ex2 => "vec4<f32>(exp2(s0.x))".into(),
         Op::Lg2 => "vec4<f32>(log2(abs(s0.x)))".into(),
+        // `LDC` and control flow are emitted separately.
+        Op::Ldc | Op::If | Op::Else | Op::Endif | Op::Loop | Op::Endloop | Op::Brk | Op::Cont => {
+            "vec4<f32>(0.0)".into()
+        }
         Op::Nop | Op::End | Op::Kil | Op::Tex | Op::Txb | Op::Txl | Op::Tex8 => "vec4<f32>(0.0)".into(),
         // Packed and colour-8 instructions are emitted by `emit_raw_instruction`.
         Op::Pmov | Op::Padd | Op::Pmul | Op::Pmad | Op::Pmin | Op::Pmax | Op::Pcmp | Op::Pslt
@@ -582,6 +594,18 @@ fn emit_instruction(code: &mut String, i: &Instr) {
         let _ = writeln!(code, "            let s{k} = {e};");
     }
     match i.op {
+        Op::Ldc => {
+            // `s1` is the offset; NaN is 0. The table is read at a clamped index.
+            let base = i.src[0].index;
+            let _ = writeln!(
+                code,
+                "            let at = clamp(i32(clamp(floor(select(0.0, s1.x, s1.x == s1.x)), -512.0, 512.0)) + {base}, 0, 255);"
+            );
+            let loaded = modified(&i.src[0], i.half, swizzled(&i.src[0], "c[at]"));
+            // `s0` (the unindexed base) is unused.
+            let _ = writeln!(code, "            let value = {loaded};");
+            emit_write(code, i, "value");
+        }
         Op::Kil => {
             let _ = writeln!(code, "            if (any(s0 < vec4<f32>(0.0))) {{ killed = true; }}");
         }
@@ -602,9 +626,56 @@ fn emit_instruction(code: &mut String, i: &Instr) {
     let _ = writeln!(code, "        }}");
 }
 
+fn condition_expr(i: &Instr) -> String {
+    let op = match i.cond {
+        Cond::Always => return "true".to_string(),
+        Cond::Lt => "<",
+        Cond::Ge => ">=",
+        Cond::Eq => "==",
+        Cond::Ne => "!=",
+    };
+    format!("({}).x {op} ({}).x", source_expr(&i.src[0], false), source_expr(&i.src[1], false))
+}
+
+/// VSIv2 control flow maps to WGSL's: one invocation is one lane. `depth` is
+/// the loop nesting level, used to name the counters.
+fn emit_control(code: &mut String, i: &Instr, depth: &mut usize) {
+    let line = match i.op {
+        Op::If => format!("if ({}) {{", condition_expr(i)),
+        Op::Else => "} else {".to_string(),
+        Op::Endif => "}".to_string(),
+        Op::Loop => {
+            let d = *depth;
+            *depth += 1;
+            let count = if i.count_src {
+                let x = format!("({}).x", source_expr(&i.src[0], false));
+                // NaN fails the comparison and counts as 0.
+                format!("select(0u, u32(min(floor({x}), {}.0)), {x} >= 1.0)", i.max)
+            } else {
+                format!("{}u", i.max)
+            };
+            format!("{{ let n{d} = {count};\n        for (var i{d} = 0u; i{d} < n{d}; i{d} = i{d} + 1u) {{")
+        }
+        Op::Endloop => {
+            *depth -= 1;
+            "} }".to_string()
+        }
+        // `if (true)` keeps the statements that follow reachable for naga.
+        Op::Brk => format!("if ({}) {{ break; }}", condition_expr(i)),
+        Op::Cont => format!("if ({}) {{ continue; }}", condition_expr(i)),
+        _ => return,
+    };
+    let _ = writeln!(code, "        {line}");
+}
+
 fn emit_body(code: &mut String, program: &Program) {
+    let mut depth = 0;
     for i in &program.code {
-        emit_instruction(code, i);
+        if i.op.is_control() {
+            emit_control(code, i, &mut depth);
+        } else {
+            emit_instruction(code, i);
+        }
     }
 }
 
@@ -810,7 +881,13 @@ pub fn raster_wgsl(fs: &Program) -> (String, u8) {
     for k in 0..16 {
         let _ = writeln!(s, "    var r{k} = vec4<f32>(0.0);");
     }
-    s.push_str("    var o0 = vec4<f32>(0.0);\n    var o1 = vec4<f32>(0.0);\n    var killed = false;\n");
+    // VSIv2: a path that skips the `o1` write keeps the interpolated depth.
+    let o1 = if fs.isa >= 2 && fs.stage == Stage::Fragment && fs.writes_depth {
+        "vec4<f32>(v0.z, 0.0, 0.0, 0.0)"
+    } else {
+        "vec4<f32>(0.0)"
+    };
+    let _ = writeln!(s, "    var o0 = vec4<f32>(0.0);\n    var o1 = {o1};\n    var killed = false;");
     emit_body(&mut s, fs);
     s.push_str("    return FsOut(o0, o1.x, killed);\n}\n");
     let depth = if fs.writes_depth { "true" } else { "false" };
@@ -1656,7 +1733,7 @@ pub fn draw_target(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::devices::vpu::shader::{encode, encode_h, src};
+    use crate::devices::vpu::shader::{Cond, encode_control, encode, encode_h, src};
 
     fn program(stage: u32, code: &[[u32; 4]]) -> Program {
         shader::decode(stage, &code.iter().flatten().copied().collect::<Vec<_>>()).unwrap()
@@ -1753,5 +1830,30 @@ mod tests {
             ],
         );
         validate(&raster_wgsl(&fs).0);
+        // VSIv2: every control instruction, LDC and a depth write, VS and FS.
+        let ctrl = |op, cond, srcs: &[u32]| encode_control(op, cond, 0, srcs);
+        let body = |out: u32| {
+            vec![
+                encode_control(Op::Loop, Cond::Always, 4, &[]),
+                encode_control(Op::Loop, Cond::Always, 8, &[c(2)]),
+                ctrl(Op::If, Cond::Lt, &[temp(0), c(0)]),
+                encode(Op::Ldc, dst(1), false, 0, &[c(16), temp(0)]),
+                ctrl(Op::Brk, Cond::Always, &[]),
+                ctrl(Op::Else, Cond::Always, &[]),
+                ctrl(Op::Cont, Cond::Ne, &[temp(1), c(0)]),
+                ctrl(Op::Brk, Cond::Ge, &[temp(1), c(0)]),
+                ctrl(Op::If, Cond::Eq, &[temp(1), c(0)]),
+                ctrl(Op::Cont, Cond::Always, &[]),
+                ctrl(Op::Endif, Cond::Always, &[]),
+                ctrl(Op::Endif, Cond::Always, &[]),
+                encode(Op::Add, dst(0), false, 0, &[temp(0), c(1)]),
+                ctrl(Op::Endloop, Cond::Always, &[]),
+                ctrl(Op::Endloop, Cond::Always, &[]),
+                encode(Op::Mov, o0, false, 0, &[out]),
+                encode(Op::Mov, (Bank::Output, 1, 0x1), false, 0, &[temp(0)]),
+            ]
+        };
+        validate(&vertex_wgsl(&program(0x100, &body(temp(1)))));
+        validate(&raster_wgsl(&program(0x101, &body(temp(1)))).0);
     }
 }

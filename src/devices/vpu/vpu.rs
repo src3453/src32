@@ -33,8 +33,8 @@ pub const VPU_DEFAULT_COLOR_BASE: u32 = 0x40_0000;
 pub const VPU_DEFAULT_Z_BASE: u32 = 0x52_C000;
 /// CAPS (spec_VPU §7): shaders, blending, FP16, filtering and mipmaps, cube
 /// maps, VRAM textures with RGBA8888, RGB888 output, the H flag and VS FP16,
-/// packed FP16, 8-bit colour arithmetic, and RGBA16F/RGBA32F textures.
-pub const VPU_CAPS: u32 = 0xfff;
+/// packed FP16, 8-bit colour arithmetic, RGBA16F/RGBA32F textures, and VSIv2.
+pub const VPU_CAPS: u32 = 0x1fff;
 /// LIMITS: VS instructions / 4, FS instructions / 4, constants / 8, samplers.
 pub const VPU_LIMITS: u32 = ((shader::VS_MAX_INSTRUCTIONS as u32 / 4) << 24)
     | ((shader::FS_MAX_INSTRUCTIONS as u32 / 4) << 16)
@@ -1293,7 +1293,7 @@ fn shade_vertex(albedo: [f32; 4], position: [f32; 3], normal: [f32; 3], lights: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::devices::vpu::shader::{encode, src, src_swizzle};
+    use crate::devices::vpu::shader::{Cond, encode, encode_control, src, src_swizzle};
 
     /// GPU tests share one process-wide device; serialize them so the draw
     /// counter delta proves this test's own draw used the GPU.
@@ -1830,6 +1830,62 @@ mod tests {
         }
         let depth = |v: &Vpu| f32::from_bits(v.target.depth_bits(&v.vram.borrow(), 5, 5));
         assert!((depth(&cpu) - depth(&gpu)).abs() < 1.0e-6);
+    }
+
+    /// VSIv2 on the GPU path: a per-pixel loop count and a branch.
+    #[test]
+    fn gpu_path_runs_vsi2_control_flow() {
+        if !wgsl::available() {
+            eprintln!("skipping GPU path test: no adapter");
+            return;
+        }
+        let _gpu = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let vertices = [[-1.0f32, 1.0], [1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]]
+            .map(|[x, y]| [x, y, 0.5, 1.0, 0.0, 0.0, 0.0, 1.0]);
+        let r = |i| (Bank::Temp, i, 0xf);
+        let (v0, c0, c1) = (src(Bank::Input, 0), src(Bank::Const, 0), src(Bank::Const, 1));
+        let y = src_swizzle(Bank::Input, 0, [1; 4]);
+        let fs = [
+            encode(Op::Mul, r(2), false, 0, &[v0, c0]),
+            encode(Op::Mov, r(0), false, 0, &[src_swizzle(Bank::Const, 1, [0; 4])]),
+            encode_control(Op::Loop, Cond::Always, 8, &[src(Bank::Temp, 2)]),
+            encode_control(Op::If, Cond::Lt, 0, &[y, src_swizzle(Bank::Const, 0, [1; 4])]),
+            encode(Op::Add, r(0), false, 0, &[src(Bank::Temp, 0), c1]),
+            encode_control(Op::Else, Cond::Always, 0, &[]),
+            encode(Op::Add, (Bank::Temp, 0, 2), false, 0, &[src(Bank::Temp, 0), c1]),
+            encode_control(Op::Endif, Cond::Always, 0, &[]),
+            encode_control(Op::Endloop, Cond::Always, 0, &[]),
+            encode(Op::Mov, O0, false, 0, &[src(Bank::Temp, 0)]),
+        ];
+        let draw = |gpu: bool| {
+            let mut vpu = new_vpu();
+            vpu.set_gpu(gpu);
+            passthrough(&mut vpu);
+            upload(&mut vpu, 3, 0x101, &fs);
+            let mut consts = vec![1, 0, 2];
+            for v in [[1.0f32 / 40.0, 120.0, 0.0, 0.0], [0.125; 4]] {
+                consts.extend(v.map(f32::to_bits));
+            }
+            send(&mut vpu, 0x22, &consts);
+            send(&mut vpu, 0x21, &[1, 3]);
+            put_vertices(&vpu, 0x70_0000, &vertices);
+            send(&mut vpu, 0x25, &[0x70_0000, 4, NO_ID, 0, 1]);
+            assert!(!command_error(&mut vpu));
+            vpu
+        };
+        let cpu = draw(false);
+        let before = wgsl::draws();
+        let gpu = draw(true);
+        assert!(wgsl::draws() > before, "GPU path was not used");
+        assert_ne!(cpu.pixel(20, 10), cpu.pixel(300, 10));
+        for y in [0, 119, 120, 239] {
+            for x in [0, 39, 40, 159, 319] {
+                let (a, b) = (cpu.pixel(x, y), gpu.pixel(x, y));
+                for (want, got) in [(a.0, b.0), (a.1, b.1), (a.2, b.2), (a.3, b.3)] {
+                    assert!((i32::from(want) - i32::from(got)).abs() <= 1, "({x},{y}) {a:?} vs {b:?}");
+                }
+            }
+        }
     }
 
     fn textured_scene(vpu: &mut Vpu, vertices: &[[f32; 8]]) {
