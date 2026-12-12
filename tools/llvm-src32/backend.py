@@ -15,6 +15,7 @@ import descriptors) the `pic` and `imports` options add.
 """
 from __future__ import annotations
 
+import contextlib
 import re
 from dataclasses import dataclass
 
@@ -23,6 +24,7 @@ from llvmlite import binding as llvm
 import abi2
 import atomics
 import fp
+import sched
 from data import CompileError, DataImage, Layout, parse_type, split_top, symbol
 from irview import ModuleView
 
@@ -109,26 +111,78 @@ class _Fixup:
 
 
 class _Code:
-    def __init__(self, origin, pic=False, relocatable=False):
+    def __init__(self, origin, pic=False, relocatable=False, dispatch_width=0):
         self.relocatable = relocatable  # call ABI 2: lengths settle in abi2.finish
-        self.lines = [f".ORG 0x{origin:08X}"]
-        self.pc = origin
+        # Extension D: instructions wait in `region` until it is scheduled
+        # (sched.py), so read `lines` and `pc` only through the properties.
+        self.width = dispatch_width
+        self.region, self.loaded = [], frozenset()
+        self._lines = [f".ORG 0x{origin:08X}"]
+        self._pc = origin
         self.labels = {}
         self.fixups = []
         self.serial = 0
         self.pic = pic
 
+    @property
+    def lines(self):
+        self.flush()
+        return self._lines
+
+    @property
+    def pc(self):
+        self.flush()
+        return self._pc
+
     def emit(self, text):
-        self.lines.append("    " + text)
-        self.pc += 4
-        if self.pc > 0xFFFFFFFF:
+        if not self.width:
+            self._append(text)
+            return
+        self._queue(sched.decode(text))
+
+    def _queue(self, node):
+        self.region.append(node)
+        if node.last or node.barrier:
+            self.flush()
+
+    def _append(self, line):
+        if isinstance(line, abi2.Pseudo):
+            self._lines.append(line)
+            self._pc += 4 * line.size
+        else:
+            self._lines.append("    " + line)
+            self._pc += 4
+        if self._pc > 0xFFFFFFFF:
             raise CompileError("generated code exceeds the 32-bit address space")
+
+    def flush(self):
+        if not self.region:
+            return
+        region, self.region = self.region, []
+        cycles, self.loaded = sched.schedule(region, self.width, self.loaded)
+        for cycle in cycles:
+            if len(cycle) > 1:
+                self._append(f"DIS {len(cycle)}")
+            for node in cycle:
+                if node.fixup is not None:
+                    node.fixup.line = len(self._lines)
+                self._append(node.line)
+
+    @contextlib.contextmanager
+    def unscheduled(self):
+        """Keeps the instructions emitted inside exactly as written."""
+        self.flush()
+        width, self.width = self.width, 0
+        try:
+            yield
+        finally:
+            self.width = width
 
     def label(self, name):
         if name in self.labels:
             raise CompileError(f"duplicate generated label {name}")
         self.labels[name] = self.pc
-        self.lines.append(name + ":")
+        self._lines.append(name + ":")
 
     def fresh(self, hint="local"):
         self.serial += 1
@@ -146,16 +200,30 @@ class _Code:
         elif self.relocatable:
             self.pseudo("addr", reg, value)
         else:
-            self.fixups.append(_Fixup(len(self.lines), reg, value))
-            self.emit(f"LDIH R{reg}, 0")
-            self.emit(f"LDIL R{reg}, 0")
+            # Under PIC, resolve() makes the ADD an ADD R30 when the value is
+            # an address, so the scheduler already treats it as reading R30.
+            texts = [f"LDIH R{reg}, 0", f"LDIL R{reg}, 0"] + ([f"ADD R{reg}, R{reg}, R0"] if self.pic else [])
+            fixup = _Fixup(None, reg, value)
+            self.fixups.append(fixup)
+            if not self.width:
+                fixup.line = len(self._lines)
+                for text in texts:
+                    self._append(text)
+                return
+            nodes = [sched.decode(text) for text in texts]
+            nodes[0].fixup = fixup
+            for node in nodes[1:]:
+                node.glued = True
             if self.pic:
-                # resolve() makes this ADD R30 when the value is an address.
-                self.emit(f"ADD R{reg}, R{reg}, R0")
+                nodes[2].reads = nodes[2].reads | {_ORIGIN}
+            self.region.extend(nodes)
 
     def pseudo(self, kind, register, expression):
-        self.lines.append(abi2.Pseudo(kind, register, expression, abi2.LONG[kind]))
-        self.pc += 4 * abi2.LONG[kind]
+        line = abi2.Pseudo(kind, register, expression, abi2.LONG[kind])
+        if not self.width:
+            self._append(line)
+            return
+        self._queue(sched.pseudo(line))
 
     def jump(self, label):
         if self.relocatable:
@@ -2396,7 +2464,7 @@ class _Function:
 class _Module:
     def __init__(self, module, origin, stack_top, entry, protected=False, data_origin=None,
                  pic=False, imports=None, exit_syscall=0, page_align=False, prunable=None,
-                 zero_last=False, abi=1, exports=(), fpu=False):
+                 zero_last=False, abi=1, exports=(), fpu=False, dispatch_width=0):
         self.abi2 = abi == 2
         self.fpu = fpu
         self.exports = list(exports)
@@ -2407,7 +2475,7 @@ class _Module:
         self.layout = Layout(module)
         self.image = DataImage(module, skip=abi2.SPECIAL_GLOBALS if self.abi2 else ())
         self.zero_last = zero_last
-        self.code = _Code(origin, pic, relocatable=self.abi2)
+        self.code = _Code(origin, pic, relocatable=self.abi2, dispatch_width=dispatch_width)
         self.view = ModuleView(module)
         self.definitions = self.view.definitions
         # Runtime-library functions (the driver names them) are emitted only
@@ -2618,8 +2686,9 @@ class _Module:
         if str(result) not in ("void", "i32"):
             raise CompileError("freestanding entry must return i32 or void")
         c.label("__llvm_src32_start")
-        self.stack_line = len(c.lines)
-        c.imm(28, self.stack_top)
+        with c.unscheduled():  # relink() rewrites this pair by line number
+            self.stack_line = len(c.lines)
+            c.imm(28, self.stack_top)
         c.move(29, 0)
         if entry_arguments:
             # A loader's R1/R2 hand-off (e.g. Foundation stage1) becomes the
@@ -2929,7 +2998,7 @@ class _Module:
 
 def compile_module(module, *, origin=0, stack_top=0x00100000, entry="main", protected=False, info=None,
                    data_origin=None, pic=False, imports=None, exit_syscall=0, page_align=False,
-                   prunable=None, zero_last=False, probe=0, abi=1, exports=(), fpu=False):
+                   prunable=None, zero_last=False, probe=0, abi=1, exports=(), fpu=False, dispatch_width=0):
     """Lower an official llvmlite ModuleRef into standalone SRC32 assembly.
 
     The module is verified by LLVM, keeps its big-endian 32-bit target layout,
@@ -2952,6 +3021,8 @@ def compile_module(module, *, origin=0, stack_top=0x00100000, entry="main", prot
     boundary (code R/X and data R/W then never share a page). `info` also receives `extents`
     (function name -> [start, end)) and `symbols` (global name -> address).
     `fpu` lowers binary32 operations to Extension F instructions.
+    A `dispatch_width` of 2 or more schedules the code for Extension D with
+    that many execution units and inserts `DIS` (sched.py).
     `prunable` names runtime-library functions that are emitted only when
     reachable from other code (including the routines fp instructions call).
     A nonzero `probe` also stores in `info["moved_assembly"]` the assembly of
@@ -2979,7 +3050,8 @@ def compile_module(module, *, origin=0, stack_top=0x00100000, entry="main", prot
         raise CompileError(f"LLVM verification failed: {exc}") from exc
     try:
         compiled = _Module(module, origin, stack_top, entry, protected, data_origin, pic, imports,
-                           exit_syscall, page_align, prunable, zero_last, abi, exports, fpu=fpu)
+                           exit_syscall, page_align, prunable, zero_last, abi, exports, fpu=fpu,
+                           dispatch_width=dispatch_width)
         compiled.probe = probe
         assembly = compiled.compile()
         if abi == 2:

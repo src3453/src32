@@ -75,3 +75,9 @@ Without `DIS` this matches the pipeline CPU without caches except for pipeline
 fill and trap entry. Not modelled: instruction fetch bandwidth, the size cost of
 `DIS` in a fetch group, L1 caches, and load-use stalls after a load in Short
 Mode. The results are therefore optimistic.
+
+## 6. Compiler support
+
+llvm-src32 schedules for Extension D with `--dispatch-width 2`
+(`tools/llvm-src32/README.md`). It is off by default, because every `DIS` costs
+a cycle on a CPU without the extension.

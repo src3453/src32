@@ -72,6 +72,7 @@ GitHub の Issue や PR の検索・作成・更新には、利用可能な GitH
 変更した経路に合う focused check を実行し、可能なら生成物や実行時の挙動も確認します。
 
 - sol compiler／LSP: `python3 -m pytest tools/solc/test_sol_compiler.py tools/solc/test_sol_language_server.py tools/solc/test_sol_foundation.py`（Foundation の実行テストは `src32_testbench` がないと skip）
+- llvm-src32 の Extension D スケジューラ（`tools/llvm-src32/sched.py`）: `cd tools/llvm-src32 && python3 -m unittest test_sched test_toolchain.ToolchainTests.test_dispatch_schedule`（後者は Clang と `src32_testbench` が必要）
 - Rust 版 solc／asm（`tools/solc-rs`、Python 版が正で出力は一致させる）: `python3 -m unittest discover -s tools/solc-rs`。Foundation 上の実行は `python3 -m unittest discover -s foundation/tests/solc`（Rust ツールチェーンと `src32_testbench` が必要）
 - sol VS Code 拡張（`tools/vscode-sol-syntax/` で実行）: `npm run compile`、`npx vsce package --no-dependencies`
 - PCG scroll: `cargo test --test vdp_pcg_scroll`

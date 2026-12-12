@@ -66,6 +66,38 @@ class ToolchainTests(unittest.TestCase):
         path.write_text(LAYOUT + TRIPLE + text, encoding='utf-8')
         return path
 
+    def test_dispatch_schedule(self):
+        # --dispatch-width only adds DIS and reorders: the same results on the
+        # dispatch CPU and on one that runs DIS as NOP, also with relocated code
+        # (--pie links twice and compares, so both links must schedule alike).
+        source = self.work / 'dispatch.c'
+        source.write_text(
+            'unsigned data[64]; unsigned *cursor = data;\n'
+            'static unsigned mix(unsigned a, unsigned b) { return a * 31u + (b >> 3); }\n'
+            'unsigned (*volatile op)(unsigned, unsigned) = mix;\n'
+            'int main(void) {\n'
+            '  unsigned sum = 0;\n'
+            '  for (unsigned i = 0; i < 64; i++) cursor[i] = i * 2654435761u;\n'
+            '  for (unsigned i = 0; i < 64; i++) sum = op(sum, data[i]) + data[63 - i] % 7;\n'
+            '  return sum & 0x7fff;\n'
+            '}\n', encoding='utf-8')
+        expected = 0
+        values = [i * 2654435761 & 0xFFFFFFFF for i in range(64)]
+        for i in range(64):
+            expected = (expected * 31 + (values[i] >> 3) + values[63 - i] % 7) & 0xFFFFFFFF
+        expected &= 0x7FFF
+        for opt in ('-O0', '-O2'):
+            with self.subTest(optimization=opt):
+                image = self.work / 'dispatch.bin'
+                self.driver(source, opt, '--dispatch-width', '2', '-o', image)
+                for cpu in ('dispatch', 'scalar'):
+                    self.execute(image, expected, cpu)
+                assembly = self.work / 'dispatch.a'
+                self.driver(source, opt, '--dispatch-width', '2', '-S', '-o', assembly)
+                self.assertIn('    DIS 2', assembly.read_text(encoding='utf-8'))
+                for kind in (('--wax3', '--pie'), ('--wax4',)):
+                    self.driver(source, opt, *kind, '--dispatch-width', '2', '-o', self.work / 'dispatch.wax')
+
     def test_compile_only_frontend_layout(self):
         # ROCm Clang has the MIPS frontend but no MIPS codegen options such as
         # -mips-ssection-threshold (implicitly requested by -G0). Exercise the

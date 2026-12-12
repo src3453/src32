@@ -69,6 +69,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--fpu", action=argparse.BooleanOptionalAction, default=True,
                    help="use Extension F instructions for float (binary32); double stays in software. "
                         "--no-fpu is for CPUs without Extension F")
+    p.add_argument("--dispatch-width", type=int, default=0, metavar="N",
+                   help="schedule for Extension D and insert DIS for N execution units (the dispatch CPU has 2); "
+                        "other CPUs run DIS as a NOP that costs a cycle (default 0: off)")
     p.add_argument("--protected", action="store_true",
                    help="emit an Extension P user-mode program as a PROTECTED .wax "
                         "(code R/X, data R/W, user stack below --stack-top)")
@@ -283,6 +286,8 @@ def run(args) -> Path:
                           f'"{ROOT / "requirements.txt"}"') from exc
     from data import Layout
 
+    if args.dispatch_width and not 2 <= args.dispatch_width <= 32767:
+        raise DriverError("--dispatch-width must be 0 (off) or 2 to 32767")
     if args.compile_only:
         if len(args.inputs) != 1 or args.inputs[0].suffix.lower() not in SOURCE_SUFFIXES:
             raise DriverError("-c takes exactly one C or C++ source")
@@ -542,11 +547,13 @@ def run(args) -> Path:
                                       info=layout_info, pic=args.wal, imports=imports.kinds,
                                       exit_syscall=V3_OSES[args.os]["exit"], page_align=args.page_align,
                                       prunable=prunable, fpu=args.fpu, zero_last=True,
-                                      probe=PIE_PROBE if args.pie else 0)
+                                      probe=PIE_PROBE if args.pie else 0,
+                                      dispatch_width=args.dispatch_width)
         else:
             assembly = compile_module(linked, origin=args.origin, stack_top=args.stack_top, entry=args.entry,
                                       protected=args.protected, info=layout_info, data_origin=args.data_origin,
-                                      page_align=args.page_align, prunable=prunable, fpu=args.fpu)
+                                      page_align=args.page_align, prunable=prunable, fpu=args.fpu,
+                                      dispatch_width=args.dispatch_width)
         if args.save_temps:
             (work / "output.a").write_text(assembly, encoding="utf-8")
         if args.S:
@@ -615,7 +622,8 @@ def build_v4(args, linked, layout, prunable, output, work, emit_dependencies):
     info = {}
     assembly = compile_module(linked, entry=None if args.wal4 else args.entry, protected=True, info=info,
                               imports=imports.kinds, exit_syscall=V3_OSES[args.os]["exit"], prunable=prunable, fpu=args.fpu,
-                              abi=2, exports=[spec.name for spec in specs])
+                              abi=2, exports=[spec.name for spec in specs],
+                              dispatch_width=args.dispatch_width)
     if args.save_temps:
         (work / "output.a").write_text(assembly, encoding="utf-8")
     if args.S:

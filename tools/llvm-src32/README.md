@@ -229,6 +229,17 @@ C++ の起動関数は `extern "C" int main()` とし、C SDK ヘッダーも `e
 - Extension F のない CPU では不正命令になるので、そのときは全体（ライブラリを含む）を `--no-fpu` でビルドします。CPU の対応は CPUID の `CPU_FEATURES` bit 6（`CPT32_FEATURE_F`）で確かめられます。
 - テストは `test_fpu_*`。同じ IEEE ベクトルを `test_float_instructions_against_ieee_vectors` が `--no-fpu` で実行します。
 
+### 命令スケジューラ（Extension D、`--dispatch-width N`）
+
+`--dispatch-width 2` は基本ブロック内の命令を並べ替え、同じサイクルに発行できる組の前に `DIS`（[`doc/spec_CPU_dispatch.md`](../../doc/spec_CPU_dispatch.md)）を置きます。値は CPU の実行ユニット数で、`dispatch` CPU は 2 です（`DIS n` が CPU の幅を超えると無視されます）。既定は 0（無効）で、出力は従来と変わりません。実装は `sched.py` です。
+
+- 並べ替えはレジスタの依存を保ちます。メモリアクセスは MMIO の可能性があるので互いに順序を変えず、SP の書き換えもまたぎません。分岐はブロックの末尾のままで、`SYSCALL`・`MFSR`・浮動小数点・アトミックなどの命令は区切りになります。
+- ロード直後にその値を使わないよう、独立な命令を間に置きます。
+- `DIS` は拡張 D のない CPU では 1 サイクルかかる NOP です。`dispatch` 以外（`pipeline` など）で動かすプログラムには付けないでください。
+- コードは 7% 前後大きくなります。Foundation 全体を有効にしてビルドすると FNDBOOT の上限 2 MiB を超えます。
+- `-O2` の 6 カーネル（`examples/bench-c-rust/c/kernels.c`）では、`dispatch` CPU で無効時の 1.25 倍（幾何平均）でした。
+- テストは `test_sched.py`（スケジューラ単体）と `test_toolchain.py` の `test_dispatch_schedule`。
+
 ### アトミック（Extension a）
 
 LLVM IR の `load atomic`／`store atomic`／`fence`／`cmpxchg`／`atomicrmw`（C11 の `_Atomic` と `<stdatomic.h>`、`__atomic_*`／`__sync_*`、C++ の `std::atomic` 相当の組み込み、Rust の `core::sync::atomic`）を Extension a の命令（[`doc/spec_CPU.md`](../../doc/spec_CPU.md) §4.9）にします。実装は `atomics.py` です。
