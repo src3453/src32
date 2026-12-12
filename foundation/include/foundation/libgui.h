@@ -151,6 +151,12 @@ int32_t gui_button(gui_ctx *c, const char *s);
 /* Returns 1 when *value changed. */
 int32_t gui_checkbox(gui_ctx *c, const char *s, int32_t *value);
 
+/* Widgets placed by the caller (no layout cursor), each one group named id (unique in the frame, see
+ * gui_push_id). gui_panel fills r with fill and draws a 1 pixel border unless border < 0. gui_text draws s
+ * with its top left at (x, y); "" draws nothing (the group stays, so the old text is damaged). */
+void gui_panel(gui_ctx *c, const char *id, const gui_rect *r, int32_t fill, int32_t border);
+void gui_text(gui_ctx *c, const char *id, int32_t x, int32_t y, const char *s, int32_t color);
+
 /* Executes the commands of the current frame into s, only inside clip (the
  * screen when clip is 0). The clip area is first filled with theme.bg. */
 void gui_render(const gui_ctx *c, gui_surface *s, const gui_rect *clip);

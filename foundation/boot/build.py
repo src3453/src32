@@ -30,7 +30,8 @@ is what a CPU without Extension V runs; otherwise it uses virtual memory when
 CPUID reports V (doc/foundation_vm_plan.md).
 
 Outputs:
-  root/           /bin/*.wax (the shell and the commands), /lib/fnd.1.wal, /lib/lzma.1.wal, /lib/rle.1.wal, /lib/code.1.wal, /lib/crypt.1.wal, /lib/sgc.1.wal, /lib/gui.1.wal, /lib/cnet.1.wal, /lib/l3p.1.wal, /lib/pika.1.wal, /lib/stb.1.wal, /lib/obj.1.wal, /lib/tcon.1.wal and /lib/html.1.wal
+  root/           /bin/*.wax (the shell and the commands), /lib/fnd.1.wal, /lib/lzma.1.wal, /lib/rle.1.wal, /lib/code.1.wal, /lib/crypt.1.wal, /lib/sgc.1.wal, /lib/gui.1.wal, /lib/cnet.1.wal, /lib/l3p.1.wal, /lib/pika.1.wal, /lib/stb.1.wal, /lib/obj.1.wal, /lib/tcon.1.wal, /lib/html.1.wal and /lib/advge.1.wal
+                  (with the advge sample game in /usr/share/advge/demo)
   foundation.wax  kernel + module-only FNDBOOT as a block at 0x200000; the host
                   loads it directly (§11 without stage1) and fs mounts IDC slot 0 as "/"
   kernel.bin      kernel raw image for 0x00010000, entered by stage1
@@ -83,7 +84,7 @@ DISK_INODES = 512  # /usr/sdk alone has about 200 files
 MODE_EXEC = 0x003D  # owner RWX, other RX (doc/spec_FS2.md §8): /bin and /lib
 
 COMMANDS = ["cat", "clear", "color", "cp", "diskinfo", "echo", "free", "hex", "keymap", "ls", "mkdir", "mode", "mv", "ps", "pwd", "rm", "rmdir", "sysinfo", "top",
-            "tree", "uname", "tinybasic", "pika", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "http", "browse", "netfs", "desktop", "calc", "about", "terminal", "files", "waxinfo", "objview", "edit", "disasm", "hexdump", "more", "less"]
+            "tree", "uname", "tinybasic", "pika", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "http", "browse", "netfs", "desktop", "calc", "about", "terminal", "files", "waxinfo", "objview", "edit", "disasm", "hexdump", "more", "less", "advge"]
 # The C development tools (doc/spec_Foundation_cc.md), built by their own
 # scripts: cc (lib/cc/build.py, with /usr/sdk) and asm (tools/solc-rs, which
 # needs the Rust toolchain; skipped with a message without it).
@@ -122,9 +123,12 @@ OBJ_COMMANDS = {"objview"}
 # Commands that import /lib/tcon.1.wal (libtcon) as well as fnd.
 TCON_COMMANDS = {"edit", "hex"}
 TCON_DIR = FOUNDATION / "lib/tcon"
+# Commands that import /lib/advge.1.wal (libadvge, which links libgui in) as well as fnd.
+ADVGE_COMMANDS = {"advge"}
+ADVGE_DIR = FOUNDATION / "lib/advge"
 EDITOR_DIR = FOUNDATION / "editor"
 # Optional WALs under /lib (fnd is always built). Selected with --libs.
-LIBS = ["lzma", "rle", "code", "crypt", "sgc", "gui", "cnet", "l3p", "pika", "stb", "obj", "tcon", "html"]
+LIBS = ["lzma", "rle", "code", "crypt", "sgc", "gui", "cnet", "l3p", "pika", "stb", "obj", "tcon", "html", "advge"]
 RLE_DIR = FOUNDATION / "lib/rle"
 CODE_DIR = FOUNDATION / "lib/code"
 CRYPT_DIR = FOUNDATION / "lib/crypt"
@@ -329,6 +333,8 @@ def main(argv=None):
             parser.error(f"--commands {name} imports /lib/obj.1.wal; add obj to --libs")
         if name in TCON_COMMANDS and "tcon" not in libs:
             parser.error(f"--commands {name} imports /lib/tcon.1.wal; add tcon to --libs")
+        if name in ADVGE_COMMANDS and "advge" not in libs:
+            parser.error(f"--commands {name} imports /lib/advge.1.wal; add advge to --libs")
     uart_only = fpga and args.console == "uart"
     ramdisk_bytes = 0x01000000 if args.ramdisk == "sdram0-split" else 0x02000000
     if fpga and args.disk_blocks > ramdisk_bytes // 512:
@@ -520,14 +526,21 @@ def main(argv=None):
     html_build = importlib.util.module_from_spec(html_spec)
     html_spec.loader.exec_module(html_build)
     html_job = pool.submit(html_build.build, out / "html", args.clang, args.optimization, run=cached_run) if "html" in libs else None
+    # /lib/advge.1.wal: libadvge (lib/advge, WAL "advge" 1.0), the novel game engine; imports fnd, links libgui in.
+    advge_spec = importlib.util.spec_from_file_location("advge_build", ADVGE_DIR / "build.py")
+    advge_build = importlib.util.module_from_spec(advge_spec)
+    advge_spec.loader.exec_module(advge_build)
+    advge_job = pool.submit(advge_build.build, out / "advge", fnd, args.clang, args.optimization,
+                            run=cached_run) if "advge" in libs else None
     program_jobs = [pool.submit(program, [FOUNDATION / "shell/shell.c"], root / "bin/shell.wax", args,
                                 "foundation.shell", fnd)]
     # The commands that import libsgc go last, so the others start while it builds.
-    for name in sorted(commands, key=lambda name: name in SGC_COMMANDS or name in GUI_COMMANDS or name in CNET_COMMANDS or name in L3P_COMMANDS or name in PIKA_COMMANDS or name in STB_COMMANDS):
+    for name in sorted(commands, key=lambda name: name in SGC_COMMANDS or name in GUI_COMMANDS or name in CNET_COMMANDS or name in L3P_COMMANDS or name in PIKA_COMMANDS or name in STB_COMMANDS or name in ADVGE_COMMANDS):
         libs = ([sgc_job.result()] if name in SGC_COMMANDS else []) + ([gui_job.result()] if name in GUI_COMMANDS else []) + \
                ([cnet_job.result()] if name in CNET_COMMANDS else []) + ([l3p_job.result()] if name in L3P_COMMANDS else []) + \
                ([pika_job.result()] if name in PIKA_COMMANDS else []) +                ([stb_job.result()] if name in STB_COMMANDS else []) + \
-               ([obj_job.result()] if name in OBJ_COMMANDS else []) +                ([tcon_job.result()] if name in TCON_COMMANDS else [])
+               ([obj_job.result()] if name in OBJ_COMMANDS else []) +                ([tcon_job.result()] if name in TCON_COMMANDS else []) + \
+               ([advge_job.result()] if name in ADVGE_COMMANDS else [])
         sources = [FOUNDATION / "bin" / f"{name}.c", FOUNDATION / "bin/cmd.c"]
         if name == "sgubplay":
             sources.append(ROOT / "sdk/cpt32/src/sgub.c")
@@ -542,19 +555,27 @@ def main(argv=None):
         program_jobs.append(pool.submit(program, sources,
                                         root / "bin" / f"{name}.wax", args, f"foundation.{name}", fnd, *libs,
                                         stack=0x20000 if name in PIKA_COMMANDS else 0x10000 if name in STB_COMMANDS else
-                                        0x8000 if name in TCON_COMMANDS or name == "browse" else STACK,
-                                        heap=0x80000 if name == "browse" else 0,
+                                        0x8000 if name in TCON_COMMANDS or name == "browse" else
+                                        0x10000 if name in ADVGE_COMMANDS else STACK,
+                                        heap=0x80000 if name == "browse" else 0x100000 if name in ADVGE_COMMANDS else 0,
                                         # libstb.h needs <stdlib.h> for size_t in a program without a libc.
                                         extra=("-I", str(FOUNDATION / "include/stb-nolibc")) if name in STB_COMMANDS else
                                         ("-I", str(EDITOR_DIR)) if name in TCON_COMMANDS else ()))
     for name, job in (("lzma", lzma_job), ("sgc", sgc_job), ("rle", rle_job), ("code", code_job),
                       ("crypt", crypt_job), ("gui", gui_job), ("cnet", cnet_job), ("l3p", l3p_job),
                       ("pika", pika_job), ("stb", stb_job), ("obj", obj_job), ("tcon", tcon_job),
-                      ("html", html_job)):
+                      ("html", html_job), ("advge", advge_job)):
         if job is not None:
             shutil.copyfile(job.result(), root / f"lib/{name}.1.wal")
     if tools:
         program_jobs.append(pool.submit(build_toolchain, tools, out, fnd, args))
+    # The advge sample game (/usr/share/advge/demo: the script and its images).
+    shutil.rmtree(root / "usr/share/advge", ignore_errors=True)
+    if "advge" in commands:
+        demo_spec = importlib.util.spec_from_file_location("advge_demo", ADVGE_DIR / "demo/make_demo.py")
+        demo = importlib.util.module_from_spec(demo_spec)
+        demo_spec.loader.exec_module(demo)
+        demo.build(root / "usr/share/advge/demo")
     for job in program_jobs:
         job.result()
     modules = [dict(spec, image=spec["image"].result().read_bytes()) for spec in specs]

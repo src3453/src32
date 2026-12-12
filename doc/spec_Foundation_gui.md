@@ -76,9 +76,9 @@ if (gui_wants_frame(ctx, &input)) {
 - 描画は INDEX8 の `gui_surface`（ポインタ、幅、高さ、stride）。クリップ矩形つき。フォントは呼び出し側が渡す（Unifont ROM は CPU から読めない）。v0 は幅 8 の 1 byte 文字のみで、全角は後続。
 - ウィジェット: label、button、checkbox、（後続）slider、textbox、list、scrollbar、menu。
 
-### 6.3 WAL「gui」1.1（`/lib/gui.1.wal`）
+### 6.3 WAL「gui」1.2（`/lib/gui.1.wal`）
 
-実装済み。`foundation/lib/gui`（`gui.c`、`gui.exports`、`build.py`）で、他の WAL を import しない純計算の WAL。利用側は `--import-wal` に `fnd` と `gui` を指定する（描画結果を `/dev/fb0` へ送るなら `fnd` が要る）。export は `libgui.h` の関数のすべて（`gui_init`〜`gui_render`）で、引数・戻り値は 32 ビットの整数とポインタだけ。構造体の値渡し・値返しはしないので、矩形を返す `gui_next_rect` は出力先のポインタを取る。`gui_ctx` は約 12 KiB なので利用側が static か heap に置く（WAX の stack は小さい）。ABI を変えるときは `gui.exports` の末尾にだけ足す。1.1 で `gui_set_font`、`gui_text_width_c`、`gui_set_button_style` を足した（§6.5）。Foundation への組み込みは `boot/build.py --libs`（既定で全部）で、`launcher.py` の説明にも載る。
+実装済み。`foundation/lib/gui`（`gui.c`、`gui.exports`、`build.py`）で、他の WAL を import しない純計算の WAL。利用側は `--import-wal` に `fnd` と `gui` を指定する（描画結果を `/dev/fb0` へ送るなら `fnd` が要る）。export は `libgui.h` の関数のすべて（`gui_init`〜`gui_render`）で、引数・戻り値は 32 ビットの整数とポインタだけ。構造体の値渡し・値返しはしないので、矩形を返す `gui_next_rect` は出力先のポインタを取る。`gui_ctx` は約 12 KiB なので利用側が static か heap に置く（WAX の stack は小さい）。ABI を変えるときは `gui.exports` の末尾にだけ足す。1.1 で `gui_set_font`、`gui_text_width_c`、`gui_set_button_style` を足した（§6.5）。1.2 で、位置を呼び出し側が決める `gui_panel`（枠付きの塗り矩形）と `gui_text`（任意位置の文字列。`""` は何も描かないがグループは残るので、消えた文字は damage になる）を足した（advge のメッセージ窓と選択肢が使う。[advge 仕様](spec_Foundation_advge.md)）。Foundation への組み込みは `boot/build.py --libs`（既定で全部）で、`launcher.py` の説明にも載る。
 
 ### 6.4 シーン構築型の位置づけ
 

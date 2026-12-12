@@ -1,0 +1,5 @@
+# WAL ABI 1.0 of libadvge (foundation/include/foundation/libadvge.h, the engine part). Imports fnd; libgui (lib/gui/gui.c) is linked in.
+adv_load fn(ptr,ptr,ptr)->i32
+adv_play fn(ptr,u32,ptr)->i32
+adv_free fn(ptr)->void
+adv_info fn(ptr,ptr)->i32

@@ -1,0 +1,63 @@
+# advge のサンプルゲーム。/usr/share/advge/demo に入る（advge /usr/share/advge/demo で遊べる）。
+title "advge サンプル"
+
+character mio "ミオ" color #ffc0d8
+character sora "ソラ" color #a0d8ff
+
+image bg sky = "sky.aim"
+image bg room = "room.aim"
+image mio smile = "mio_smile.aim"
+image mio sad = "mio_sad.aim"
+
+default trust = 0
+default visits = 0
+
+label start:
+    scene bg sky with fade
+    "ここは advge のサンプルです。"
+    "Enter・スペース・クリックで進み、Esc か右クリックでメニューを開きます。"
+    show mio smile at left with fade
+    mio "こんにちは！ わたしはミオ。"
+    mio "advge は Ren'Py に似た台本を、Foundation の上で動かすエンジンだよ。"
+    call ask
+    if trust >= 2:
+        mio "ありがとう、[trust] ポイントも信頼してくれたね。"
+    elif trust == 1:
+        mio "少しは信頼してくれたみたい。"
+    else:
+        show mio sad
+        mio "うーん、まだ信頼されてないかな……"
+    jump room
+
+label ask:
+    $ visits += 1
+    menu:
+        mio "このエンジン、気に入った？"
+        "とても気に入った":
+            $ trust += 2
+            show mio smile
+            mio "やった！"
+        "まあまあかな":
+            $ trust += 1
+        "もう一度聞いて" if visits < 2:
+            "（ミオがもう一度たずねる）"
+            call ask
+    return
+
+label room:
+    scene bg room with fade
+    show mio smile at right
+    sora "やあ、ミオ。そちらは？"
+    mio "サンプルを遊んでくれている人だよ。"
+    hide mio with fade
+    mode nvl
+    "ここからは NVL モード。文章が画面全体に積み重なっていきます。"
+    sora "画像はフェードで切り替わり、文字は SGC の Unifont で描かれます。"
+    "選んだ回数は [visits] 回、信頼は [trust] でした。"
+    pause
+    nvl clear
+    "おしまい。"
+    mode adv
+    window hide
+    pause 60
+    return

@@ -425,6 +425,8 @@ src32_testbench /absolute/path/target/foundation-wax/test.wax 42 --cpu pipeline 
 
 `libobj`（Wavefront OBJ/MTL の読み込み、[API の libobj](../doc/spec_Foundation_API.md)、[`lib/obj`](lib/obj)）は `/lib/obj.1.wal` です。OBJ ビュアー `objview` は libobj、libstb の stb_image、`/dev/vpu` を使います（[実行例](../examples/foundation-objview/README.md)）。
 
+`advge [-c] [-n] game.adv|directory` はノベルゲーム（ADV/NVL）エンジンです（[仕様](../doc/spec_Foundation_advge.md)）。DSL の翻訳器・VM・描画は `libadvge`（`/lib/advge.1.wal`、[`lib/advge`](lib/advge)）にあり、libgui を内蔵して UI を SGC の INDEX8 面へ、画像を `/dev/fb0` の 640×480 INDEX8 面へ DMAC の POOL 転送で描きます。サンプルは `/usr/share/advge/demo`（`advge /usr/share/advge/demo`）、画像の変換はホストの [`tools/advge/aimg.py`](../tools/advge/aimg.py) です。
+
 ### 圧縮ライブラリ共通 API「conde」
 
 圧縮ライブラリ（lzma、rle、今後追加するもの）は conde（compression-decompression）に従います。規約は [`include/foundation/conde.h`](include/foundation/conde.h) に書いてあります。関数は `cpt_<algo>_compress`／`cpt_<algo>_decompress`／`cpt_<algo>_compress_bound` の形に揃え、戻り値は `CONDE_*`、`*dst_size` は容量を入力して実長を返し、作業領域は呼出側が渡します（不要なアルゴリズムは NULL／0 でよい）。WAL 間では関数ポインタを渡せないため、共通化は名前・シグネチャ・コードで行います。

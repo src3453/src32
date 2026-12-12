@@ -87,6 +87,7 @@ GitHub の Issue や PR の検索・作成・更新には、利用可能な GitH
 - chibicc（`tools/chibicc`）のコード生成か出力: `python3 -m unittest discover -s tools/chibicc`（ホスト C コンパイラが必要。`cc -c` のオブジェクトが `asm.py` と一致することを確かめる）。続けて上の `foundation/tests/cc`
 - libstb（`foundation/lib/stb`、WAL `stb`）: `python3 -m unittest discover -s foundation/tests/stb`（Clang と `src32_testbench` が必要）。vendor か export 一覧を変えたら `foundation/lib/stb/gen_abi.py` を実行する
 - libobj（`foundation/lib/obj`、WAL `obj`）と `objview`: `python3 -m unittest discover -s foundation/tests/objview`（Clang と `src32_testbench` が必要。`/dev/vpu` を変えたら `foundation/tests/vpu` も）
+- ノベルゲームエンジン advge と libadvge（`foundation/lib/advge`、`foundation/bin/advge.c`、`tools/advge`、[仕様](doc/spec_Foundation_advge.md)）: `python3 -m unittest discover -s foundation/tests/advge`（DSL と VM はホスト C コンパイラ、画面は Clang と `src32_testbench` が必要。なければ skip）。libgui の export を変えたら `foundation/tests/libgui` も
 - スクリーンエディタ `edit` と libtcon（`foundation/bin/edit.c`、`foundation/editor`、`foundation/lib/tcon`）: `python3 -m unittest discover -s foundation/tests/edit`（Clang と `src32_testbench` が必要）。console のキーや ANSI を変えたら `foundation/tests/console` も
 - rvemu（`tools/riscvem`、外部の GPL-3.0 の riscv_em。ソースはリポジトリに含めない）: `SRC32_RISCV_EM_SOURCE` と `SRC32_NEWLIB_SOURCE` を指定して `python3 -m unittest discover -s foundation/tests/rvemu`（指定がなければ skip）
 - FS2 ホストツール: `python3 -m unittest discover -s tools/fs2`

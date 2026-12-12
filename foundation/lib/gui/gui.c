@@ -358,6 +358,22 @@ int32_t gui_checkbox(gui_ctx *c, const char *s, int32_t *value) {
     return clicked;
 }
 
+/* A filled rectangle at r with a 1 pixel border (border < 0: none), as one widget group named id. */
+void gui_panel(gui_ctx *c, const char *id, const gui_rect *r, int32_t fill, int32_t border) {
+    if (!group_begin(c, make_id(c, id))) return;
+    emit(c, OP_RECT, (uint8_t)fill, *r, 0);
+    if (border >= 0) emit(c, OP_FRAME, (uint8_t)border, *r, 0);
+    group_end(c);
+}
+
+/* Text with its top left at (x, y) in color, as one widget group named id. Nothing is drawn for "". */
+void gui_text(gui_ctx *c, const char *id, int32_t x, int32_t y, const char *s, int32_t color) {
+    gui_rect r = {(int16_t)x, (int16_t)y, (int16_t)gui_text_width_c(c, s), c->line_h};
+    if (!group_begin(c, make_id(c, id))) return;
+    if (*s) emit(c, OP_TEXT, (uint8_t)color, r, s);
+    group_end(c);
+}
+
 /* ---- software renderer ---- */
 
 static void fill(gui_surface *s, gui_rect r, gui_rect clip, uint8_t color) {
