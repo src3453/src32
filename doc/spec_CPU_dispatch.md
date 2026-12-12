@@ -16,7 +16,7 @@ is used to measure how much an explicitly grouped (VLIW-like) core would gain.
 signed 16-bit value. Let `W` be the maximum number of execution units (§2).
 
 - `2 <= n <= W`: the next `n` instructions form a group.
-- `n < 0` or `n > W`: ignored. `0` and `1` have no effect either.
+- `n <= 1` (negative values, `0` and `1`) or `n > W`: ignored.
 
 `DIS` is a timing hint. **The architectural result is always that of executing
 the instructions one at a time, in order.** A CPU without Extension D executes
