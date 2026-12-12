@@ -261,6 +261,10 @@ def decode_normal(pc: int, raw: int) -> DecodedInsn:
                     operands[1] = f"[{operands[1]}]"
                 base.asm = f"{name} {', '.join(operands)}".rstrip()
                 return base
+    if op == 0x26 and not raw & 0x03FF0000:
+        imm = raw & 0xFFFF
+        base.asm = f"DIS {imm - 0x10000 if imm & 0x8000 else imm}"
+        return base
     if op == 0x3E:
         base.asm = "CPUID"
         return base

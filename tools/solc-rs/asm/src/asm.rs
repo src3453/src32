@@ -21,6 +21,7 @@ enum Form {
     Jump,
     Imm32,
     Syscall,
+    Dis,
     Mfsr,
     Mtsr,
     ShortR2,
@@ -95,6 +96,7 @@ fn opcode(mnemonic: &str) -> Option<(u32, Form)> {
         b"LDIL" => (0x3C, Imm32),
         b"LDIH" => (0x3D, Imm32),
         b"CPUID" => (0x3E, None),
+        b"DIS" => (0x26, Dis),
         b"HALT" => (0x3F, None),
         b"FADD" => (0x00, F3),
         b"FSUB" => (0x01, F3),
@@ -1220,6 +1222,11 @@ impl<'a> Assembler<'a> {
             Form::R1 => {
                 arity(1)?;
                 self.emit32(high | register(operands[0], number)? << 21);
+            }
+            Form::Dis => {
+                arity(1)?;
+                let value = i16_range(self.value(operands[0], number)?, number, "immediate")?;
+                self.emit32(high | value);
             }
             Form::Syscall => {
                 if !matches!(operands.len(), 1 | 2) {

@@ -22,6 +22,9 @@ pub enum CpuKind {
     /// Native blocks with block-boundary IRQ sampling and page-generation
     /// invalidation; runs U mode too (doc/cpu-jit-design.md).
     JitRelaxed,
+    /// Cached interpreter with Extension D grouped issue and its timing model
+    /// (doc/spec_CPU_dispatch.md).
+    Dispatch,
     #[default]
     Pipelined,
 }
@@ -34,6 +37,7 @@ impl CpuKind {
             CpuKind::CachedRelaxed => "cached-relaxed",
             CpuKind::Jit => "jit",
             CpuKind::JitRelaxed => "jit-relaxed",
+            CpuKind::Dispatch => "dispatch",
             CpuKind::Pipelined => "pipeline",
         }
     }
@@ -55,9 +59,10 @@ impl FromStr for CpuKind {
             "jit" => Err("CPU JIT requires a build with --features jit".into()),
             "jit-relaxed" if cfg!(feature = "jit") => Ok(CpuKind::JitRelaxed),
             "jit-relaxed" => Err("CPU JIT requires a build with --features jit".into()),
+            "dispatch" => Ok(CpuKind::Dispatch),
             "pipeline" | "pipelined" => Ok(CpuKind::Pipelined),
             _ => Err(format!(
-                "unknown CPU micro-architecture '{text}' (expected 'scalar', 'cached', 'cached-relaxed', 'jit', 'jit-relaxed' (feature required), or 'pipeline')"
+                "unknown CPU micro-architecture '{text}' (expected 'scalar', 'cached', 'cached-relaxed', 'jit', 'jit-relaxed' (feature required), 'dispatch', or 'pipeline')"
             )),
         }
     }
@@ -199,7 +204,7 @@ pub fn split_cpu_arg(args: &[String]) -> Result<(Vec<String>, Option<CpuKind>), 
                 return Err("Duplicate --cpu".into());
             }
             let value = iter.next().ok_or(
-                "--cpu requires 'scalar', 'cached', 'cached-relaxed', 'jit', 'jit-relaxed' (feature required), or 'pipeline'",
+                "--cpu requires 'scalar', 'cached', 'cached-relaxed', 'jit', 'jit-relaxed' (feature required), 'dispatch', or 'pipeline'",
             )?;
             selected = Some(value.parse::<CpuKind>()?);
         } else if let Some(value) = arg.strip_prefix("--cpu=") {
@@ -358,6 +363,7 @@ impl AnyCpu {
                     panic!("CPU JIT requires a build with --features jit")
                 }
             }
+            CpuKind::Dispatch => AnyCpu::Cached(Cpu::new_dispatch(bus)),
             CpuKind::Pipelined => AnyCpu::Pipelined(PipelineCpu::new(bus)),
         }
     }
@@ -365,6 +371,7 @@ impl AnyCpu {
     pub fn kind(&self) -> CpuKind {
         match self {
             AnyCpu::Scalar(_) => CpuKind::Scalar,
+            AnyCpu::Cached(cpu) if cpu.dispatch_stats().is_some() => CpuKind::Dispatch,
             AnyCpu::Cached(cpu) => {
                 if cpu.relaxed_devices {
                     CpuKind::CachedRelaxed

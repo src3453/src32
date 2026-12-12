@@ -1697,7 +1697,8 @@ class _Function:
             c.emit(f"SYSCALL {number}, {context}")
             self.store(inst)
         elif name == "cpt32_cpu_features":
-            # CPUID writes CPU_ID to R1 and CPU_FEATURES to R2; every CPU kind
+            # CPUID writes CPU_ID to R1, CPU_FEATURES to R2 and the Extension D
+            # width to R3; every CPU kind
             # forwards those implicit results to the next instruction.
             c.emit("CPUID")
             c.move(1, 2)

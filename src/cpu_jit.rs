@@ -657,6 +657,7 @@ fn supported(instruction: Instruction) -> bool {
     matches!(
         instruction,
         Instruction::Nop
+            | Instruction::Dis { .. }
             | Instruction::Add { .. }
             | Instruction::Addi { .. }
             | Instruction::Sub { .. }
@@ -1532,7 +1533,7 @@ fn emit(builder: &mut FunctionBuilder, registers: Value, item: BlockInstruction)
     let next = item.pc.wrapping_add(4);
     let mut next_pc = builder.ins().iconst(types::I32, i64::from(next));
     match item.instruction {
-        Instruction::Nop => {}
+        Instruction::Nop | Instruction::Dis { .. } => {}
         Instruction::Add { rd, rs1, rs2 }
         | Instruction::Sub { rd, rs1, rs2 }
         | Instruction::And { rd, rs1, rs2 }
@@ -1646,6 +1647,8 @@ fn emit(builder: &mut FunctionBuilder, registers: Value, item: BlockInstruction)
             let features = builder.ins().iconst(types::I32, i64::from(CPU_FEATURES));
             store(builder, registers, REG_CPUID as u8, id);
             store(builder, registers, REG_FEATURES as u8, features);
+            let width = builder.ins().iconst(types::I32, 0);
+            store(builder, registers, 3, width);
         }
         _ => unreachable!("only supported instructions reach the emitter"),
     }

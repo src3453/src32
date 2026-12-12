@@ -64,6 +64,8 @@ OP_INFO = {
     "LDIL": (0x3C, "I2"),
     "LDIH": (0x3D, "I2"),
     "CPUID": (0x3E, "R0"),
+    # Extension D (doc/spec_CPU_dispatch.md)
+    "DIS": (0x26, "DIS"),
     "HALT": (0x3F, "R0"),
     # Extension P (doc/spec_CPU_priv.md)
     "SYSCALL": (0x23, "SYS"),
@@ -922,6 +924,15 @@ class Assembler:
                     raise ValueError(f"line {entry.lineno}: {op} expects 1 operand")
                 rd = parse_reg(tokens[1], entry.lineno)
                 self.emit_insn(enc_r(opcode, rd, 0, 0))
+                continue
+
+            if kind == "DIS":
+                if len(tokens) != 2:
+                    raise ValueError(f"line {entry.lineno}: DIS expects 1 operand")
+                count = self.parse_imm_or_label(tokens[1], entry.lineno)
+                if not -0x8000 <= count <= 0x7FFF:
+                    raise ValueError(f"line {entry.lineno}: immediate out of 16-bit range: {count}")
+                self.emit_insn(enc_i(opcode, 0, 0, count))
                 continue
 
             if kind == "SYS":

@@ -529,7 +529,7 @@ fn fallback_illegal_instruction_traps_after_native_code() {
     let mut jit = boot(CpuKind::Jit, 0, &words);
     jit.run(300);
     native_ran(&jit);
-    jit.write_mem_u32_be(0, r(0x26, 0, 0, 0)); // illegal opcode
+    jit.write_mem_u32_be(0, r(0x27, 0, 0, 0)); // illegal opcode
     jit.run(4);
     // Extension P: the default illegal-instruction vector halts, no host panic.
     assert!(!jit.is_running());

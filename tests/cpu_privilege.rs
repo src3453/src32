@@ -180,7 +180,7 @@ fn illegal_instruction_traps_in_supervisor_mode() {
         let mut cpu = boot(
             kind,
             &[
-                (0, vec![addi(1, 0, 5), r(0x26, 0, 0, 0)]),
+                (0, vec![addi(1, 0, 5), r(0x27, 0, 0, 0)]),
                 (0x400, report_and_halt()),
             ],
         );

@@ -23,6 +23,8 @@ use crate::cpu::{
 
 const REG_ZERO: usize = 0;
 const REG_CPUID: usize = 1;
+// Extension D is not implemented here: CPUID reports no execution units.
+const REG_DISPATCH_WIDTH: usize = 3;
 const REG_FEATURES: usize = 2;
 const REG_LR: usize = 31;
 
@@ -75,6 +77,7 @@ enum Instruction {
     Jalr { rd: u8 },
     Jalrs { rd: u8 },
     Cpuid,
+    Dis { count: i16 },
     Halt,
     And { rd: u8, rs1: u8, rs2: u8 },
     Or { rd: u8, rs1: u8, rs2: u8 },
@@ -922,6 +925,7 @@ impl PipelineCpu {
             Instruction::Jalr { rd } => format!("JALR R{rd}"),
             Instruction::Jalrs { rd } => format!("JALRS R{rd}"),
             Instruction::Cpuid => "CPUID".to_string(),
+            Instruction::Dis { count } => format!("DIS {count}"),
             Instruction::Halt => "HALT".to_string(),
             Instruction::Iret => "IRET".to_string(),
             Instruction::Syscall { imm } => format_syscall(imm),
@@ -1083,6 +1087,7 @@ impl PipelineCpu {
                     .map_or(Instruction::Unknown(raw), Instruction::Atomic),
             },
             0x3E => Instruction::Cpuid,
+            0x26 => Instruction::Dis { count: imm16 },
             0x3F => Instruction::Halt,
             0x20 => Instruction::Iret,
             _ => Instruction::Unknown(raw),
@@ -1152,7 +1157,7 @@ impl PipelineCpu {
                 let insn = Self::decode(raw);
                 out.decoded = Decoded::Normal(insn);
                 match insn {
-                    Instruction::Nop => {}
+                    Instruction::Nop | Instruction::Dis { .. } => {}
                     Instruction::Ld { rd, base, .. }
                     | Instruction::Ldb { rd, base, .. }
                     | Instruction::Ldh { rd, base, .. } => {
@@ -1384,6 +1389,9 @@ impl PipelineCpu {
             if reg == REG_FEATURES {
                 return CPU_FEATURES;
             }
+            if reg == REG_DISPATCH_WIDTH {
+                return 0;
+            }
         }
         if self.mem_wb.valid && self.mem_wb.writeback && self.mem_wb.dest == Some(reg) {
             return self.mem_wb.value;
@@ -1394,6 +1402,9 @@ impl PipelineCpu {
             }
             if reg == REG_FEATURES {
                 return CPU_FEATURES;
+            }
+            if reg == REG_DISPATCH_WIDTH {
+                return 0;
             }
         }
         // Link values (JAL/JALR) are also forwarded via dest/value above
@@ -1461,7 +1472,7 @@ impl PipelineCpu {
 
         match id_ex.decoded {
             Decoded::Normal(insn) => match insn {
-                Instruction::Nop => {
+                Instruction::Nop | Instruction::Dis { .. } => {
                     out.valid = true;
                     out.writeback = false;
                     out.dest = None;
@@ -1993,6 +2004,7 @@ impl PipelineCpu {
         if wb.cpuid {
             self.reg[REG_CPUID] = CPU_ID;
             self.reg[REG_FEATURES] = CPU_FEATURES;
+            self.reg[REG_DISPATCH_WIDTH] = 0;
             self.reg[REG_ZERO] = 0;
         }
         if let (Some(dest), true) = (wb.dest, wb.writeback) {

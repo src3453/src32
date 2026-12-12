@@ -82,7 +82,7 @@ struct dis_insn {
 static const char *const dis_names[64] = {
     "NOP", "LD", "ST", "ADD", "ADDI", "SUB", "SLT", "BEQ", "BNE", "JMP", "JAL", "JR", "AND", "OR", "XOR", "SLL",
     "SRL", "SLA", "SRA", "LDB", "LDH", "STB", "STH", "SLTU", "MUL", "DIV", "MOD", "MULH", "DIVU", "JMPS", "JALS", "JRS",
-    "IRET", "JALR", "JALRS", "SYSCALL", "MFSR", "MTSR", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    "IRET", "JALR", "JALRS", "SYSCALL", "MFSR", "MTSR", "DIS", 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "LDIL", "LDIH", "CPUID", "HALT",
 };
 
@@ -201,6 +201,11 @@ static void dis_decode32(uint32_t pc, uint32_t raw, struct dis_insn *in) {
     case 0x02: case 0x15: case 0x16: /* stores */
         dis_str(t, " "); dis_mem(t, rs1, imm);
         dis_str(t, ", "); dis_reg(t, rd);
+        break;
+    case 0x26: /* DIS imm16 */
+        if (raw & 0x03FF0000u)
+            return;
+        dis_str(t, " "); dis_dec(t, imm);
         break;
     case 0x04:
         dis_str(t, " "); dis_reg(t, rd);

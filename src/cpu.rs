@@ -5,6 +5,9 @@
 
 use crate::bus::{Bus, BusAccessSource, BusRegion};
 use crate::cpu_atomic::{self, AtomicInstruction, AtomicOp};
+use crate::cpu_dispatch::{
+    DIS_OPCODE, DISPATCH_WIDTH, DispatchState, DispatchStats, EXT_D, IssueInfo, REDIRECT_PENALTY,
+};
 use crate::cpu_fpu::{self, FpuInstruction};
 use crate::cpu_privilege::{
     Access, EXT_P, EXT_V, Exception, SystemState, format_sr, format_syscall,
@@ -82,6 +85,7 @@ enum Instruction {
     Jalr { rd: u8 },
     Jalrs { rd: u8 },
     Cpuid,
+    Dis { count: i16 },
     Halt,
     And { rd: u8, rs1: u8, rs2: u8 },
     Or { rd: u8, rs1: u8, rs2: u8 },
@@ -143,6 +147,7 @@ const EXT_ATOMIC: u32 = 0x800; // Extension a (atomic instructions)
 const CPU_FEATURES: u32 =
     EXT_BASE | EXT_A | EXT_L | EXT_M | EXT_S | EXT_I | EXT_F | EXT_P | EXT_V | EXT_ATOMIC; // CPUID features bitfield
 const CPU_ID: u32 = 0x5352_4332; // "SRC2" style tag
+const REG_DISPATCH_WIDTH: usize = 3; // Extension D: CPUID writes 0 without it
 pub const IRQ_VECTOR_BASE: u32 = 0xFFFF_0100;
 
 const INSN_SIZE: u32 = 4;
@@ -327,6 +332,8 @@ impl SpinDetector {
 }
 
 pub struct Cpu {
+    /// Extension D issue state; only the `dispatch` CPU has it.
+    dispatch: Option<Box<DispatchState>>,
     reg: [u32; 32],
     pc: u32,
     running: bool,
@@ -368,6 +375,14 @@ pub struct Cpu {
 impl Cpu {
     pub fn new(bus: Bus) -> Self {
         Self::new_with_instruction_cache(bus, false)
+    }
+
+    /// The Cached interpreter with Extension D (doc/spec_CPU_dispatch.md).
+    pub(crate) fn new_dispatch(bus: Bus) -> Self {
+        let mut cpu = Self::new_cached(bus);
+        cpu.dispatch = Some(Box::default());
+        cpu.spin = SpinDetector::new(false);
+        cpu
     }
 
     pub(crate) fn new_cached(bus: Bus) -> Self {
@@ -421,6 +436,7 @@ impl Cpu {
         bus.attach_irq_controller(Rc::clone(&irq_controller));
         let mut cpu = Self {
             reg: [0; 32],
+            dispatch: None,
             pc: 0,
             running: true,
             bus,
@@ -461,6 +477,9 @@ impl Cpu {
 
     pub fn reset(&mut self, pc: u32) {
         self.spin = SpinDetector::new(self.spin.enabled);
+        if let Some(dispatch) = self.dispatch.as_mut() {
+            **dispatch = DispatchState::default();
+        }
         self.bus.flush_relaxed_devices();
         self.relaxed_run = false;
         self.reg = [0; 32];
@@ -655,7 +674,9 @@ impl Cpu {
 
     #[inline(always)]
     fn tick_with_profile<const PROFILE: bool>(&mut self) {
-        if self.instruction_cache.is_some() {
+        if self.dispatch.is_some() {
+            self.tick_dispatch::<PROFILE>();
+        } else if self.instruction_cache.is_some() {
             self.tick_cached::<PROFILE>();
         } else {
             self.tick_scalar::<PROFILE>();
@@ -812,6 +833,205 @@ impl Cpu {
         if self.begin_cached_cycle::<PROFILE>() {
             self.execute_cached_cycle::<PROFILE>();
         }
+    }
+
+    /// One clock of the `dispatch` CPU: a penalty cycle, or one issue cycle
+    /// that executes up to `DISPATCH_WIDTH` grouped instructions.
+    fn tick_dispatch<const PROFILE: bool>(&mut self) {
+        if !self.begin_cached_cycle::<PROFILE>() {
+            return;
+        }
+        let mut state = self.dispatch.take().expect("dispatch CPU");
+        if state.stall > 0 {
+            state.stall -= 1;
+            state.stats.stall_cycles += 1;
+        } else {
+            // CPUID reads `dispatch`, so it is put back before executing.
+            self.dispatch = Some(Box::default());
+            self.issue_group(&mut state);
+        }
+        self.dispatch = Some(state);
+        self.sync_register_block();
+    }
+
+    fn issue_group(&mut self, state: &mut DispatchState) {
+        let (mut issued, mut written, mut loaded) = (0u32, 0u32, 0u32);
+        let (mut memory, mut multiply, mut header) = (false, false, false);
+        while self.running && self.fetch_allowed() {
+            let instruction = self.fetch_cached_instruction();
+            if let PendingInstruction::Normal(Instruction::Dis { count }) = instruction {
+                let count = i32::from(count);
+                if issued == 0 && !header && (2..=DISPATCH_WIDTH as i32).contains(&count) {
+                    self.execute_issued(instruction);
+                    state.remaining = count as u32;
+                    header = true;
+                    continue;
+                }
+            }
+            let info = Self::issue_info(instruction);
+            if info.reads & state.loaded != 0 {
+                if issued == 0 {
+                    // Load-use: this cycle is the bubble.
+                    state.stats.stall_cycles += 1;
+                    state.loaded = 0;
+                    return;
+                }
+                break;
+            }
+            if issued > 0
+                && (!info.groupable
+                    || info.reads & written != 0
+                    || info.writes & written != 0
+                    || (info.memory && memory)
+                    || (info.extra > 0 && multiply))
+            {
+                break;
+            }
+
+            let before = self.pc;
+            let size = match self.instr_mode {
+                InstructionMode::Normal => INSN_SIZE,
+                InstructionMode::Short => SHORT_INSN_SIZE,
+            };
+            self.execute_issued(instruction);
+            issued += 1;
+            written |= info.writes;
+            if info.load {
+                loaded |= info.writes;
+            }
+            memory |= info.memory;
+            multiply |= info.extra > 0;
+            state.stall += info.extra;
+            state.remaining = state.remaining.saturating_sub(1);
+
+            let redirected = self.pc != before.wrapping_add(size);
+            let predicted = matches!(
+                instruction,
+                PendingInstruction::Normal(
+                    Instruction::Beq { offset, .. } | Instruction::Bne { offset, .. }
+                ) if offset < 0
+            );
+            let conditional = matches!(
+                instruction,
+                PendingInstruction::Normal(Instruction::Beq { .. } | Instruction::Bne { .. })
+            );
+            if (conditional && redirected != predicted) || (!conditional && redirected) {
+                state.stall += REDIRECT_PENALTY;
+            }
+            if redirected || conditional || !info.groupable {
+                if redirected || conditional {
+                    state.remaining = 0;
+                }
+                break;
+            }
+            if state.remaining == 0 {
+                break;
+            }
+        }
+        state.loaded = loaded;
+        if issued > 0 {
+            state.stats.issue_cycles += 1;
+            state.stats.grouped_cycles += u64::from(issued > 1);
+            state.stats.splits += u64::from(header && state.remaining > 0);
+        }
+        if self.running {
+            self.state = CpuState::Fetch;
+            if self.accept_pending_irq() {
+                state.remaining = 0;
+            }
+        } else {
+            self.state = CpuState::Halt;
+            state.remaining = 0;
+            state.stall = 0;
+        }
+    }
+
+    /// Execute one instruction of an issue cycle; IRQs wait for its end.
+    fn execute_issued(&mut self, instruction: PendingInstruction) {
+        self.instruction = Some(instruction);
+        self.defer_register_sync = true;
+        self.commit_pending();
+        self.defer_register_sync = false;
+        self.instruction = None;
+    }
+
+    /// Register and resource use for the grouping rules. Instructions that
+    /// cannot be grouped read "everything", so a preceding load stalls them.
+    fn issue_info(instruction: PendingInstruction) -> IssueInfo {
+        use Instruction as I;
+        let bit = |register: u8| (1u32 << register) & !1;
+        let mut info = IssueInfo {
+            reads: 0,
+            writes: 0,
+            memory: false,
+            extra: Self::latency(instruction) - 1,
+            load: Self::is_load(instruction),
+            groupable: true,
+        };
+        let PendingInstruction::Normal(instruction) = instruction else {
+            info.reads = u32::MAX & !1;
+            info.groupable = false;
+            return info;
+        };
+        match instruction {
+            I::Nop => {}
+            I::Ld { rd, base, .. } | I::Ldb { rd, base, .. } | I::Ldh { rd, base, .. } => {
+                info.reads = bit(base);
+                info.writes = bit(rd);
+                info.memory = true;
+            }
+            I::St { rd, base, .. } | I::Stb { rd, base, .. } | I::Sth { rd, base, .. } => {
+                info.reads = bit(base) | bit(rd);
+                info.memory = true;
+            }
+            I::Add { rd, rs1, rs2 }
+            | I::Sub { rd, rs1, rs2 }
+            | I::Slt { rd, rs1, rs2 }
+            | I::Sltu { rd, rs1, rs2 }
+            | I::And { rd, rs1, rs2 }
+            | I::Or { rd, rs1, rs2 }
+            | I::Xor { rd, rs1, rs2 }
+            | I::Sll { rd, rs1, rs2 }
+            | I::Srl { rd, rs1, rs2 }
+            | I::Sla { rd, rs1, rs2 }
+            | I::Sra { rd, rs1, rs2 }
+            | I::Mul { rd, rs1, rs2 }
+            | I::Mulh { rd, rs1, rs2 }
+            | I::Div { rd, rs1, rs2 }
+            | I::Divu { rd, rs1, rs2 }
+            | I::Mod { rd, rs1, rs2 } => {
+                info.reads = bit(rs1) | bit(rs2);
+                info.writes = bit(rd);
+            }
+            I::Addi { rd, rs1, .. } => {
+                info.reads = bit(rs1);
+                info.writes = bit(rd);
+            }
+            I::Ldil { rd, .. } | I::Ldih { rd, .. } => {
+                info.reads = bit(rd);
+                info.writes = bit(rd);
+            }
+            I::Beq { rs1, rs2, .. } | I::Bne { rs1, rs2, .. } => info.reads = bit(rs1) | bit(rs2),
+            I::Jmp { .. } => {}
+            I::Jal { .. } => info.writes = bit(REG_LR as u8),
+            I::Jr { rd } => info.reads = bit(rd),
+            I::Jalr { rd } => {
+                info.reads = bit(rd);
+                info.writes = bit(REG_LR as u8);
+            }
+            // They name no register, so no load-use stall before them.
+            I::Halt | I::Dis { .. } => info.groupable = false,
+            _ => {
+                info.reads = u32::MAX & !1;
+                info.groupable = false;
+            }
+        }
+        info
+    }
+
+    /// Counters of the `dispatch` CPU; `None` for every other kind.
+    pub fn dispatch_stats(&self) -> Option<DispatchStats> {
+        self.dispatch.as_ref().map(|state| state.stats)
     }
 
     // Shared by the interpreter and native blocks. Strict ordering is devices/DMA,
@@ -1415,6 +1635,7 @@ impl Cpu {
                     .map_or(Instruction::Unknown(raw), Instruction::Atomic),
             },
             0x3E => Instruction::Cpuid,
+            DIS_OPCODE => Instruction::Dis { count: imm16 },
             0x3F => Instruction::Halt,
             0x20 => Instruction::Iret,
             _ => Instruction::Unknown(raw),
@@ -1482,6 +1703,7 @@ impl Cpu {
             Instruction::Jalr { rd } => format!("JALR R{}", rd),
             Instruction::Jalrs { rd } => format!("JALRS R{}", rd),
             Instruction::Cpuid => "CPUID".to_string(),
+            Instruction::Dis { count } => format!("DIS {count}"),
             Instruction::Halt => "HALT".to_string(),
             Instruction::Iret => "IRET".to_string(),
             Instruction::Syscall { imm } => format_syscall(imm),
@@ -1798,7 +2020,16 @@ impl Cpu {
             }
             Instruction::Cpuid => {
                 self.write_gpr(REG_CPUID, CPU_ID);
-                self.write_gpr(REG_FEATURES, CPU_FEATURES);
+                let (features, width) = match self.dispatch {
+                    Some(_) => (CPU_FEATURES | EXT_D, DISPATCH_WIDTH),
+                    None => (CPU_FEATURES, 0),
+                };
+                self.write_gpr(REG_FEATURES, features);
+                self.write_gpr(REG_DISPATCH_WIDTH, width);
+            }
+            // Grouping is decided at issue (`tick_dispatch`); executing DIS
+            // itself does nothing.
+            Instruction::Dis { .. } => {
             }
             Instruction::Halt => {
                 self.bus.flush_relaxed_devices();
@@ -2043,7 +2274,11 @@ impl Cpu {
             }
         }
         let start = self.cycles;
-        while self.running && (self.cycles == start || self.state != CpuState::Fetch) {
+        while self.running
+            && (self.cycles == start
+                || self.state != CpuState::Fetch
+                || self.dispatch.as_ref().is_some_and(|state| state.stall > 0))
+        {
             self.tick();
         }
         // Complete one full instruction, returning when its commit returns the FSM to FETCH.
@@ -2210,6 +2445,7 @@ impl Cpu {
         while self.cycles < end_cycles {
             if !PROFILE
                 && self.spin.enabled
+                && self.dispatch.is_none()
                 && self.running
                 && self.state == CpuState::Fetch
                 && self.skip_spin(end_cycles)

@@ -1,7 +1,11 @@
 # SRC32 Specification
-Revision 3.6 (2026-12-10)
+Revision 3.7 (2026-12-12)
 
 # Changelog
+- 3.7 (2026-12-12): Added the experimental Extension D (dispatch, `DIS imm16`,
+  opcode `0x26`; see `doc/spec_CPU_dispatch.md`). CPUID bit 12. `CPUID` now also
+  writes R3 (execution units; `0` without Extension D). Every CPU kind executes
+  `DIS` as `NOP` except the `dispatch` CPU, which groups instructions.
 - 3.6 (2026-12-10): Implemented Extension a (§4.9) in every CPU kind and fixed its
   cycle counts. CPUID bit 11; scalar/cached/JIT report `0xB7F`, pipeline `0xFFF`.
 - 3.5 (2026-12-10): Defined Extension a (atomic instructions and `FENCE`, §4.9). Not implemented yet;
@@ -386,6 +390,7 @@ Bit positions:
 - `0x0A (imm)`: `JAL off16`: Jump and link: `R31 <- PC + 4`, then `PC <- PC + 4 + sign_extend(off16)`
 - `0x0B (reg)`: `JR rd`: Jump to address in `rd`: `PC <- R[rd]`
 - `0x21 (reg)`: `JALR rd`: Jump and link register: `R31 <- PC + 4`, then `PC <- R[rd]`
+- `0x26 (imm)`: `DIS imm16`: Extension D grouping hint; `NOP` without Extension D (`doc/spec_CPU_dispatch.md`)
 - `0x39 (ext)`: reserved for `EXTR` encoding (Extension Register mode)
 - `0x3A (ext)`: reserved for `EXTI` encoding (Extension Immediate mode)
 - `0x3B (ext)`: reserved for `EXTM` encoding (Extension Memory mode)
@@ -415,6 +420,9 @@ Bit positions:
   - Bit 9: Extension V (virtual memory; see `doc/spec_CPU_vm.md`)
   - Bit 10: Extension C (L1 cache; pipeline CPU only; see `doc/spec_CPU_cache.md`)
   - Bit 11: Extension a (atomic instructions; §4.9)
+  - Bit 12: Extension D (dispatch; `dispatch` CPU only; see `doc/spec_CPU_dispatch.md`)
+- `CPUID` also writes `R3 <-` the maximum number of execution units of
+  Extension D, or `0` without it. R1, R2 and R3 are all overwritten.
 
 The current CPU implements Base and Extensions A, L, M, S, I, F, P, V and a. It reports
 `CPU_FEATURES = 0x00000B7F` (pipeline, with Extensions p and C: `0x00000FFF`).

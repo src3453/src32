@@ -98,6 +98,10 @@ def test_disassembler_names_extension_p_operands():
     assert "MTSR RGN1_END, R2" in text
 
 
+def test_dis_encodes_a_signed_imm16():
+    assert assemble_hex("DIS 2\nDIS -1\nDIS 32767") == "980000029800ffff98007fff"
+
+
 def test_ldih_and_ldil_encode_16_bit_immediates():
     assert assemble_hex("LDIH R1, 0x000F\nLDIL R1, 0xFFFC") == "f420000ff020fffc"
 

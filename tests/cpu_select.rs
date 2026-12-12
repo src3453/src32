@@ -148,7 +148,7 @@ fn run_guest(kind: CpuKind) -> [u32; 32] {
     let mut image = Vec::new();
     image.extend_from_slice(&encode_i(0x04, 1, 0, 10));
     image.extend_from_slice(&encode_i(0x04, 2, 0, 20));
-    image.extend_from_slice(&encode_r(0x03, 3, 1, 2));
+    image.extend_from_slice(&encode_r(0x03, 4, 1, 2)); // CPUID overwrites R1..R3
     image.extend_from_slice(&encode_r(0x3E, 0, 0, 0)); // CPUID
     image.extend_from_slice(&encode_r(0x3F, 0, 0, 0)); // HALT
     cpu.load_program(0, &image);
@@ -275,9 +275,9 @@ fn any_cpu_runs_the_same_program_on_scalar_cached_and_pipeline_modes() {
     let scalar = run_guest(CpuKind::Scalar);
     let cached = run_guest(CpuKind::Cached);
     let pipelined = run_guest(CpuKind::Pipelined);
-    assert_eq!(scalar[3], 30);
-    assert_eq!(cached[3], 30);
-    assert_eq!(pipelined[3], 30);
+    assert_eq!(scalar[4], 30);
+    assert_eq!(cached[4], 30);
+    assert_eq!(pipelined[4], 30);
     assert_eq!(scalar[2], 0xB7F);
     assert_eq!(cached[2], scalar[2]);
     assert_eq!(pipelined[2], 0xB7F | 0x80 | 0x400);

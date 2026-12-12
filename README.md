@@ -71,7 +71,7 @@ cargo run --release --bin cpt32 -- path/to/program.bin --cpu-execution cycle-ind
 cargo run --release --bin cpt32 -- path/to/program.bin --profile-cpu
 ```
 
-エミュレーターは既定でパイプライン CPU（Extension p）で起動します。参照用のスカラー CPU は `--cpu scalar`、Cached Interpreter は `--cpu cached` で選択します。`--cpu pipeline` でパイプラインを明示できます。`config.yaml` の `cpu.microarchitecture` でも指定でき、CLI が優先されます。
+エミュレーターは既定でパイプライン CPU（Extension p）で起動します。参照用のスカラー CPU は `--cpu scalar`、Cached Interpreter は `--cpu cached` で選択します。`--cpu pipeline` でパイプラインを明示できます。`--cpu dispatch` は拡張 D（`DIS` による同時発行、[仕様](doc/spec_CPU_dispatch.md)）のサイクル数を測る実験用 CPU です。`config.yaml` の `cpu.microarchitecture` でも指定でき、CLI が優先されます。
 
 実験的な高速モードは `cargo run --release --bin cpt32 -- dos.wax --cpu cached-relaxed` で試せます。YAML では `cpu.microarchitecture: cached-relaxed` を指定します。Cached の命令実行を使い、待機中のデバイス更新・入力IRQ確認を最大256サイクル単位にまとめます。タイミング依存デバイス（DMAC・IDC・IRQC・PeCなど）へのアクセス、タイマーIRQ期限、HALT／IRET、`run` の終了で同期し（RAM・VRAM・VDP・SGUなどタイミング非依存デバイスへのアクセスでは同期しない）、DMA／IDC転送中や拡張カードがある場合は毎サイクル処理に戻します。JITも同じ待機デバイス一括処理を使用します。入力IRQの観測時刻と一部のバス調停状態は通常の Cached と異なるため、厳密なタイミング検証には通常モードを使ってください。VSync／IRQ0は引き続きホストのフレームループから発生します。`--profile-cpu` とデバッグの単命令実行では通常の毎サイクル処理に戻るため、速度比較は profiler 無効で行います。既定は引き続き Pipeline です。
 
