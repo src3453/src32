@@ -38,6 +38,7 @@
 #define ADV_EV_NVL_CLEAR 9
 #define ADV_EV_END 10
 #define ADV_EV_ERROR 11    /* vm->err */
+#define ADV_EV_MUSIC 12    /* a = SGUB path (string offset), -1 = stop */
 
 #define ADV_TR_NONE 0
 #define ADV_TR_FADE 1
@@ -148,6 +149,8 @@ int32_t adv_vm_jump(adv_vm *vm, const char *label);
 int32_t adv_find_label(const adv_script *sc, const char *s);
 int32_t adv_find_var(const adv_script *sc, const char *s);
 int32_t adv_find_image(const adv_script *sc, const char *s);
+/* 1 when some `play music` of the script names the string at this offset (checks a save). */
+int32_t adv_is_music(const adv_script *sc, int32_t path);
 /* The text at string offset str with [name] replaced by the variable's value ("[[" is "["), cut to
  * cap - 1 bytes on a UTF-8 boundary. Returns the length. */
 uint32_t adv_format(const adv_vm *vm, int32_t str, char *out, uint32_t cap);

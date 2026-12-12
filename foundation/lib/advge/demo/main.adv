@@ -14,6 +14,7 @@ default visits = 0
 
 label start:
     scene bg sky with fade
+    play music "theme.sgub"
     "ここは advge のサンプルです。"
     "Enter・スペース・クリックで進み、Esc か右クリックでメニューを開きます。"
     show mio smile at left with fade
@@ -57,6 +58,7 @@ label room:
     pause
     nvl clear
     "おしまい。"
+    stop music
     mode adv
     window hide
     pause 60

@@ -425,7 +425,7 @@ src32_testbench /absolute/path/target/foundation-wax/test.wax 42 --cpu pipeline 
 
 `libobj`（Wavefront OBJ/MTL の読み込み、[API の libobj](../doc/spec_Foundation_API.md)、[`lib/obj`](lib/obj)）は `/lib/obj.1.wal` です。OBJ ビュアー `objview` は libobj、libstb の stb_image、`/dev/vpu` を使います（[実行例](../examples/foundation-objview/README.md)）。
 
-`advge [-c] [-n] game.adv|directory` はノベルゲーム（ADV/NVL）エンジンです（[仕様](../doc/spec_Foundation_advge.md)）。DSL の翻訳器・VM・描画は `libadvge`（`/lib/advge.1.wal`、[`lib/advge`](lib/advge)）にあり、libgui を内蔵して UI を SGC の INDEX8 面へ、画像を `/dev/fb0` の 640×480 INDEX8 面へ DMAC の POOL 転送で描きます。サンプルは `/usr/share/advge/demo`（`advge /usr/share/advge/demo`）、画像の変換はホストの [`tools/advge/aimg.py`](../tools/advge/aimg.py) です。
+`advge [-c] [-n] game.adv|directory` はノベルゲーム（ADV/NVL）エンジンです（[仕様](../doc/spec_Foundation_advge.md)）。DSL の翻訳器・VM・描画は `libadvge`（`/lib/advge.1.wal`、[`lib/advge`](lib/advge)）にあり、libgui を内蔵して UI を SGC の INDEX8 面へ、画像を `/dev/fb0` の 640×480 INDEX8 面へ DMAC の POOL 転送で描きます。台本の `play music "x.sgub"` は `sgubplay -b` を子プロセスにして BGM を流します。`python foundation/run.py --game DIR` は、そのゲームだけを起動する最小構成（必要なプログラムとドライバだけ）のイメージを作ります（仕様 §13）。サンプルは `/usr/share/advge/demo`（`advge /usr/share/advge/demo`）、画像の変換はホストの [`tools/advge/aimg.py`](../tools/advge/aimg.py) です。
 
 ### 圧縮ライブラリ共通 API「conde」
 

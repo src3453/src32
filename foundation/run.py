@@ -86,6 +86,8 @@ def main():
                         metavar="DIR", help="Lua 5.5 source tree (the directory with src/lua.h)")
     parser.add_argument("--newlib-source", type=Path, default=os.environ.get("SRC32_NEWLIB_SOURCE"),
                         metavar="DIR", help="Newlib source tree (e.g. newlib-4.4.0.20231231)")
+    parser.add_argument("--game", type=Path, metavar="DIR",
+                        help="build and run a minimal image that starts the advge game in DIR (boot/build.py --game)")
     parser.add_argument("--ram-mib", type=int, default=16, help="Main RAM in MiB (default: 16)")
     parser.add_argument("--disk-blocks", type=int, help="boot disk size in 512-byte blocks (default: 32768, or 16384 without cc)")
     parser.add_argument("--jit", action="store_true",
@@ -101,7 +103,9 @@ def main():
     if args.lua and not (args.lua_source and args.newlib_source):
         parser.error("--lua needs --lua-source and --newlib-source (or SRC32_LUA_SOURCE and SRC32_NEWLIB_SOURCE)")
 
-    output = ROOT / "target/foundation-boot"
+    if args.game and args.lua:
+        parser.error("--lua has no shell to run in a --game image")
+    output = ROOT / ("target/foundation-game" if args.game else "target/foundation-boot")
     runtime = output / "run"
     temporary = output / "tmp"
     runtime.mkdir(parents=True, exist_ok=True)
@@ -120,6 +124,8 @@ def main():
         if cache_dir.is_symlink() or (os.name == "posix" and cache_dir.stat().st_uid != os.getuid()):
             parser.error(f"unsafe default cache directory: {cache_dir}")
         command += ["--cache-dir", str(cache_dir)]
+    if args.game:
+        command += ["--game", str(args.game.resolve())]
     if args.root:
         command += ["--root", str(args.root.resolve())]
     for directory in args.bin_dir:

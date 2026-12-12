@@ -95,6 +95,7 @@ label start:
 | `scene IMAGE [with fade\|none]` / `scene black` / `scene` | 背景を替え、立ち絵を全部消す |
 | `show IMAGE [at left\|center\|right] [with fade]` | 立ち絵を出す（下端揃え。位置を省くと今の位置か中央） |
 | `hide TAG [with fade]` | 立ち絵を消す |
+| `play music "bgm.sgub"` / `stop music` | BGM の再生と停止（§6.1）。パスは `main.adv` のディレクトリから |
 | `jump L` / `call L` / `return` / `end` | 移動、サブルーチン呼び出しと戻り（呼び出し 32 段まで）、終了（タイトルへ） |
 | `pause [式]` | 式のフレーム数（60/秒）待つ。省くとプレイヤーが進めるまで |
 | `window show` / `window hide` | メッセージ窓の表示 |
@@ -127,6 +128,7 @@ label start:
 | `ADV_EV_SCENE` / `SHOW` / `HIDE` | 画像、トランジション、位置／タグ |
 | `ADV_EV_PAUSE` | フレーム数（-1 は入力待ち） |
 | `ADV_EV_WINDOW` / `MODE` / `NVL_CLEAR` | 窓・モード |
+| `ADV_EV_MUSIC` | a BGM のパス（文字列、-1 は停止） |
 | `ADV_EV_END` | 終了 |
 | `ADV_EV_ERROR` | `vm->err` に行と文言 |
 
@@ -147,12 +149,22 @@ label start:
 
 ゲームメニューは「セーブ／ロード／タイトルへ／ゲーム終了／もどる」、タイトルは「はじめから／つづきから／おわる」です。`image title = "..."` があればタイトルの背景になります。`-n` はタイトルを出さずに始めます。
 
+### 6.1 音楽
+
+BGM は SGUB（[SGUB](spec_SGUB.md) v1〜v4、[sgubplay](spec_Foundation_sgubplay.md) が再生できる範囲）です。エンジンは `/bin/sgubplay.wax -b FILE` を子プロセスとして起動し、停止・曲の変更・タイトルへ戻る・終了のときに kill して終了を待ちます（`/dev/sgu` は排他で、閉じると両 SGU が無音になります）。
+
+- 再生中の曲と同じ `play music` は何もせず、曲は続きます。
+- ループは SGUB のリピートフラグで決まります。ループしない曲は終わると無音になります。
+- ファイルがない・SGUB でない・`sgubplay` を起動できないときは実行時エラー `cannot play music` です。ヘッダより後が壊れた曲は、プレイヤーがエラーを出して終わり、ゲームは無音で続きます。
+- `/dev/sgu` を開くと全チャンネルが停止状態になります。波形テーブルのチャンネルも、曲が `PCM_CONTROL`（0x19）の bit0 に 1 を書くまで鳴りません。
+
 ## 7. セーブ形式（big-endian）
 
 ```
-"ADVG" u32 version=1
+"ADVG" u32 version=2
 char snippet[64]           スロット一覧に出す最後の台詞
 i32 bg, u32 (window<<8 | mode), u32 nspr, (i32 tag, i32 image, i32 pos) × nspr
+i32 music                   BGM のパスの文字列オフセット（-1 なし。version 1 にはない）
 -- VM --
 "ADVS" u32 version=1, u32 checksum (main.adv の FNV-1a), i32 pc, u32 rng,
 u32 sp, i32 calls[sp],
@@ -199,5 +211,26 @@ ADV と同じ DSL・VM・セーブの上に、マップとイベントを足し�
 
 ## 12. 今後
 
-- ディゾルブなどフェード以外のトランジション、SGU による BGM と効果音、バックログ、既読スキップ、複数ファイルの台本（`include`）。
+- ディゾルブなどフェード以外のトランジション、効果音（`sgubplay` は両 SGU を占有するので、別の仕組みが必要）、タイトル画面の BGM、バックログ、既読スキップ、複数ファイルの台本（`include`）。
 - FPGA（Tang）には SGC と BitBlt がないので未対応。
+
+## 13. 単体ゲームイメージ
+
+`boot/build.py --game DIR` は、DIR（`main.adv` を含む）のゲームだけを動かす最小の Foundation を作ります。
+
+```powershell
+python foundation/run.py --game path/to/game [--disk] [--build-only]
+```
+
+```powershell
+python foundation/boot/build.py OUT --game path/to/game
+```
+
+| 含むもの | 内容 |
+|---|---|
+| モジュール | console（全角フォントなし、`FND_CON_NARROW`）、disk、fs、init |
+| `/bin`・`/lib` | `advge.wax`、`sgubplay.wax`、`fnd.1.wal`、`advge.1.wal` |
+| ゲーム | DIR を `/game` に（`*.sav` は除く）。`--root` のファイルも加わる |
+| カーネル | UART/SLINK・CNET・VPU・PeC ストリーム（trng、prng、uart0）のドライバを除き、`kernel/minimal.c` が代わりに `FND_E_UNSUPPORTED` を返す |
+
+init はシェルの代わりに `advge /game` を起動し、終わると起動し直します（「おわる」はタイトルに戻るのと同じ見え方になります）。失敗で終わったときは、エラーを 5 秒残してから起動し直します。出力は通常のビルドと同じ `foundation.wax`（直接ロード）と `foundation.img`（BIOS から起動）です。ディスクは 8 MiB が既定で、大きいゲームは `--disk-blocks` で広げます。SGC がない Tang Console は対象外です。

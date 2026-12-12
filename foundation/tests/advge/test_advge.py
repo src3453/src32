@@ -4,6 +4,7 @@ Run python -m unittest discover -s foundation/tests/advge -v. The host tests nee
 guest tests need src32_testbench and Clang (see tests/shell). The screen is read with --expect-pixel
 (ADVGE_DUMP=<path>.ppm writes the frame buffer instead of checking it).
 """
+import array
 import importlib.util
 import os
 from pathlib import Path
@@ -19,6 +20,9 @@ sys.path.insert(0, str(HERE.parent / 'shell'))
 _spec = importlib.util.spec_from_file_location('aimg', ROOT / 'tools/advge/aimg.py')
 aimg = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(aimg)
+_demo_spec = importlib.util.spec_from_file_location('advge_demo', ROOT / 'foundation/lib/advge/demo/make_demo.py')
+demo = importlib.util.module_from_spec(_demo_spec)
+_demo_spec.loader.exec_module(demo)
 
 ENTER, ESC, DOWN = 0x28, 0x29, 0x51
 WINDOW, HOT, BUTTON = 0x101840, 0x5068C8, 0x28346E
@@ -146,8 +150,15 @@ class HostTests(unittest.TestCase):
     def test_return_from_the_outermost_label_ends(self):
         self.assertEqual(self.run_script('label start:\n    return\n    "never"\n'), ['end'])
 
+    def test_music_statements(self):
+        out = self.run_script('label start:\n    play music "bgm/a.sgub"\n    stop music\n    "a"\n')
+        self.assertEqual(out, ['music bgm/a.sgub', 'music stop', 'say -: a', 'end'])
+
     def test_compile_errors_name_the_line(self):
         cases = [
+            ('label start:\n    play "a.sgub"\n', 'error 2: play music "file.sgub"'),
+            ('label start:\n    play music a\n', 'error 2: play music "file.sgub"'),
+            ('label start:\n    stop\n', 'error 2: stop music'),
             ('label start:\n    "a"\n    bogus "b"\n', 'error 3: unknown statement: bogus'),
             ('label start:\n    jump nowhere\n', 'error 2: unknown label: nowhere'),
             ('label start:\n    show ghost\n', 'error 2: unknown image: ghost'),
@@ -215,6 +226,20 @@ def solid(width, height, color):
     return aimg.encode(width, height, bytes((aimg.index(*color),)) * (width * height))
 
 
+def peak(audio, first, last):
+    """The largest sample of the frames first..last-1 (800 stereo frames each at 48 kHz)."""
+    return max(map(abs, audio[first * 1600:last * 1600]), default=0)
+
+
+MUSIC_GAME = '''\
+label start:
+    play music "theme.sgub"
+    "one"
+    stop music
+    "two"
+'''
+
+
 def ring(size, color):
     """A square with a transparent middle."""
     c = aimg.index(*color)
@@ -260,13 +285,16 @@ class GuestTests(unittest.TestCase):
         volume.put('/game/b.aim', solid(640, 480, BLUE))
         volume.put('/game/dot.aim', ring(100, GREEN))
         volume.put('/game/bad.adv', 'label start:\n    "a"\n    show nobody\n'.encode('utf-8'))
+        volume.put('/game/theme.sgub', demo.theme())
+        volume.put('/game/music.adv', MUSIC_GAME.encode('utf-8'))
+        volume.put('/game/nomusic.adv', 'label start:\n    play music "none.sgub"\n'.encode('utf-8'))
         cls.disk = bytes(volume.img)
 
     @classmethod
     def tearDownClass(cls):
         cls.test_shell.ShellTests.tearDownClass.__func__(cls)
 
-    def run_guest(self, command, frames, keys=(), pixels=()):
+    def run_guest(self, command, frames, keys=(), pixels=(), audio=False):
         GuestTests.runs = getattr(GuestTests, 'runs', 0) + 1
         run = self.work / f"{self.id().split('.')[-1]}-{GuestTests.runs}"
         run.mkdir()
@@ -284,9 +312,17 @@ class GuestTests(unittest.TestCase):
             args += ['--dump-framebuffer', dump]
         for x, y, color in ([] if dump else pixels):
             args += ['--expect-pixel', f'{x}:{y}={color:#x}']
+        if audio:
+            # the music scripts show no background, which the testbench's render check would reject
+            args += ['--dump-audio', 'audio.raw', '--skip-render-checks']
         result = subprocess.run(args, cwd=run, capture_output=True, text=True, encoding='utf-8',
                                 errors='replace', timeout=600)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        if audio:  # stereo PCM16 LE
+            samples = array.array('h', (run / 'audio.raw').read_bytes())
+            if sys.byteorder == 'big':
+                samples.byteswap()
+            return samples
         return result.stdout
 
     def test_check_reports_the_demo_and_errors(self):
@@ -313,6 +349,31 @@ class GuestTests(unittest.TestCase):
                        pixels=[(5, 5, rgb(BLUE)), (300, 450, WINDOW), (5, 385, rgb(BLUE))] +
                        glyph_points('d', 36, 352, 0xFFFFFF, WINDOW) + glyph_points('2', 76, 352, 0xFFFFFF, WINDOW))
 
+    def test_music_plays_stops_and_ends_with_the_title(self):
+        # the first line waits with the music on; Enter goes past `stop music`
+        audio = self.run_guest('advge -n /game/music.adv', 400, audio=True)
+        self.assertGreater(peak(audio, 350, 400), 500)
+        audio = self.run_guest('advge -n /game/music.adv', 500, keys=[(380, ENTER)], audio=True)
+        self.assertGreater(peak(audio, 300, 380), 500)
+        self.assertEqual(peak(audio, 450, 500), 0)
+        # Esc, "タイトルへ" (Down Down Enter): the title is silent
+        audio = self.run_guest('advge /game/music.adv', 600, audio=True,
+                               keys=[(150, ENTER), (350, ESC), (370, DOWN), (385, DOWN), (400, ENTER)])
+        self.assertGreater(peak(audio, 250, 350), 500)
+        self.assertEqual(peak(audio, 500, 600), 0)
+
+    def test_load_restarts_the_saved_music(self):
+        # save at "one", back to the title, つづきから, slot 1
+        keys = [(150, ENTER), (300, ESC), (320, ENTER), (350, ENTER), (380, ESC), (400, DOWN), (415, DOWN),
+                (430, ENTER), (480, DOWN), (495, ENTER), (530, ENTER)]
+        audio = self.run_guest('advge /game/music.adv', 800, keys=keys, audio=True)
+        self.assertEqual(peak(audio, 460, 525), 0)
+        self.assertGreater(peak(audio, 700, 800), 500)
+
+    def test_missing_music_is_a_script_error(self):
+        out = self.run_guest('advge -n /game/nomusic.adv', 400, keys=[(300, ENTER)])
+        self.assertIn('advge: /game/nomusic.adv:2: cannot play music: none.sgub', out)
+
     def test_save_and_load_through_the_menus(self):
         # pick "two", save in slot 1 (Esc, Enter, Enter), close (Esc), back to the title (Down Down Enter),
         # then つづきから (Down Enter) and slot 1 (Enter): the saved scene b comes back
@@ -322,6 +383,38 @@ class GuestTests(unittest.TestCase):
         self.run_guest('advge /game', 380, keys=keys, pixels=[(5, 5, 0), (210, 222, HOT)])  # the title again
         self.run_guest('advge /game', 520, keys=keys, pixels=[(5, 5, rgb(BLUE)), (300, 450, WINDOW)] +
                        glyph_points('d', 36, 352, 0xFFFFFF, WINDOW))
+
+
+class GameImageTests(unittest.TestCase):
+    """boot/build.py --game: the minimal kernel boots straight into the game."""
+
+    def test_the_minimal_image_runs_the_game(self):
+        harness = Path(os.environ.get('SRC32_TESTBENCH') or ROOT / 'target/release/src32_testbench')
+        if os.name == 'nt' and not harness.suffix:
+            harness = harness.with_suffix('.exe')
+        if not harness.is_file():
+            raise unittest.SkipTest('src32_testbench required')
+        with tempfile.TemporaryDirectory(prefix='advge-game-', ignore_cleanup_errors=True) as temp:
+            work = Path(temp)
+            game = demo.build(work / 'game')
+            command = [sys.executable, str(ROOT / 'foundation/boot/build.py'), str(work / 'out'), '--game', str(game)]
+            if os.environ.get('CLANG'):
+                command += ['--clang', os.environ['CLANG']]
+            built = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                                   timeout=900)
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+            (work / 'config.yaml').write_text(
+                'memory:\n  ram_mib: 16\n  vram_mib: 8\n'
+                'disk:\n  - slot: 0\n    type: hdd\n    image: out/foundation.img\n    read_only: false\n',
+                encoding='utf-8')
+            result = subprocess.run(
+                [str(harness), str(work / 'out/foundation.wax'), '42', '--frames', '600', '--allow-running',
+                 '--cpu', os.environ.get('FOUNDATION_TEST_CPU', 'cached'), '--key', '200:0x28:1', '--key', '202:0x28:0',
+                 '--dump-audio', 'audio.raw', '--expect-pixel', f'300:450={WINDOW:#x}'],
+                cwd=work, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=600)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            audio = array.array('h', (work / 'audio.raw').read_bytes())
+            self.assertGreater(peak(audio, 500, 600), 500)
 
 
 if __name__ == '__main__':

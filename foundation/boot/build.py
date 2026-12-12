@@ -2,6 +2,13 @@
 
     python foundation/boot/build.py OUT [--clang PATH] [-O0|-O1|-O2] [--stop-ticks N]
                                         [--root DIR] [--bin-dir DIR ...] [--disk-blocks N]
+                                        [--game DIR]
+
+--game DIR builds a single game image instead: a minimal kernel (without the
+UART/SLINK, CNET, VPU and PeC stream drivers), the console, disk, fs and init
+services, /bin/advge.wax and /bin/sgubplay.wax, /lib/fnd.1.wal and
+/lib/advge.1.wal, and DIR as /game. init starts `advge /game` in place of the
+shell (doc/spec_Foundation_advge.md §13).
 
 The programs (doc/spec_Foundation.md §5.2). Every one is a WAX v4 (driver
 --wax4, doc/spec_WAX_v4.md), which is position independent: the kernel loads it
@@ -85,6 +92,11 @@ MODE_EXEC = 0x003D  # owner RWX, other RX (doc/spec_FS2.md §8): /bin and /lib
 
 COMMANDS = ["cat", "clear", "color", "cp", "diskinfo", "echo", "free", "hex", "keymap", "ls", "mkdir", "mode", "mv", "ps", "pwd", "rm", "rmdir", "sysinfo", "top",
             "tree", "uname", "tinybasic", "pika", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "http", "browse", "netfs", "desktop", "calc", "about", "terminal", "files", "waxinfo", "objview", "edit", "disasm", "hexdump", "more", "less", "advge"]
+# --game: what a single advge game needs, and the kernel files it leaves out (kernel/minimal.c stands in).
+GAME_COMMANDS = ["sgubplay", "advge"]
+GAME_LIBS = ["advge"]
+GAME_SERVICES = ["console", "disk", "fs", "init"]
+GAME_UNUSED_KERNEL = {"slink.c", "cnet.c", "cnet_soft.c", "vpu.c", "pec.c"}
 # The C development tools (doc/spec_Foundation_cc.md), built by their own
 # scripts: cc (lib/cc/build.py, with /usr/sdk) and asm (tools/solc-rs, which
 # needs the Rust toolchain; skipped with a message without it).
@@ -297,6 +309,8 @@ def main(argv=None):
                              "fnd is always built. Available: " + ", ".join(LIBS))
     parser.add_argument("--disk-blocks", type=int,
                         help=f"disk size in blocks (default {DISK_BLOCKS}; {TOOLCHAIN_DISK_BLOCKS} with cc)")
+    parser.add_argument("--game", type=Path, metavar="DIR",
+                        help="build a minimal image that runs the advge game in DIR (with main.adv)")
     level = parser.add_mutually_exclusive_group()
     for n in range(3):
         level.add_argument(f"-O{n}", dest="optimization", action="store_const", const=f"-O{n}")
@@ -307,6 +321,14 @@ def main(argv=None):
         parser.error('--root-drive microsd requires --platform tang-console')
     if args.console == "uart" and not fpga:
         parser.error("--console uart requires --platform tang-console")
+    if args.game is not None:
+        if fpga:
+            parser.error("--game needs the SGC; the Tang Console does not have it")
+        if args.commands is not None or args.libs is not None or args.bin_dir:
+            parser.error("--game chooses the programs itself: drop --commands, --libs and --bin-dir")
+        if not (args.game / "main.adv").is_file():
+            parser.error(f"--game: {args.game} has no main.adv")
+        args.commands, args.libs = ",".join(GAME_COMMANDS), ",".join(GAME_LIBS)
     commands = parse_selection(parser, "--commands", args.commands, COMMANDS + TOOLCHAIN)
     if fpga and args.commands is None:
         # The RAM disk of the board is loaded over the UART: the C toolchain only on request.
@@ -409,9 +431,13 @@ def main(argv=None):
         # Ignore Extension V and run on physical memory even on a CPU that has it
         # (doc/foundation_vm_plan.md); the tests use this to check both backends.
         kernel_args += ["-D", "FND_MM_NOMMU_ONLY"]
-    image_job = pool.submit(driver, [HERE / "main.c", *KERNEL], out / "foundation.wax", args,
+    kernel_sources = KERNEL
+    if args.game is not None:
+        kernel_sources = [path for path in KERNEL if path.name not in GAME_UNUSED_KERNEL]
+        kernel_sources.append(FOUNDATION / "kernel/minimal.c")
+    image_job = pool.submit(driver, [HERE / "main.c", *kernel_sources], out / "foundation.wax", args,
                             "-D", "FOUNDATION_BOOT_EMBEDDED", *kernel_args)
-    kernel_job = pool.submit(driver, [HERE / "main.c", *KERNEL], out / "kernel.bin", args, *kernel_args)
+    kernel_job = pool.submit(driver, [HERE / "main.c", *kernel_sources], out / "kernel.bin", args, *kernel_args)
 
     # §11: spawned in this order, init last.
     console_sources = [services / "console/main.c", services / "console/con_pcg.c",
@@ -419,6 +445,9 @@ def main(argv=None):
     console_options = []
     if uart_only:
         console_options = ["-D", "FND_CON_UART_ONLY"]
+    elif args.game is not None:
+        console_options = ["-D", "FND_CON_NARROW"]
+        (root / "lib/unifont.lzb").unlink(missing_ok=True)
     elif fpga:
         console_sources.append(services / "console/con_tang.c")
         console_options = ["-D", "FND_CON_TANG", "-I",
@@ -430,33 +459,39 @@ def main(argv=None):
                            "-D", "CON_WIDE_DISK", "-D", "Z7_ST", "-I", str(LZMA_DIR / "vendor"),
                            "-I", str(LZMA_DIR / "compat")]
         wide_font.write_lzma_blocks(root / "lib/unifont.lzb")
+    def service(function, sources, output, *options, **keywords):
+        """Submits a service module; None for one a --game image does not start."""
+        if args.game is not None and output.stem not in GAME_SERVICES:
+            return None
+        return pool.submit(function, sources, output, *options, **keywords)
+
     specs = [
         dict(name="console", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
              grants=console_grants(tang=fpga, uart_only=uart_only),
-             image=pool.submit(static, console_sources,
+             image=service(static, console_sources,
                                out / "console.wax", args, "-I", str(services / "console"),
                                *console_options)),
         dict(name="disk", priority=FND_PRIO_SERVICE, caps=FND_CAP_DISK | FND_CAP_SVC,
-             image=pool.submit(static, [services / "disk/main.c", services / "disk/cache.c"],
+             image=service(static, [services / "disk/main.c", services / "disk/cache.c"],
                                out / "disk.wax", args,
                                *(["-D", "DISK_CACHE_WINDOWS=4u"] if fpga else []))),
         dict(name="fs", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
-             image=pool.submit(static, [*FS, FOUNDATION / "lib/fnd/name.c"], out / "fs.wax", args,
+             image=service(static, [*FS, FOUNDATION / "lib/fnd/name.c"], out / "fs.wax", args,
                                f"-DFS2_FULL_MOUNT_CHECK={FS2_FULL_MOUNT_CHECK}",
                                "-I", str(FOUNDATION / "fs"), stack=FS_STACK)),
         dict(name="pipe", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
-             image=pool.submit(static, [services / "pipe/main.c"], out / "pipe.wax", args)),
+             image=service(static, [services / "pipe/main.c"], out / "pipe.wax", args)),
         # pty (doc/spec_Foundation_API.md §9.10): /dev/ptmx and /dev/pty0../dev/pty7.
         dict(name="pty", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
-             image=pool.submit(static, [services / "pty/main.c"], out / "pty.wax", args)),
+             image=service(static, [services / "pty/main.c"], out / "pty.wax", args)),
         # netfs (doc/spec_NET_FP.md §11): /net over CFP. It links libl3p and libcnet in.
         dict(name="netfs", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
-             image=pool.submit(static, [services / "netfs/main.c", L3P_DIR / "l3p.c", CNET_DIR / "cnet.c"],
+             image=service(static, [services / "netfs/main.c", L3P_DIR / "l3p.c", CNET_DIR / "cnet.c"],
                                out / "netfs.wax", args)),
         # guisrv (doc/spec_Foundation_gui.md §5): the display server. It holds /dev/fb0 only while a window
         # exists. The window surfaces live in the SGC window pool (VRAM).
         dict(name="guisrv", priority=FND_PRIO_SERVICE, caps=FND_CAP_SVC,
-             image=pool.submit(static, [services / "gui/main.c", services / "gui/font.c",
+             image=service(static, [services / "gui/main.c", services / "gui/font.c",
                                         FOUNDATION / "lib/stb/libm.c", FOUNDATION / "lib/stb/libc.c",
                                         FOUNDATION / "lib/stb/rect_pack.c"], out / "guisrv.wax", args,
                                "-I", str(services / "gui"),
@@ -467,13 +502,14 @@ def main(argv=None):
         # slinkfsd (doc/spec_SLINK.md §10): files for a SLINK host; opening dev.slinkfs needs CAP_SVC.
         # Application priority: a transfer keeps it busy, which would starve the shell at SERVICE.
         dict(name="slinkfsd", priority=FND_PRIO_APP, caps=FND_CAP_SVC,
-             image=pool.submit(static, [services / "slinkfsd/main.c", FOUNDATION / "lib/fnd/name.c"],
+             image=service(static, [services / "slinkfsd/main.c", FOUNDATION / "lib/fnd/name.c"],
                                out / "slinkfsd.wax", args, "-I", str(FOUNDATION / "lib/fnd"))),
         dict(name="init", priority=FND_PRIO_SERVICE, caps=0,
-             image=pool.submit(static, [services / "init/main.c", LIBFND_PROC], out / "init.wax", args)),
+             image=service(static, [services / "init/main.c", LIBFND_PROC], out / "init.wax", args,
+                           *(["-D", "FND_INIT_GAME"] if args.game is not None else []))),
     ]
 
-    specs = [spec for spec in specs if spec]  # the optional ones are None when not built
+    specs = [spec for spec in specs if spec and spec["image"]]  # the optional ones are None when not built
 
     fnd = fnd_job.result()
     # /lib/sgc.1.wal: libsgc (lib/sgc, WAL "sgc" 1.0), which imports the fnd WAL built above.
@@ -532,8 +568,8 @@ def main(argv=None):
     advge_spec.loader.exec_module(advge_build)
     advge_job = pool.submit(advge_build.build, out / "advge", fnd, args.clang, args.optimization,
                             run=cached_run) if "advge" in libs else None
-    program_jobs = [pool.submit(program, [FOUNDATION / "shell/shell.c"], root / "bin/shell.wax", args,
-                                "foundation.shell", fnd)]
+    program_jobs = [] if args.game is not None else [
+        pool.submit(program, [FOUNDATION / "shell/shell.c"], root / "bin/shell.wax", args, "foundation.shell", fnd)]
     # The commands that import libsgc go last, so the others start while it builds.
     for name in sorted(commands, key=lambda name: name in SGC_COMMANDS or name in GUI_COMMANDS or name in CNET_COMMANDS or name in L3P_COMMANDS or name in PIKA_COMMANDS or name in STB_COMMANDS or name in ADVGE_COMMANDS):
         libs = ([sgc_job.result()] if name in SGC_COMMANDS else []) + ([gui_job.result()] if name in GUI_COMMANDS else []) + \
@@ -571,7 +607,7 @@ def main(argv=None):
         program_jobs.append(pool.submit(build_toolchain, tools, out, fnd, args))
     # The advge sample game (/usr/share/advge/demo: the script and its images).
     shutil.rmtree(root / "usr/share/advge", ignore_errors=True)
-    if "advge" in commands:
+    if "advge" in commands and args.game is None:
         demo_spec = importlib.util.spec_from_file_location("advge_demo", ADVGE_DIR / "demo/make_demo.py")
         demo = importlib.util.module_from_spec(demo_spec)
         demo_spec.loader.exec_module(demo)
@@ -595,10 +631,20 @@ def main(argv=None):
     stage1 = out / "stage1.bin"
     subprocess.run([sys.executable, str(ASSEMBLER), "-o", str(stage1), str(HERE / ("stage1_tang.a" if fpga else "stage1.a"))], check=True)
     files = {}
-    for tree in (root, args.root):
+    def add(path, host):
+        files[path] = (host.read_bytes(), MODE_EXEC if path.startswith(("/bin/", "/lib/")) or path.endswith(".wax") else None)
+
+    trees = [root, args.root]
+    if args.game is not None:
+        # Only what this build made: OUT/root may hold the programs of an earlier full build.
+        for name in ("bin/advge.wax", "bin/sgubplay.wax", "lib/fnd.1.wal", "lib/advge.1.wal"):
+            add("/" + name, root / name)
+        for host in sorted(p for p in args.game.rglob("*") if p.is_file() and p.suffix != ".sav"):
+            add("/game/" + host.relative_to(args.game).as_posix(), host)
+        trees = [args.root]
+    for tree in trees:
         for host in sorted(p for p in tree.rglob("*") if p.is_file()) if tree else ():
-            path = "/" + host.relative_to(tree).as_posix()
-            files[path] = (host.read_bytes(), MODE_EXEC if path.startswith(("/bin/", "/lib/")) or path.endswith(".wax") else None)
+            add("/" + host.relative_to(tree).as_posix(), host)
     overlay_files(files, bins)
     disk = out / "foundation.img"
     temporary = disk.with_name(disk.name + ".tmp")

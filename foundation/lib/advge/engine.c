@@ -6,6 +6,8 @@
  *  - the UI on the SGC drawing plane (INDEX8 640x480, index 0 transparent, over the bitmap): libgui records
  *    the message window, choices and menus; the damaged rectangles are cleared and redrawn by SGC RECT and
  *    GLYPH commands (Unifont with the Japanese glyphs of the ROM).
+ * Music is a child process, `/bin/sgubplay.wax -b FILE`: it keeps its own frame clock, so loading images
+ * and fades do not disturb it, and it holds /dev/sgu, which silences both SGUs when it ends.
  * No static state (a WAL cannot have any): everything lives in struct game on the heap. */
 #include <foundation/fnd.h>
 #include <foundation/sys.h>
@@ -28,6 +30,8 @@
 #define SNIPPET 64
 #define TEXT_SPEED 2   /* characters per frame */
 #define FADE_STEPS 12
+#define PLAYER "/bin/sgubplay.wax"
+#define SGUB_MAGIC 0x53475542u /* "SGUB" */
 
 /* The ADV message window, its name box and text; the NVL page. */
 #define WIN_X 20
@@ -123,6 +127,8 @@ typedef struct game {
     uint8_t clut[768];
     char snippet[SNIPPET];
     int32_t pc;
+    int32_t music;       /* the script's current track (a string offset), -1 none */
+    fnd_handle player;   /* the sgubplay process of the track, 0 none */
     adv_error *err;
     fnd_status fail; /* the first device or file error */
     uint8_t io[SAVE_BYTES];
@@ -257,6 +263,51 @@ static void clut_level(game *g, int32_t level) {
     for (uint32_t i = 0; i < 768; i++) rgb[i] = (uint8_t)((uint32_t)g->clut[i] * (uint32_t)level / FADE_STEPS);
     fnd_status st = fnd_fb_clut_write(g->fb, 0, 256, rgb);
     if (st < 0 && !g->fail) g->fail = st;
+}
+
+/* ---- music ---- */
+
+/* Ends the player, if any, and waits for it, so that /dev/sgu is free again. */
+static void music_stop(game *g) {
+    g->music = -1;
+    if (!g->player) return;
+    int32_t code;
+    fnd_proc_kill(g->player); /* fails when it has ended by itself */
+    if (fnd_proc_wait(g->player, &code) != FND_OK) fnd_close(g->player);
+    g->player = 0;
+}
+
+/* Starts the track at the string offset (-1: silence). The track already playing goes on. */
+static fnd_status music_play(game *g, int32_t track) {
+    if (track >= 0 && track == g->music && g->player &&
+        fnd_sys_wait(g->player, 0, 0) == FND_E_WOULD_BLOCK)
+        return FND_OK;
+    music_stop(g);
+    if (track < 0) return FND_OK;
+    char path[256];
+    path_of(g, adv_str(&g->sc, track), path, sizeof path);
+    fnd_handle f;
+    fnd_status st = fnd_file_open(path, FND_OPEN_READ, FND_MODE_DEFAULT, &f);
+    if (st != FND_OK) return st;
+    uint8_t head[4];
+    uint32_t got = 0;
+    st = fnd_read(f, head, sizeof head, &got);
+    fnd_close(f);
+    if (st != FND_OK) return st;
+    if (got != sizeof head || be32(head) != SGUB_MAGIC) return FND_E_FORMAT;
+    static const char *const flag = "-b";
+    const char *argv[3] = {PLAYER, flag, path};
+    fnd_exec_t ex;
+    zero(&ex, sizeof ex);
+    ex.argc = 3;
+    ex.argv = argv;
+    st = fnd_proc_exec(PLAYER, &ex, &g->player);
+    if (st != FND_OK) {
+        g->player = 0;
+        return st;
+    }
+    g->music = track;
+    return FND_OK;
 }
 
 /* ---- SGC commands (the UI plane) ---- */
@@ -885,7 +936,7 @@ static fnd_status save_game(game *g, int32_t slot) {
     uint8_t *b = g->io;
     uint32_t n = 0;
     put32(b, GAME_SAVE_MAGIC);
-    put32(b + 4, 1);
+    put32(b + 4, 2); /* 2 added the music track */
     zero(b + 8, SNIPPET);
     scopy((char *)b + 8, SNIPPET, g->snippet);
     n = 8 + SNIPPET;
@@ -897,6 +948,7 @@ static fnd_status save_game(game *g, int32_t slot) {
         put32(b + n, (uint32_t)g->spr[i].image); n += 4;
         put32(b + n, (uint32_t)g->spr[i].pos); n += 4;
     }
+    put32(b + n, (uint32_t)g->music); n += 4;
     uint32_t vm = adv_vm_save(&g->vm, g->pc, b + n, SAVE_BYTES - n);
     if (!vm) return FND_E_LIMIT;
     n += vm;
@@ -927,7 +979,9 @@ static fnd_status load_game(game *g, int32_t slot) {
     fnd_close(f);
     if (st != FND_OK) return st;
     uint32_t n = 8 + SNIPPET;
-    if (len < n + 12 || be32(b) != GAME_SAVE_MAGIC || be32(b + 4) != 1) return FND_E_FORMAT;
+    if (len < n + 12 || be32(b) != GAME_SAVE_MAGIC) return FND_E_FORMAT;
+    uint32_t version = be32(b + 4);
+    if (version != 1 && version != 2) return FND_E_FORMAT;
     int32_t bg = (int32_t)be32(b + n), wm = (int32_t)be32(b + n + 4), nspr = (int32_t)be32(b + n + 8);
     n += 12;
     if (bg < -1 || bg >= g->sc.nimage || nspr < 0 || nspr > MAX_SPRITES || len < n + (uint32_t)nspr * 12u) return FND_E_FORMAT;
@@ -940,6 +994,13 @@ static fnd_status load_game(game *g, int32_t slot) {
         if (spr[i].image < 0 || spr[i].image >= g->sc.nimage || spr[i].tag != g->sc.image[spr[i].image].tag ||
             spr[i].pos < ADV_POS_KEEP || spr[i].pos > ADV_POS_RIGHT)
             return FND_E_FORMAT;
+    }
+    int32_t music = -1;
+    if (version == 2) {
+        if (len < n + 4) return FND_E_FORMAT;
+        music = (int32_t)be32(b + n);
+        n += 4;
+        if (music != -1 && !adv_is_music(&g->sc, music)) return FND_E_FORMAT;
     }
     if (adv_vm_load(&g->vm, b + n, len - n) < 0) return FND_E_FORMAT;
     for (int32_t i = 0; i < nspr; i++) {
@@ -958,6 +1019,7 @@ static fnd_status load_game(game *g, int32_t slot) {
     g->show_choices = 0;
     compose(g, rect(0, 0, SW, SH));
     ui_dirty(g);
+    music_play(g, music); /* a track that cannot start leaves the loaded game silent */
     return FND_OK;
 }
 
@@ -1238,6 +1300,12 @@ static int32_t run(game *g) {
         } else if (type == ADV_EV_NVL_CLEAR) {
             g->nline = 0;
             ui_dirty(g);
+        } else if (type == ADV_EV_MUSIC) {
+            fnd_status st = music_play(g, ev.a);
+            if (st != FND_OK) {
+                set_err(g, g->sc.insn[ev.pc].line, "cannot play music", adv_str(&g->sc, ev.a));
+                return -1;
+            }
         } else if (type == ADV_EV_END) {
             return R_TITLE;
         } else {
@@ -1253,6 +1321,7 @@ static int32_t run(game *g) {
 }
 
 static void reset_screen(game *g) {
+    music_stop(g);
     g->bg = -1;
     g->nspr = 0;
     g->nline = 0;
@@ -1384,6 +1453,7 @@ static fnd_status open_devices(game *g) {
 }
 
 static void close_devices(game *g) {
+    music_stop(g);
     if (g->in) fnd_close(g->in); /* closing releases the grab */
     if (g->sgc) fnd_close(g->sgc); /* resets the SGC */
     if (g->fb) fnd_close(g->fb);  /* restores the console */
@@ -1402,6 +1472,8 @@ int32_t adv_play(void *game_, uint32_t flags, adv_error *err) {
         close_devices(g);
         return st;
     }
+    g->music = -1;
+    g->player = 0;
     palette_init(g);
     clut_level(g, FADE_STEPS);
     gui_theme theme = {ADV_PAL_CLEAR, ADV_PAL_BUTTON, ADV_PAL_TEXT, ADV_PAL_BORDER, ADV_PAL_HOT, ADV_PAL_HOT, ADV_PAL_ACCENT, 0};

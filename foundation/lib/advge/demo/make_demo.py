@@ -1,4 +1,4 @@
-"""Writes the advge sample game (main.adv and its .aim images, drawn here) into a directory.
+"""Writes the advge sample game (main.adv, its .aim images and theme.sgub, made here) into a directory.
 
     python foundation/lib/advge/demo/make_demo.py OUT_DIR
 
@@ -95,10 +95,41 @@ def mio(sad):
     return c
 
 
+def theme():
+    """A short looping tune as SGUB v1 (doc/spec_SGUB.md): a melody and a bass on two wavetables of SGU0."""
+    melody = (523, 659, 784, 659, 880, 784, 659, 587)  # Hz (the frequency register of a wavetable)
+    bass = (131, 131, 175, 175, 147, 147, 196, 196)
+    note_frames = 20
+
+    def record(address, value):
+        return bytes((0, address >> 16 & 255, address >> 8 & 255, address & 255, value & 255))
+
+    def frequency(channel, hz):
+        base = 0x800 + channel * 32
+        return [record(base, hz >> 8), record(base + 1, hz)]
+
+    init = []
+    for channel, volume in ((0, 60), (1, 80)):
+        for i in range(256):  # a triangle wave
+            init.append(record(channel * 0x100 + i, i * 2 if i < 128 else (255 - i) * 2))
+        base = 0x800 + channel * 32
+        init += [record(base + 2, 0), record(base + 3, volume), record(base + 4, 0xFF),
+                 record(base + 0x19, 1)]  # PCM_CONTROL: opening /dev/sgu stops every channel until this
+    frames = []
+    for note, low in zip(melody, bass):
+        frames.append(frequency(0, note) + frequency(1, low))
+        frames += [[] for _ in range(note_frames - 1)]
+    body = b"".join(init) + b"".join(len(f).to_bytes(2, "big") + b"".join(f) for f in frames)
+    head = b"SGUB" + bytes((1, 16, 1, 0))  # version, voices, flags (repeat), reserved
+    head += len(frames).to_bytes(4, "big") + len(init).to_bytes(4, "big")
+    return head + (20 + len(body)).to_bytes(4, "big") + body
+
+
 def build(out):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(HERE / "main.adv", out / "main.adv")
+    (out / "theme.sgub").write_bytes(theme())
     for name, canvas, key in (("sky", sky(), False), ("room", room(), False),
                               ("mio_smile", mio(False), True), ("mio_sad", mio(True), True)):
         (out / f"{name}.aim").write_bytes(aimg.encode(canvas.width, canvas.height, bytes(canvas.px), key))

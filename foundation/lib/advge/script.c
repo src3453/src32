@@ -16,6 +16,7 @@ enum {
     OP_WINDOW,   /* a = 0/1 */
     OP_MODE,     /* a = ADV_MODE_* */
     OP_NVLCLEAR,
+    OP_MUSIC,    /* a = path (string offset), -1: stop */
     OP_END,
     OP_JUMP,     /* a = pc, c = label name */
     OP_CALL,     /* a = pc, c = label name */
@@ -287,9 +288,15 @@ static int32_t is_keyword(const char *s) {
     static const char words[][10] = {"label", "menu", "if", "elif", "else", "while", "scene", "show", "hide",
                                      "jump", "call", "return", "end", "pause", "window", "mode", "nvl",
                                      "character", "image", "default", "palette", "title", "and", "or", "not",
-                                     "true", "false", "with", "at"};
+                                     "true", "false", "with", "at", "play", "stop"};
     for (uint32_t k = 0; k < sizeof words / sizeof words[0]; k++)
         if (seq(s, words[k])) return 1;
+    return 0;
+}
+
+int32_t adv_is_music(const adv_script *sc, int32_t path) {
+    for (int32_t i = 0; i < sc->ninsn; i++)
+        if (sc->insn[i].op == OP_MUSIC && sc->insn[i].a == path) return 1;
     return 0;
 }
 
@@ -784,6 +791,19 @@ static void statement(comp *c) {
         next(c);
         expect_end(c);
         emit(c, OP_NVLCLEAR, 0, 0, 0);
+    } else if (seq(word, "play")) {
+        if (!is_word(c, "music")) { fail(c, "play music \"file.sgub\"", 0); return; }
+        next(c);
+        if (c->tok != T_STR || !c->tlen) { fail(c, "play music \"file.sgub\"", 0); return; }
+        int32_t path = str_add(c, c->tstr, c->tlen);
+        next(c);
+        expect_end(c);
+        emit(c, OP_MUSIC, path, 0, 0);
+    } else if (seq(word, "stop")) {
+        if (!is_word(c, "music")) { fail(c, "stop music", 0); return; }
+        next(c);
+        expect_end(c);
+        emit(c, OP_MUSIC, -1, 0, 0);
     } else if (seq(word, "label") || seq(word, "character") || seq(word, "image") || seq(word, "default") ||
                seq(word, "palette") || seq(word, "title")) {
         fail(c, "only allowed at the top level", word);
@@ -1205,6 +1225,10 @@ int32_t adv_vm_next(adv_vm *vm, adv_event *ev) {
             return ev->type;
         case OP_NVLCLEAR:
             ev->type = ADV_EV_NVL_CLEAR;
+            return ev->type;
+        case OP_MUSIC:
+            ev->type = ADV_EV_MUSIC;
+            ev->a = in->a;
             return ev->type;
         case OP_END:
             vm->ended = 1;

@@ -20,6 +20,10 @@ static void con_wide_install(void) {}
 static int con_wide_has(uint32_t cp) { (void)cp; return 0; }
 static void con_wide_install(void) {}
 void con_tang_init(void);
+#elif defined(FND_CON_NARROW)
+/* The single game image (boot/build.py --game): no wide font on the disk. */
+static int con_wide_has(uint32_t cp) { (void)cp; return 0; }
+static void con_wide_install(void) {}
 #else
 #include "con_wide.h"
 #endif

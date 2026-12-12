@@ -102,9 +102,28 @@ static fnd_status load(const char *path, uint8_t **bytes, uint32_t *size) {
     return st == FND_OK ? closed : st;
 }
 
+#define PROC_EXITED 2u /* the state word of a FND_INFO_PROCESSES record */
+
+/* Whether the process pid is still running (-b: the player ends with the program that started it). */
+static int running(uint32_t pid) {
+    static uint32_t list[16u * FND_PROCINFO_BYTES / 4u]; /* every process record (FND_MAX_PROCS) */
+    int32_t size = fnd_sys_info(FND_INFO_PROCESSES, list, sizeof list);
+    for (int32_t i = 0; i * 4 < size; i += FND_PROCINFO_BYTES / 4u)
+        if (list[i] == pid) return list[i + 2] != PROC_EXITED;
+    return size < 0; /* cannot tell: keep playing */
+}
+
 static int32_t sgubplay(uint32_t argc) {
-    if (argc != 2) return cmd_usage("sgubplay FILE");
-    const char *path = fnd_argv(1);
+    /* -b: background music of another program (advge): no messages, the keyboard is left alone,
+     * and it stops when the parent process ends. */
+    int background = argc == 3 && fnd_argv(1)[0] == '-' && fnd_argv(1)[1] == 'b' && !fnd_argv(1)[2];
+    if (argc != 2 && !background) return cmd_usage("sgubplay FILE");
+    const char *path = fnd_argv(argc - 1);
+    uint32_t parent = 0, checked = 0;
+    if (background) {
+        uint32_t self[2] = {0, 0};
+        if (fnd_sys_info(FND_INFO_SELF, self, sizeof self) > 0) parent = self[1];
+    }
     uint32_t hz = (uint32_t)fnd_sys_time_get(FND_TIME_TICK_HZ);
     if (hz < 60 || hz > 1000000u) return cmd_report("sgubplay", 0, FND_E_BAD_ARG);
     uint8_t *bytes = 0; uint32_t size = 0;
@@ -124,7 +143,7 @@ static int32_t sgubplay(uint32_t argc) {
     if (st == FND_OK && sound.error < 0) st = sound.error;
     t_ready = (uint32_t)fnd_sys_time_get(FND_TIME_TICK_LO);
     if (st == FND_OK) {
-        cmd_out("sgubplay: playing "); cmd_out(path); cmd_out(" (Esc/q to stop)\n");
+        if (!background) { cmd_out("sgubplay: playing "); cmd_out(path); cmd_out(" (Esc/q to stop)\n"); }
         result = sound_step(&sound); /* frame zero follows initialization */
     }
     uint32_t last = (uint32_t)fnd_sys_time_get(FND_TIME_TICK_LO);
@@ -133,13 +152,19 @@ static int32_t sgubplay(uint32_t argc) {
     uint64_t period = sgub_state()->frame_period ? sgub_state()->frame_period : 800000u;
     uint64_t frame_cost = (uint64_t)hz * period, phase = 0;
     while (st == FND_OK && result >= 0 && result != SGUB_STATUS_COMPLETE) {
-        fnd_key_t key;
-        fnd_status ks = fnd_con_pollkey(&key);
-        if (ks < 0) { st = ks; break; }
-        if (ks == FND_OK && (key.code == FND_KEY_ESC ||
-            (key.code == FND_KEY_CHAR && (key.ch == 'q' || key.ch == 'Q')))) break;
+        if (!background) {
+            fnd_key_t key;
+            fnd_status ks = fnd_con_pollkey(&key);
+            if (ks < 0) { st = ks; break; }
+            if (ks == FND_OK && (key.code == FND_KEY_ESC ||
+                (key.code == FND_KEY_CHAR && (key.ch == 'q' || key.ch == 'Q')))) break;
+        }
         uint32_t now = (uint32_t)fnd_sys_time_get(FND_TIME_TICK_LO), elapsed = now - last;
         last = now;
+        if (background && parent && now - checked >= hz) { /* once a second */
+            checked = now;
+            if (!running(parent)) break;
+        }
         /* Bound catch-up and avoid overflow after a long stall; never derive
          * frame timing from CPU cycles or generate an independent IRQ. */
         if (elapsed > hz) elapsed = hz;
@@ -161,8 +186,8 @@ static int32_t sgubplay(uint32_t argc) {
     }
     fnd_mem_free(bytes);
     if (st < 0) return cmd_report("sgubplay", path, st);
-    cmd_out(result == SGUB_STATUS_COMPLETE ? "sgubplay: complete\n" : "sgubplay: stopped\n");
-    {
+    if (!background) {
+        cmd_out(result == SGUB_STATUS_COMPLETE ? "sgubplay: complete\n" : "sgubplay: stopped\n");
         uint32_t t_end = (uint32_t)fnd_sys_time_get(FND_TIME_TICK_LO);
         cmd_out("sgubplay: ticks load "); cmd_out_dec((int32_t)(t_loaded - t_start), 0);
         cmd_out(" init "); cmd_out_dec((int32_t)(t_ready - t_loaded), 0);

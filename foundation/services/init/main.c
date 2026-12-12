@@ -9,7 +9,13 @@
 #define RETRY_TICKS 1u    /* 10 ms at 100 Hz */
 #define RESPAWN_TICKS 10u /* 100 ms at 100 Hz */
 
-static const char *const shell_argv[] = {"/bin/shell.wax"};
+#ifdef FND_INIT_GAME
+/* The single game image (boot/build.py --game): the game instead of a shell. */
+static const char *const first_argv[] = {"/bin/advge.wax", "/game"};
+#define FAILED_TICKS 500u /* 5 s: the error of a game that failed stays readable */
+#else
+static const char *const first_argv[] = {"/bin/shell.wax"};
+#endif
 
 /* Waits for a service that the kernel starts before init. */
 static fnd_handle lookup(const char *name) {
@@ -43,6 +49,7 @@ static void say(fnd_handle con, const char *what, fnd_status status) {
         fnd_write(con, parts[i], str_len(parts[i]), 0);
 }
 
+#ifndef FND_INIT_GAME
 /* §12: if /etc/autorun.fsh exists, the shell runs it once as a script (one
  * command per line; provisional, shell spec §8), before the first interactive shell. */
 static void autorun(fnd_handle con) {
@@ -61,6 +68,7 @@ static void autorun(fnd_handle con) {
     } else
         say(con, script_argv[0], status);
 }
+#endif
 
 int main(void) {
     fnd_init();
@@ -73,16 +81,22 @@ int main(void) {
     fnd_sys_handle_close(dev);
     while (!fnd_fs())
         fnd_sys_sleep(RETRY_TICKS);
+#ifndef FND_INIT_GAME
     autorun(con);
-    fnd_exec_t ex = {1u, shell_argv, "/", con, con, con, 0};
+#endif
+    fnd_exec_t ex = {sizeof first_argv / sizeof first_argv[0], first_argv, "/", con, con, con, 0};
     for (;;) {
-        fnd_handle shell;
-        int32_t code;
-        fnd_status status = fnd__exec(shell_argv[0], &ex, con, &shell);
+        fnd_handle child;
+        int32_t code = 0;
+        fnd_status status = fnd__exec(first_argv[0], &ex, con, &child);
         if (status == FND_OK)
-            fnd_proc_wait(shell, &code);
+            fnd_proc_wait(child, &code);
         else
-            say(con, shell_argv[0], status);
+            say(con, first_argv[0], status);
+#ifdef FND_INIT_GAME
+        if (status != FND_OK || code != 0)
+            fnd_sys_sleep(FAILED_TICKS);
+#endif
         fnd_sys_sleep(RESPAWN_TICKS);
     }
 }

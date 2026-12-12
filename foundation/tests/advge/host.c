@@ -73,6 +73,7 @@ int main(int argc, char **argv) {
         case ADV_EV_WINDOW: printf("window %d\n", (int)ev.a); break;
         case ADV_EV_MODE: printf("mode %d\n", (int)ev.a); break;
         case ADV_EV_NVL_CLEAR: printf("nvl clear\n"); break;
+        case ADV_EV_MUSIC: printf("music %s\n", ev.a >= 0 ? adv_str(&sc, ev.a) : "stop"); break;
         case ADV_EV_END: printf("end\n"); return 0;
         case ADV_EV_ERROR: printf("runtime error %d: %s\n", (int)vm.err.line, vm.err.message); return 0;
         }
