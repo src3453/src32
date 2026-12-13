@@ -91,7 +91,7 @@ DISK_INODES = 512  # /usr/sdk alone has about 200 files
 MODE_EXEC = 0x003D  # owner RWX, other RX (doc/spec_FS2.md §8): /bin and /lib
 
 COMMANDS = ["cat", "clear", "color", "cp", "diskinfo", "echo", "free", "hex", "keymap", "ls", "mkdir", "mode", "mv", "ps", "pwd", "rm", "rmdir", "sysinfo", "top",
-            "tree", "uname", "tinybasic", "pika", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "http", "browse", "netfs", "desktop", "calc", "about", "terminal", "files", "waxinfo", "objview", "edit", "disasm", "hexdump", "more", "less", "advge", "gldemo"]
+            "tree", "uname", "tinybasic", "pika", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "http", "browse", "netfs", "desktop", "calc", "about", "terminal", "files", "waxinfo", "objview", "edit", "disasm", "hexdump", "more", "less", "advge", "gldemo", "pbrdemo"]
 # --game: what a single advge game needs, and the kernel files it leaves out (kernel/minimal.c stands in).
 GAME_COMMANDS = ["sgubplay", "advge"]
 GAME_LIBS = ["advge"]
@@ -139,7 +139,7 @@ TCON_DIR = FOUNDATION / "lib/tcon"
 ADVGE_COMMANDS = {"advge"}
 ADVGE_DIR = FOUNDATION / "lib/advge"
 # Commands that import /lib/gl.1.wal (libgl, OpenGL 1.1 on the VPU) as well as fnd.
-GL_COMMANDS = {"gldemo"}
+GL_COMMANDS = {"gldemo", "pbrdemo"}
 EDITOR_DIR = FOUNDATION / "editor"
 # Optional WALs under /lib (fnd is always built). Selected with --libs.
 LIBS = ["lzma", "rle", "code", "crypt", "sgc", "gui", "cnet", "l3p", "pika", "stb", "obj", "tcon", "html", "advge", "gl"]
@@ -604,7 +604,7 @@ def main(argv=None):
                                         0x8000 if name in TCON_COMMANDS or name == "browse" else
                                         0x10000 if name in ADVGE_COMMANDS else
                                         0x8000 if name in GL_COMMANDS else STACK,
-                                        heap=0x80000 if name == "browse" else 0x100000 if name in ADVGE_COMMANDS or name in GL_COMMANDS else 0,
+                                        heap=0x80000 if name == "browse" else 0x140000 if name == "pbrdemo" else 0x100000 if name in ADVGE_COMMANDS or name in GL_COMMANDS else 0,
                                         # libstb.h needs <stdlib.h> for size_t in a program without a libc.
                                         extra=("-I", str(FOUNDATION / "include/stb-nolibc")) if name in STB_COMMANDS else
                                         ("-I", str(EDITOR_DIR)) if name in TCON_COMMANDS else ()))

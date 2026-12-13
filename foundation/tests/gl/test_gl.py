@@ -46,7 +46,7 @@ class GlTests(unittest.TestCase):
         cls.work = Path(cls.temp.name)
         result = subprocess.run(
             [sys.executable, str(ROOT / 'foundation/boot/build.py'), str(cls.work / 'image'),
-             '--clang', CLANG, '--commands', 'gldemo', '--libs', 'gl', '--stop-ticks', str(STOP_TICKS)],
+             '--clang', CLANG, '--commands', 'gldemo,pbrdemo', '--libs', 'gl', '--stop-ticks', str(STOP_TICKS)],
             capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=900)
         if result.returncode:
             raise RuntimeError(result.stdout + result.stderr)
@@ -140,6 +140,26 @@ class GlTests(unittest.TestCase):
         self.assertGreater(side[2], 40)
         # The fixed function still works afterwards.
         self.assertColor(pixels, 170, 40, (255, 0, 255))
+
+    def test_pbr_chart(self):
+        text, size, pixels = self.run_shell((30, 'pbrdemo -t\\n'), frames=700)
+        self.assertIn('pbrdemo: ok', text)
+        self.assertEqual(size, (320, 240))
+        background = pixels[screen(5, 5)]
+        # Ball centres: columns roughness 0.1 to 0.9, rows gold, silver, red.
+        columns = [40 + 60 * i for i in range(5)]
+        gold, silver, red = ([pixels[screen(x, y)] for x in columns] for y in (187, 120, 53))
+        for row in (gold, silver, red):
+            self.assertNotIn(background, row)
+        for r, g, b in gold:
+            self.assertGreater(r, b + 20)
+        for r, g, b in red:
+            self.assertGreater(r, 2 * g)
+        # A smooth ball has a small bright highlight, a rough one does not.
+        def brightest(column):
+            return max(sum(pixels[screen(x, y)]) for x in range(column - 25, column + 26)
+                       for y in range(95, 146))
+        self.assertGreater(brightest(columns[0]), brightest(columns[4]))
 
     def test_animation_and_quit_restore_the_console(self):
         text, size, pixels = self.run_shell((30, 'gldemo\\n'), (400, 'q'), (500, 'gldemo -x\\n'), frames=600)

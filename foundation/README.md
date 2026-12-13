@@ -427,7 +427,7 @@ src32_testbench /absolute/path/target/foundation-wax/test.wax 42 --cpu pipeline 
 
 `libobj`（Wavefront OBJ/MTL の読み込み、[API の libobj](../doc/spec_Foundation_API.md)、[`lib/obj`](lib/obj)）は `/lib/obj.1.wal` です。OBJ ビュアー `objview` は libobj、libstb の stb_image、`/dev/vpu` を使います（[実行例](../examples/foundation-objview/README.md)）。
 
-`libgl`（OpenGL 1.1 互換、[仕様](../doc/spec_Foundation_gl.md)、[`lib/gl`](lib/gl)）は `/lib/gl.1.wal` です。`<GL/gl.h>` と `<GL/fndgl.h>` で使い、固定機能パイプラインを VSI シェーダに変換して `/dev/vpu` の VPU v2 コマンドとクライアントヒープで描きます。OpenGL ES 2.0 のシェーダ API と GLSL ES 1.00 のコンパイラ（[仕様 §5](../doc/spec_Foundation_gl.md)）も持ちます。見本は `gldemo`（`-s` がシェーダ）。
+`libgl`（OpenGL 1.1 互換、[仕様](../doc/spec_Foundation_gl.md)、[`lib/gl`](lib/gl)）は `/lib/gl.1.wal` です。`<GL/gl.h>` と `<GL/fndgl.h>` で使い、固定機能パイプラインを VSI シェーダに変換して `/dev/vpu` の VPU v2 コマンドとクライアントヒープで描きます。OpenGL ES 2.0 のシェーダ API と GLSL ES 1.00 のコンパイラ（[仕様 §5](../doc/spec_Foundation_gl.md)）も持ちます。見本は `gldemo`（`-s` がシェーダ）と `pbrdemo`（物理ベースレンダリング）。
 
 `advge [-c] [-n] game.adv|directory` はノベルゲーム（ADV/NVL）エンジンです（[仕様](../doc/spec_Foundation_advge.md)）。DSL の翻訳器・VM・描画は `libadvge`（`/lib/advge.1.wal`、[`lib/advge`](lib/advge)）にあり、libgui を内蔵して UI を SGC の INDEX8 面へ、画像を `/dev/fb0` の 640×480 INDEX8 面へ DMAC の POOL 転送で描きます。台本の `play music "x.sgub"` は `sgubplay -b` を子プロセスにして BGM を流します。`python foundation/run.py --game DIR` は、そのゲームだけを起動する最小構成（必要なプログラムとドライバだけ）のイメージを作ります（仕様 §13）。サンプルは `/usr/share/advge/demo`（`advge /usr/share/advge/demo`）、画像の変換はホストの [`tools/advge/aimg.py`](../tools/advge/aimg.py) です。
 
