@@ -443,6 +443,15 @@ impl JitEngine {
                     self.stats.compilations += 1;
                     self.stats.batch_compilations += u64::from(functions.batch.is_some());
                     self.stats.native_code_bytes += bytes;
+                    tracing::info!(
+                        "CPU JIT compiled {} block at {pc:#010x}: {} instructions, {bytes} bytes",
+                        if functions.batch.is_some() {
+                            "batch"
+                        } else {
+                            "strict"
+                        },
+                        entry.instructions.len()
+                    );
                     eager_strict = self.strict_threshold == 0 && functions.strict.is_none();
                 }
                 Err(error) => {
@@ -553,6 +562,10 @@ impl JitEngine {
                     self.stats.compilations += 1;
                     self.stats.batch_compilations += 1;
                     self.stats.native_code_bytes += bytes;
+                    tracing::info!(
+                        "CPU JIT compiled region at {pc:#010x}: {} instructions, {bytes} bytes",
+                        instructions.len()
+                    );
                 }
                 Err(error) => {
                     self.stats.compile_failures += 1;
@@ -629,6 +642,10 @@ impl JitEngine {
                 functions.strict = Some(strict);
                 self.stats.compilations += 1;
                 self.stats.native_code_bytes += bytes;
+                tracing::info!(
+                    "CPU JIT compiled strict block at {pc:#010x}: {} instructions, {bytes} bytes",
+                    entry.instructions.len()
+                );
                 Some(strict)
             }
             Ok(_) => unreachable!("strict tier compiles a strict function"),
