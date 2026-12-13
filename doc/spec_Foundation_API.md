@@ -654,9 +654,9 @@ UID 0、mode `0x0024`。READ のみで開け（WRITE は BAD_ARG）、同時に 
 
 - WRITE 付き open は OUTPUT_GP を保存して VPU を soft reset し、`RESOLUTION`=0 と色・Z ターゲット（§10.1 の `Low`）を設定します。最後の参照が閉じると soft reset して保存した OUTPUT_GP を戻します。READ だけの open は VPU を変更しません。
 - 色・Z ターゲットの設定はドライバの仕事です。クライアントは `SET_TARGET` を送れません（送ると BAD_ARG）。ターゲットは [CGE 仕様 §10.1](spec_CGE.md) の番地（色 `0x400000`、Z `0x52C000`）です。VRAM が `Low` の Z ターゲット末尾（`0x577000`）に満たない環境では open は NO_MEDIA、`VPU_SET_RESOLUTION(1)` は `0x658000` を確かめて NO_MEDIA です。
-- `ST_WRITE` は VPU のコマンド語の列（big-endian）です。長さは4の倍数で、そうでなければ BAD_ARG。**1回の呼び出しはコマンドの先頭から始まらなければならず、コマンドを呼び出しにまたがって分割できません。** 許可するのは、ペイロードにシステムアドレスを含まない `0x00` END、`0x01` SET_STATE、`0x02` SET_MATRIX、`0x04` CLEAR、`0x12` DRAW_FLAT_TRIANGLE、`0x14` DRAW_TL_TRIANGLE、`0x15` SET_LIGHT、`0x16` DRAW_TL_LIT_TRIANGLE、`0x17` TEXTURE_UPLOAD、`0x18` DRAW_TEXTURED_TRIANGLE、`0x19` DRAW_TEXTURED_LIT_TRIANGLE、`0x1A` MODEL_UPLOAD、`0x1B` DRAW_MODEL、`0x7F` NOP だけです。`0x03` SET_TARGET、`0x10` DRAW_TRIANGLES、`0x11` DRAW_INDEXED と未知の opcode、固定長の不一致、データ末尾で切れたコマンドは BAD_ARG で、`a0` にその手前までに投入した byte 数を返します。FIFO（4096 語）に入る完全なコマンドだけを投入し、1個も入らなければ WOULD_BLOCK です。短い書き込みはコマンドの境界で止まるので、呼び出し側は `a0` の語数から再開できます。
-- IPC のデータは 4096 bytes までなので、`ST_WRITE` 1回で送れる最大のコマンドは 1024 語です。それより大きい `TEXTURE_UPLOAD`／`MODEL_UPLOAD` は `VPU_WRITE_PART` で分けて送ります。
-- `VPU_WRITE_PART` は WRITE が必要で、`TEXTURE_UPLOAD`（`0x17`）か `MODEL_UPLOAD`（`0x1A`）**1個**を複数回の呼び出しに分けて送ります。最初の呼び出しはコマンドの header から始め、続きの呼び出しは残りの語だけを送ります。他の opcode、コマンド長を超えるデータは BAD_ARG です（送りかけの状態は変わりません）。FIFO の空きの分だけ受け付けて `a0` に byte 数を返し、空きがなければ WOULD_BLOCK です。コマンドが完成するまで `ST_WRITE` と `VPU_SET_RESOLUTION` は BUSY です。`VPU_RESET` と close は送りかけのコマンドを捨てます。
+- `ST_WRITE` は VPU のコマンド語の列（big-endian）です。長さは4の倍数で、そうでなければ BAD_ARG。**1回の呼び出しはコマンドの先頭から始まらなければならず、コマンドを呼び出しにまたがって分割できません。** 許可するのは、ペイロードにシステムアドレスを含まない `0x00` END、`0x01` SET_STATE、`0x02` SET_MATRIX、`0x04` CLEAR、`0x12` DRAW_FLAT_TRIANGLE、`0x14` DRAW_TL_TRIANGLE、`0x15` SET_LIGHT、`0x16` DRAW_TL_LIT_TRIANGLE、`0x17` TEXTURE_UPLOAD、`0x18` DRAW_TEXTURED_TRIANGLE、`0x19` DRAW_TEXTURED_LIT_TRIANGLE、`0x1A` MODEL_UPLOAD、`0x1B` DRAW_MODEL、`0x7F` NOP と、VPU v2 の `0x20`〜`0x27`（下の「クライアントヒープ」）だけです。`0x03` SET_TARGET、`0x10` DRAW_TRIANGLES、`0x11` DRAW_INDEXED と未知の opcode、固定長の不一致、データ末尾で切れたコマンドは BAD_ARG で、`a0` にその手前までに投入した byte 数を返します。FIFO（4096 語）に入る完全なコマンドだけを投入し、1個も入らなければ WOULD_BLOCK です。短い書き込みはコマンドの境界で止まるので、呼び出し側は `a0` の語数から再開できます。
+- IPC のデータは 4096 bytes までなので、`ST_WRITE` 1回で送れる最大のコマンドは 1024 語です。それより大きい `TEXTURE_UPLOAD`／`MODEL_UPLOAD`／`SHADER_UPLOAD`／`SET_CONST` は `VPU_WRITE_PART` で分けて送ります。
+- `VPU_WRITE_PART` は WRITE が必要で、`TEXTURE_UPLOAD`（`0x17`）、`MODEL_UPLOAD`（`0x1A`）、`SHADER_UPLOAD`（`0x20`）か `SET_CONST`（`0x22`）**1個**を複数回の呼び出しに分けて送ります。最初の呼び出しはコマンドの header から始め、続きの呼び出しは残りの語だけを送ります。他の opcode、コマンド長を超えるデータは BAD_ARG です（送りかけの状態は変わりません）。FIFO の空きの分だけ受け付けて `a0` に byte 数を返し、空きがなければ WOULD_BLOCK です。コマンドが完成するまで `ST_WRITE` と `VPU_SET_RESOLUTION` は BUSY です。`VPU_RESET` と close は送りかけのコマンドを捨てます。
 - `ST_STAT` は DEVICE、mode `0x0036`、size 0（READ だけなら READ_ONLY）。`ST_SYNC` は即時成功で、描画完了を保証しません。`ST_READ`、`ST_SEEK`、`ST_TRUNCATE` は UNSUPPORTED。
 
 | op | 名前 | 要求 | 応答 |
@@ -669,12 +669,21 @@ UID 0、mode `0x0024`。READ のみで開け（WRITE は BAD_ARG）、同時に 
 | `0x1605` | `VPU_WRITE_PART` | データ = アップロードコマンドの一部（4〜4096 bytes） | `a0` = 受け付けた byte 数、`a1` = 残りの語数 |
 | `0x1606` | `VPU_SET_DOUBLE_BUFFER` | `a0` = 0（解除）か 1（有効）。他は BAD_ARG | — |
 | `0x1607` | `VPU_FLIP` | `a1` = タイムアウト（tick、`FND_FOREVER` 可） | VPU が idle になってから表示面と描画面を入れ替える。0 で BUSY なら WOULD_BLOCK、時間切れは TIMEOUT |
+| `0x1608` | `VPU_GET_INFO` | — | `a0` = クライアントヒープの byte 数、`a1` = `CAPS`、`a2` = `LIMITS`（[VPU 仕様 §7](spec_VPU.md)。v1 だけの VPU は両方 0） |
+| `0x1609` | `VPU_HEAP_WRITE` | `a0` = ヒープ内 offset、データ = 書く内容（4〜4096 bytes） | `a0` = 書いた byte 数。WRITE が必要 |
+| `0x160A` | `VPU_SET_RECT` | `a0`〜`a3` = x、y、幅、高さ（画素、左上原点） | 以後の描画と `CLEAR` をその矩形だけにする。WRITE が必要 |
 
 **ダブルバッファ**。有効の間、描画コマンドは表示していない色面に描き、`VPU_FLIP` でその面を表示します。Z 面は1枚を共用します。面の番地はドライバが決めます（[CGE 仕様 §10.1](spec_CGE.md)）。`VPU_SET_DOUBLE_BUFFER` は VPU が BUSY か `VPU_WRITE_PART` の途中なら BUSY エラーです。有効化は1枚目の面を表示し、2枚目の色面（透明）と Z 面（1.0）を消します。解除は1枚目の面を表示して描画先にします（内容は消しません）。2枚目の面が VRAM に収まらない場合は NO_MEDIA（320×240 は 8 MiB で足り、640×480 は `0x8B0000` 以上が必要）、`DISPLAY_BASE` のないデバイスは UNSUPPORTED です。有効でないときの `VPU_FLIP` は BAD_ARG です。flip 後の描画面には前の frame が残るので `CLEAR` してください。`VPU_RESET`、`VPU_SET_RESOLUTION`、open、close は解除します。VBlank のラッチはないので、`FB_WAIT_VSYNC` の直後に flip してください。2つの操作は WRITE が必要です。
 
+**クライアントヒープと VPU v2**。VPU v2（[VPU 仕様 §11](spec_VPU.md)）の頂点・インデックス・テクスチャは VRAM に置きます。ドライバは VRAM の一部をクライアントヒープとして貸し、v2 のコマンドはヒープの先頭からの offset で番地を書きます。ヒープは VRAM が `0xB00000` 以上なら `[0xA00000, VRAM 末尾)`、それ未満なら `[0x180000, 0x200000)`（512 KiB）です（[CGE 仕様 §10.1](spec_CGE.md)）。どちらも VDP・SGC・VPU のどの面とも重なりません。
+
+- `ST_WRITE` は v2 の `0x20` SHADER_UPLOAD、`0x21` SET_SHADER、`0x22` SET_CONST、`0x23` SET_ATTR_LAYOUT、`0x24` SET_SAMPLER、`0x25` DRAW_V2、`0x26` SET_TEXTURE、`0x27` SET_BLEND を受け付けます。番地を含む2つはドライバが検査して VRAM の offset に直してから投入します。`SET_TEXTURE` は `base` が4の倍数、ID が `0xFFFFFFFF` でなく、形式・寸法・レベル数から求めた全体（各レベルを4 byte に切り上げ、キューブマップは6面）がヒープに収まることが必要です。`DRAW_V2` は、ドライバがこのストリームで最後に投入した有効な `SET_ATTR_LAYOUT` の stride を使い、`vertex_base` が4の倍数、`vertex_count` が1〜65536、頂点範囲がヒープ内、インデックスがあれば整列（U16 は2、U32 は4）、`index_count` が 2^20 以下でその範囲がヒープ内であることを確かめます。属性配置がまだない（open、`VPU_RESET` の後）か検査に通らなければ BAD_ARG です。`SET_ATTR_LAYOUT` も VPU と同じ規則（stride 4〜256 の4の倍数、属性1〜16個、各属性が stride に収まる）で検査し、通らなければ BAD_ARG です。
+- `VPU_HEAP_WRITE` は CPU でヒープへ直接書きます。offset と長さは4の倍数で、範囲がヒープ内でなければ BAD_ARG。**FIFO の順序と無関係に即座に書く**ので、投入済みのコマンドがまだ読む範囲を書き換えるときは先に `VPU_WAIT_IDLE` してください。
+- `VPU_SET_RECT` は描画ターゲットを現在の解像度の面の部分矩形に置き直す `SET_TARGET` を、投入済みのコマンドの後ろへ入れます。VPU にはその矩形がターゲット全体に見えるので、NDC の `[-1, 1]` がその矩形に写り、クリップもその縁で止まります（GL のビューポートとシザーに使う）。幅と高さが両方0なら面全体に戻します。矩形が面からはみ出す、幅か高さの一方だけ0は BAD_ARG、`VPU_WRITE_PART` の途中は BUSY、FIFO に7語の空きがなければ WOULD_BLOCK です。`VPU_SET_RESOLUTION`、`VPU_SET_DOUBLE_BUFFER`、`VPU_RESET`、open、close は面全体に戻します。`VPU_FLIP` は矩形を保ちます。
+
 STATUS の bit は `0x01` BUSY、`0x02` FIFO_FULL、`0x04` DONE、`0x08` COMMAND_ERROR、`0x10` TARGET_ERROR、`0x20` FIFO_OVERFLOW です（`<foundation/vpu.h>` の `FND_VPU_STATUS_*`）。DONE とエラーは W1C です。
 
-C API は `<foundation/vpu.h>` の `fnd_vpu_get_status`、`fnd_vpu_set_output`、`fnd_vpu_reset`、`fnd_vpu_wait_idle`、`fnd_vpu_set_resolution`、`fnd_vpu_set_double_buffer`、`fnd_vpu_flip`、`fnd_vpu_submit`（コマンド境界で分けて投入し、語数を返す。1個も入らなければ WOULD_BLOCK）、`fnd_vpu_upload`（`VPU_WRITE_PART` で大きなアップロードコマンド1個を送り切る）とコマンド定数です。`fnd_write` は短い書き込みを IO にするので、`/dev/vpu` には `fnd_vpu_submit` を使ってください。
+C API は `<foundation/vpu.h>` の `fnd_vpu_get_status`、`fnd_vpu_set_output`、`fnd_vpu_reset`、`fnd_vpu_wait_idle`、`fnd_vpu_set_resolution`、`fnd_vpu_set_double_buffer`、`fnd_vpu_flip`、`fnd_vpu_submit`（コマンド境界で分けて投入し、語数を返す。1個も入らなければ WOULD_BLOCK）、`fnd_vpu_upload`（`VPU_WRITE_PART` で大きなアップロードコマンド1個を送り切る）、`fnd_vpu_get_info`、`fnd_vpu_heap_write`（4096 bytes ごとに分けて書く）、`fnd_vpu_set_rect` とコマンド定数です。OpenGL 1.1 の互換ライブラリ libgl はこの上にあります（[libgl 仕様](spec_Foundation_gl.md)）。`fnd_write` は短い書き込みを IO にするので、`/dev/vpu` には `fnd_vpu_submit` を使ってください。
 
 ### 9.10 疑似端末 `/dev/ptmx`・`/dev/pty0`〜`/dev/pty7`
 

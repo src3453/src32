@@ -37,7 +37,7 @@ is what a CPU without Extension V runs; otherwise it uses virtual memory when
 CPUID reports V (doc/foundation_vm_plan.md).
 
 Outputs:
-  root/           /bin/*.wax (the shell and the commands), /lib/fnd.1.wal, /lib/lzma.1.wal, /lib/rle.1.wal, /lib/code.1.wal, /lib/crypt.1.wal, /lib/sgc.1.wal, /lib/gui.1.wal, /lib/cnet.1.wal, /lib/l3p.1.wal, /lib/pika.1.wal, /lib/stb.1.wal, /lib/obj.1.wal, /lib/tcon.1.wal, /lib/html.1.wal and /lib/advge.1.wal
+  root/           /bin/*.wax (the shell and the commands), /lib/fnd.1.wal, /lib/lzma.1.wal, /lib/rle.1.wal, /lib/code.1.wal, /lib/crypt.1.wal, /lib/sgc.1.wal, /lib/gui.1.wal, /lib/cnet.1.wal, /lib/l3p.1.wal, /lib/pika.1.wal, /lib/stb.1.wal, /lib/obj.1.wal, /lib/tcon.1.wal, /lib/html.1.wal, /lib/advge.1.wal and /lib/gl.1.wal
                   (with the advge sample game in /usr/share/advge/demo)
   foundation.wax  kernel + module-only FNDBOOT as a block at 0x200000; the host
                   loads it directly (§11 without stage1) and fs mounts IDC slot 0 as "/"
@@ -91,7 +91,7 @@ DISK_INODES = 512  # /usr/sdk alone has about 200 files
 MODE_EXEC = 0x003D  # owner RWX, other RX (doc/spec_FS2.md §8): /bin and /lib
 
 COMMANDS = ["cat", "clear", "color", "cp", "diskinfo", "echo", "free", "hex", "keymap", "ls", "mkdir", "mode", "mv", "ps", "pwd", "rm", "rmdir", "sysinfo", "top",
-            "tree", "uname", "tinybasic", "pika", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "http", "browse", "netfs", "desktop", "calc", "about", "terminal", "files", "waxinfo", "objview", "edit", "disasm", "hexdump", "more", "less", "advge"]
+            "tree", "uname", "tinybasic", "pika", "chip8", "uxn", "bmpview", "sgubplay", "wavplay", "cnet", "telnet", "ssh", "http", "browse", "netfs", "desktop", "calc", "about", "terminal", "files", "waxinfo", "objview", "edit", "disasm", "hexdump", "more", "less", "advge", "gldemo"]
 # --game: what a single advge game needs, and the kernel files it leaves out (kernel/minimal.c stands in).
 GAME_COMMANDS = ["sgubplay", "advge"]
 GAME_LIBS = ["advge"]
@@ -138,9 +138,11 @@ TCON_DIR = FOUNDATION / "lib/tcon"
 # Commands that import /lib/advge.1.wal (libadvge, which links libgui in) as well as fnd.
 ADVGE_COMMANDS = {"advge"}
 ADVGE_DIR = FOUNDATION / "lib/advge"
+# Commands that import /lib/gl.1.wal (libgl, OpenGL 1.1 on the VPU) as well as fnd.
+GL_COMMANDS = {"gldemo"}
 EDITOR_DIR = FOUNDATION / "editor"
 # Optional WALs under /lib (fnd is always built). Selected with --libs.
-LIBS = ["lzma", "rle", "code", "crypt", "sgc", "gui", "cnet", "l3p", "pika", "stb", "obj", "tcon", "html", "advge"]
+LIBS = ["lzma", "rle", "code", "crypt", "sgc", "gui", "cnet", "l3p", "pika", "stb", "obj", "tcon", "html", "advge", "gl"]
 RLE_DIR = FOUNDATION / "lib/rle"
 CODE_DIR = FOUNDATION / "lib/code"
 CRYPT_DIR = FOUNDATION / "lib/crypt"
@@ -357,6 +359,8 @@ def main(argv=None):
             parser.error(f"--commands {name} imports /lib/tcon.1.wal; add tcon to --libs")
         if name in ADVGE_COMMANDS and "advge" not in libs:
             parser.error(f"--commands {name} imports /lib/advge.1.wal; add advge to --libs")
+        if name in GL_COMMANDS and "gl" not in libs:
+            parser.error(f"--commands {name} imports /lib/gl.1.wal; add gl to --libs")
     uart_only = fpga and args.console == "uart"
     ramdisk_bytes = 0x01000000 if args.ramdisk == "sdram0-split" else 0x02000000
     if fpga and args.disk_blocks > ramdisk_bytes // 512:
@@ -568,15 +572,21 @@ def main(argv=None):
     advge_spec.loader.exec_module(advge_build)
     advge_job = pool.submit(advge_build.build, out / "advge", fnd, args.clang, args.optimization,
                             run=cached_run) if "advge" in libs else None
+    # /lib/gl.1.wal: libgl (lib/gl, WAL "gl" 1.0), OpenGL 1.1 on the VPU v2; imports fnd.
+    gl_spec = importlib.util.spec_from_file_location("gl_build", FOUNDATION / "lib/gl/build.py")
+    gl_build = importlib.util.module_from_spec(gl_spec)
+    gl_spec.loader.exec_module(gl_build)
+    gl_job = pool.submit(gl_build.build, out / "gl", fnd, args.clang, args.optimization,
+                         run=cached_run) if "gl" in libs else None
     program_jobs = [] if args.game is not None else [
         pool.submit(program, [FOUNDATION / "shell/shell.c"], root / "bin/shell.wax", args, "foundation.shell", fnd)]
     # The commands that import libsgc go last, so the others start while it builds.
-    for name in sorted(commands, key=lambda name: name in SGC_COMMANDS or name in GUI_COMMANDS or name in CNET_COMMANDS or name in L3P_COMMANDS or name in PIKA_COMMANDS or name in STB_COMMANDS or name in ADVGE_COMMANDS):
+    for name in sorted(commands, key=lambda name: name in SGC_COMMANDS or name in GUI_COMMANDS or name in CNET_COMMANDS or name in L3P_COMMANDS or name in PIKA_COMMANDS or name in STB_COMMANDS or name in ADVGE_COMMANDS or name in GL_COMMANDS):
         libs = ([sgc_job.result()] if name in SGC_COMMANDS else []) + ([gui_job.result()] if name in GUI_COMMANDS else []) + \
                ([cnet_job.result()] if name in CNET_COMMANDS else []) + ([l3p_job.result()] if name in L3P_COMMANDS else []) + \
                ([pika_job.result()] if name in PIKA_COMMANDS else []) +                ([stb_job.result()] if name in STB_COMMANDS else []) + \
                ([obj_job.result()] if name in OBJ_COMMANDS else []) +                ([tcon_job.result()] if name in TCON_COMMANDS else []) + \
-               ([advge_job.result()] if name in ADVGE_COMMANDS else [])
+               ([advge_job.result()] if name in ADVGE_COMMANDS else []) + ([gl_job.result()] if name in GL_COMMANDS else [])
         sources = [FOUNDATION / "bin" / f"{name}.c", FOUNDATION / "bin/cmd.c"]
         if name == "sgubplay":
             sources.append(ROOT / "sdk/cpt32/src/sgub.c")
@@ -600,7 +610,7 @@ def main(argv=None):
     for name, job in (("lzma", lzma_job), ("sgc", sgc_job), ("rle", rle_job), ("code", code_job),
                       ("crypt", crypt_job), ("gui", gui_job), ("cnet", cnet_job), ("l3p", l3p_job),
                       ("pika", pika_job), ("stb", stb_job), ("obj", obj_job), ("tcon", tcon_job),
-                      ("html", html_job), ("advge", advge_job)):
+                      ("html", html_job), ("advge", advge_job), ("gl", gl_job)):
         if job is not None:
             shutil.copyfile(job.result(), root / f"lib/{name}.1.wal")
     if tools:

@@ -75,6 +75,14 @@ class VpuTests(unittest.TestCase):
         self.run_guest('vpucheck f\\n', frames=200, running=True,
                        pixels=[(10, 10, 0x0000FF), (100, 100, 0)])
 
+    def test_v2_draw_from_the_heap(self):
+        # 'v' draws a VPU v2 triangle whose vertices are in the client heap:
+        # green over the upper left half of the 320x240 plane. Then a CLEAR
+        # through VPU_SET_RECT paints only the bottom right 80x60 red.
+        self.run_guest('vpucheck v\\n', frames=200, running=True,
+                       pixels=[(20, 20, 0x00FF00), (150, 50, 0x00FF00), (300, 220, 0xFF0000),
+                               (239, 220, 0), (300, 179, 0)])
+
 
 if __name__ == '__main__':
     unittest.main()

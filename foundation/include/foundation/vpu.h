@@ -12,6 +12,9 @@
 #define FND_VPU_WRITE_PART 0x1605u
 #define FND_VPU_SET_DOUBLE_BUFFER 0x1606u
 #define FND_VPU_FLIP 0x1607u
+#define FND_VPU_GET_INFO 0x1608u
+#define FND_VPU_HEAP_WRITE 0x1609u
+#define FND_VPU_SET_RECT 0x160Au
 
 #define FND_VPU_STATUS_BUSY 0x01u
 #define FND_VPU_STATUS_FIFO_FULL 0x02u
@@ -39,6 +42,16 @@
 #define FND_VPU_OP_MODEL_UPLOAD 0x1A000000u
 #define FND_VPU_OP_DRAW_MODEL 0x1B000000u
 #define FND_VPU_OP_NOP 0x7F000000u
+/* VPU v2 (spec_VPU.md §11.5). DRAW_V2 and SET_TEXTURE take client heap
+ * offsets, which the driver checks and turns into VRAM offsets (§9.9). */
+#define FND_VPU_OP_SHADER_UPLOAD 0x20000000u
+#define FND_VPU_OP_SET_SHADER 0x21000000u
+#define FND_VPU_OP_SET_CONST 0x22000000u
+#define FND_VPU_OP_SET_ATTR_LAYOUT 0x23000000u
+#define FND_VPU_OP_SET_SAMPLER 0x24000000u
+#define FND_VPU_OP_DRAW_V2 0x25000000u
+#define FND_VPU_OP_SET_TEXTURE 0x26000000u
+#define FND_VPU_OP_SET_BLEND 0x27000000u
 
 /* Matrix IDs (spec_VPU.md §6.5). */
 #define FND_VPU_MATRIX_MODEL 0u
@@ -129,7 +142,61 @@ static inline fnd_status fnd_vpu_submit(fnd_handle h, const uint32_t *words, uin
     return FND_OK;
 }
 
-/* Sends one TEXTURE_UPLOAD or MODEL_UPLOAD command of any length (words[0] is
+/* CAPS bits (spec_VPU.md §7) that fnd_vpu_get_info reports. */
+#define FND_VPU_CAPS_SHADERS 0x0001u
+#define FND_VPU_CAPS_BLEND 0x0002u
+#define FND_VPU_CAPS_MIPMAP 0x0008u
+#define FND_VPU_CAPS_VRAM_TEXTURES 0x0020u
+#define FND_VPU_CAPS_RGB888 0x0040u
+#define FND_VPU_CAPS_VSIV2 0x1000u
+
+typedef struct {
+    uint32_t heap_size; /* bytes of the client heap (offsets 0 to heap_size) */
+    uint32_t caps;      /* the CAPS register: 0 on a VPU without v2 */
+    uint32_t limits;    /* the LIMITS register */
+} fnd_vpu_info;
+
+/* The client heap is the VRAM that DRAW_V2 and SET_TEXTURE address by offset. */
+static inline fnd_status fnd_vpu_get_info(fnd_handle h, fnd_vpu_info *out) {
+    fnd_msg rep;
+    fnd_status st = fnd_call(h, FND_VPU_GET_INFO, 0, 0, 0, 0, 0, &rep);
+    if (st == FND_OK) {
+        out->heap_size = rep.a0;
+        out->caps = rep.a1;
+        out->limits = rep.a2;
+    }
+    return st;
+}
+
+/* Draws and clears only the rectangle x, y, w, h (pixels, top-left origin) of
+ * the current resolution: the VPU sees it as the whole target, so NDC [-1, 1]
+ * maps onto it and clipping stops at its edges. w = h = 0 is the whole screen,
+ * which SET_RESOLUTION, SET_DOUBLE_BUFFER and RESET restore. Queued in order
+ * with the commands already sent: send pending commands first.
+ * WOULD_BLOCK when the FIFO has no room. */
+static inline fnd_status fnd_vpu_set_rect(fnd_handle h, uint32_t x, uint32_t y, uint32_t w, uint32_t hgt) {
+    uint32_t args[4] = {x, y, w, hgt};
+    return fnd_call(h, FND_VPU_SET_RECT, args, 0, 0, 0, 0, 0);
+}
+
+/* Writes bytes (a multiple of 4) at a heap offset (a multiple of 4). The write
+ * is immediate and not ordered with queued commands: wait for idle before
+ * overwriting data that a queued command may still read. */
+static inline fnd_status fnd_vpu_heap_write(fnd_handle h, uint32_t offset, const void *data, uint32_t bytes) {
+    const uint8_t *p = (const uint8_t *)data;
+    while (bytes) {
+        uint32_t n = bytes < FND_IPC_MAX_DATA ? bytes : FND_IPC_MAX_DATA;
+        uint32_t args[4] = {offset, 0, 0, 0};
+        fnd_status st = fnd_call(h, FND_VPU_HEAP_WRITE, args, p, n, 0, 0, 0);
+        if (st != FND_OK) return st;
+        p += n;
+        offset += n;
+        bytes -= n;
+    }
+    return FND_OK;
+}
+
+/* Sends one TEXTURE_UPLOAD, MODEL_UPLOAD, SHADER_UPLOAD or SET_CONST command of any length (words[0] is
  * its header, count its total words) with VPU_WRITE_PART. Retries while the
  * FIFO is full. A failure leaves the command incomplete: use fnd_vpu_reset. */
 static inline fnd_status fnd_vpu_upload(fnd_handle h, const uint32_t *words, uint32_t count) {

@@ -302,16 +302,20 @@ VPU の出力 GP の既定は 7（最前面）です。`High` では VPU の描�
 | `0x021000〜0x021FFF` | 4 KiB | PCG mode 3 の 8×16 フォント |
 | `0x022000〜0x0FFFFF` | 約 888 KiB | **スプライトのプール**（SAT とパターン。§12.3 が管理） |
 | `0x100000〜0x125FFF` | 150 KiB | RGB555 ビットマップ |
+| `0x180000〜0x1FFFFF` | 512 KiB | `/dev/vpu` のクライアントヒープ（VRAM が `0xB00000` 未満のとき） |
 | `0x200000〜0x2383FF` | 225 KiB | RGB888 ビットマップ（エンジンは使わない） |
 | `0x400000〜0x52BFFF` | 1200 KiB | VPU 色ターゲット（RGBA8888。`Low` は先頭 300 KiB） |
 | `0x52C000〜0x657FFF` | 1200 KiB | VPU Z ターゲット（binary32。`Low` は先頭 300 KiB） |
 | `0x658000〜0x783FFF` | 1200 KiB | SGC の描画面（RGBA8888、`SURFACE_BASE` の reset 値） |
 | `0x784000〜0x8AFFFF` | 1200 KiB | VPU の2枚目の色面（`High` のダブルバッファ） |
 | `0x8B0000〜0x9DBFFF` | 1200 KiB | SGC の2枚目の描画面（`High` のダブルバッファ） |
+| `0xA00000〜`VRAM 末尾 | 1 MiB 以上 | `/dev/vpu` のクライアントヒープ（VRAM が `0xB00000` 以上のとき） |
 
 `Low` のダブルバッファの2枚目は、`High` 用の確保領域の中に置きます（VPU は `0x44B000`、SGC は `0x6A3000`）。`High` の2枚目は 8 MiB に収まらず、VPU には 9 MiB、SGC には 10 MiB 以上の VRAM が必要です。ドライバの操作は [Foundation API 仕様 §9.3、§9.9](spec_Foundation_API.md) です。
 
 VPU のターゲットと SGC の描画面はデバイスの reset 値（[VPU 仕様 §5.1](spec_VPU.md)、[SGC 仕様 §6](spec_SGC.md)）で、`Low` と `High` で番地は変わりません。VRAM の最低容量 8 MiB の後半にあるので、先頭 4 MiB の領域とは重なりません。
+
+クライアントヒープは VPU v2 の頂点・インデックス・テクスチャを置く領域で、`/dev/vpu` のクライアントはヒープの先頭からの offset で指定します（[Foundation API 仕様 §9.9](spec_Foundation_API.md)）。VRAM が足りるときはどの面の確保とも重ならない `0xA00000` から上全体、足りないときはどの VDP モードでも使わない `0x180000` からの 512 KiB です。
 
 VRAM の各領域の持ち主はカーネルのドライバです。ユーザーは VRAM のアドレスを直接指定しません（§12.3、§12.4）。
 
