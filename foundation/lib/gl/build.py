@@ -6,7 +6,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-SOURCES = ("gl.c", "draw.c", "tex.c", "vsi.c", "fndgl.c")
+SOURCES = ("gl.c", "draw.c", "tex.c", "vsi.c", "fndgl.c", "shader.c", "glsl_parse.c", "glsl_gen.c", "glsl_link.c")
 
 
 def build(out, fnd, clang=None, optimization="-O2", *, run=None):

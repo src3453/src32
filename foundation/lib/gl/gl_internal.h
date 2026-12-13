@@ -128,6 +128,16 @@ typedef struct {
 } fgl_texture;
 
 typedef struct {
+    GLint size;
+    GLenum type;
+    uint32_t normalized, enabled;
+    GLsizei stride; /* in bytes, never 0 */
+    const uint8_t *pointer;
+} fgl_attrib;
+
+typedef struct fgl_object fgl_object; /* a shader or a program (shader.c) */
+
+typedef struct {
     uint32_t *ops;
     uint32_t count, capacity;
     uint32_t defined;
@@ -140,6 +150,8 @@ typedef struct {
 #define MAX_LISTS 4096
 #define MAX_PROGRAMS 16
 #define BATCH_VERTICES 1536
+#define TEXTURE_UNITS 4
+#define VERTEX_ATTRIBS 16
 
 enum { BATCH_NONE, BATCH_TRIANGLES, BATCH_PRE };
 
@@ -218,13 +230,23 @@ typedef struct {
     float fog_density, fog_start, fog_end, fog_color[4];
 
     fgl_texture *textures; /* MAX_TEXTURES; index = name */
-    GLuint bound;
+    GLuint bound[TEXTURE_UNITS];
+    uint32_t active_unit;
     GLenum env_mode;
     float env_color[4];
     GLint unpack_alignment, unpack_row_length, unpack_skip_rows, unpack_skip_pixels, pack_alignment;
 
     fgl_array vertex_array, normal_array, color_array, texcoord_array;
     uint32_t client_state; /* bit 0 vertex, 1 normal, 2 color, 3 texcoord */
+
+    /* Shaders and programs */
+    fgl_object *objects;
+    GLuint program;           /* in use, 0 = fixed function */
+    GLuint constants_owner;   /* the program whose constants the VPU holds, 0 none */
+    fgl_attrib attrib[VERTEX_ATTRIBS];
+    float generic[VERTEX_ATTRIBS][4];
+    uint32_t dummy_texture;   /* heap offset of the 1x1 black texel */
+    uint32_t dummy_registered;
 
     /* Display lists */
     fgl_list *lists; /* MAX_LISTS; index = name */
@@ -325,4 +347,13 @@ int fgl_send_rect(const GLint *rect); /* VPU_SET_RECT in GL window coordinates; 
 uint32_t fgl_sampler_mode(const fgl_texture *t);
 int fgl_clear_rect(GLint *r);
 void fgl_reset_vpu_state(void); /* forget what was sent: the next draw resends everything */
+
+/* draw.c helpers shared with shader.c */
+void fgl_fragment_state(int cull);                  /* SET_STATE and SET_BLEND */
+void fgl_bind_unit(uint32_t unit, fgl_texture *t);  /* SET_TEXTURE and SET_SAMPLER; t = 0: black */
+int fgl_ring_draw(const void *vertices, uint32_t count, uint32_t stride);
+void fgl_clip_adjust(float *scale, float *offset);
+fgl_texture *fgl_unit_texture(uint32_t unit);       /* complete texture of a unit, or 0 */
+void fgl_program_draw(GLenum mode, GLint first, GLsizei count, GLenum index_type, const GLvoid *indices);
+void fgl_free_objects(void);
 #endif

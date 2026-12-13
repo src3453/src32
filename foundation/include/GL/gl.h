@@ -594,6 +594,134 @@ static inline void glTexParameterf(GLenum target, GLenum pname, GLfloat param) {
 }
 static inline void glTexEnvf(GLenum target, GLenum pname, GLfloat param) { fgl_TexEnvf(target, pname, FGL__F(param)); }
 
+/* ---- GLSL (the OpenGL ES 2.0 shader API, doc/spec_Foundation_gl.md §5) ----- */
+
+typedef char GLchar;
+
+#define GL_FRAGMENT_SHADER 0x8B30
+#define GL_VERTEX_SHADER 0x8B31
+#define GL_SHADER_TYPE 0x8B4F
+#define GL_DELETE_STATUS 0x8B80
+#define GL_COMPILE_STATUS 0x8B81
+#define GL_LINK_STATUS 0x8B82
+#define GL_VALIDATE_STATUS 0x8B83
+#define GL_INFO_LOG_LENGTH 0x8B84
+#define GL_ATTACHED_SHADERS 0x8B85
+#define GL_ACTIVE_UNIFORMS 0x8B86
+#define GL_SHADER_SOURCE_LENGTH 0x8B88
+#define GL_ACTIVE_ATTRIBUTES 0x8B89
+#define GL_SHADING_LANGUAGE_VERSION 0x8B8C
+#define GL_CURRENT_PROGRAM 0x8B8D
+#define GL_ACTIVE_TEXTURE 0x84E0
+#define GL_TEXTURE0 0x84C0
+#define GL_TEXTURE1 0x84C1
+#define GL_TEXTURE2 0x84C2
+#define GL_TEXTURE3 0x84C3
+#define GL_MAX_VERTEX_ATTRIBS 0x8869
+#define GL_MAX_TEXTURE_IMAGE_UNITS 0x8872
+#define GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS 0x8B4C
+#define GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS 0x8B4D
+#define GL_MAX_VERTEX_UNIFORM_VECTORS 0x8DFB
+#define GL_MAX_VARYING_VECTORS 0x8DFC
+#define GL_MAX_FRAGMENT_UNIFORM_VECTORS 0x8DFD
+
+void glActiveTexture(GLenum texture);
+GLuint glCreateShader(GLenum type);
+void glShaderSource(GLuint shader, GLsizei count, const GLchar *const *strings, const GLint *lengths);
+void glCompileShader(GLuint shader);
+void glDeleteShader(GLuint shader);
+void glGetShaderiv(GLuint shader, GLenum pname, GLint *params);
+void glGetShaderInfoLog(GLuint shader, GLsizei size, GLsizei *length, GLchar *log);
+GLuint glCreateProgram(void);
+void glAttachShader(GLuint program, GLuint shader);
+void glDetachShader(GLuint program, GLuint shader);
+void glBindAttribLocation(GLuint program, GLuint index, const GLchar *name);
+void glLinkProgram(GLuint program);
+void glUseProgram(GLuint program);
+void glDeleteProgram(GLuint program);
+void glGetProgramiv(GLuint program, GLenum pname, GLint *params);
+void glGetProgramInfoLog(GLuint program, GLsizei size, GLsizei *length, GLchar *log);
+GLint glGetAttribLocation(GLuint program, const GLchar *name);
+GLint glGetUniformLocation(GLuint program, const GLchar *name);
+void glUniform1fv(GLint location, GLsizei count, const GLfloat *value);
+void glUniform2fv(GLint location, GLsizei count, const GLfloat *value);
+void glUniform3fv(GLint location, GLsizei count, const GLfloat *value);
+void glUniform4fv(GLint location, GLsizei count, const GLfloat *value);
+void glUniform1iv(GLint location, GLsizei count, const GLint *value);
+void glUniform2iv(GLint location, GLsizei count, const GLint *value);
+void glUniform3iv(GLint location, GLsizei count, const GLint *value);
+void glUniform4iv(GLint location, GLsizei count, const GLint *value);
+void glEnableVertexAttribArray(GLuint index);
+void glDisableVertexAttribArray(GLuint index);
+void glVertexAttrib4fv(GLuint index, const GLfloat *value);
+
+GLuint fgl_IsShader(GLuint name);
+GLuint fgl_IsProgram(GLuint name);
+void fgl_UniformMatrix(GLuint n, GLint location, GLsizei count, GLuint transpose, const GLfloat *value);
+void fgl_VertexAttribPointer(GLuint index, GLint size, GLenum type, GLuint normalized, GLsizei stride,
+                             const GLvoid *pointer);
+
+static inline GLboolean glIsShader(GLuint name) { return (GLboolean)fgl_IsShader(name); }
+static inline GLboolean glIsProgram(GLuint name) { return (GLboolean)fgl_IsProgram(name); }
+static inline void glUniform1f(GLint l, GLfloat x) { glUniform1fv(l, 1, &x); }
+static inline void glUniform2f(GLint l, GLfloat x, GLfloat y) {
+    GLfloat v[2] = {x, y};
+    glUniform2fv(l, 1, v);
+}
+static inline void glUniform3f(GLint l, GLfloat x, GLfloat y, GLfloat z) {
+    GLfloat v[3] = {x, y, z};
+    glUniform3fv(l, 1, v);
+}
+static inline void glUniform4f(GLint l, GLfloat x, GLfloat y, GLfloat z, GLfloat w) {
+    GLfloat v[4] = {x, y, z, w};
+    glUniform4fv(l, 1, v);
+}
+static inline void glUniform1i(GLint l, GLint x) { glUniform1iv(l, 1, &x); }
+static inline void glUniform2i(GLint l, GLint x, GLint y) {
+    GLint v[2] = {x, y};
+    glUniform2iv(l, 1, v);
+}
+static inline void glUniform3i(GLint l, GLint x, GLint y, GLint z) {
+    GLint v[3] = {x, y, z};
+    glUniform3iv(l, 1, v);
+}
+static inline void glUniform4i(GLint l, GLint x, GLint y, GLint z, GLint w) {
+    GLint v[4] = {x, y, z, w};
+    glUniform4iv(l, 1, v);
+}
+static inline void glUniformMatrix2fv(GLint l, GLsizei count, GLboolean transpose, const GLfloat *v) {
+    fgl_UniformMatrix(2, l, count, transpose, v);
+}
+static inline void glUniformMatrix3fv(GLint l, GLsizei count, GLboolean transpose, const GLfloat *v) {
+    fgl_UniformMatrix(3, l, count, transpose, v);
+}
+static inline void glUniformMatrix4fv(GLint l, GLsizei count, GLboolean transpose, const GLfloat *v) {
+    fgl_UniformMatrix(4, l, count, transpose, v);
+}
+static inline void glVertexAttribPointer(GLuint index, GLint size, GLenum type, GLboolean normalized,
+                                         GLsizei stride, const GLvoid *pointer) {
+    fgl_VertexAttribPointer(index, size, type, normalized, stride, pointer);
+}
+static inline void glVertexAttrib1f(GLuint i, GLfloat x) {
+    GLfloat v[4] = {x, 0, 0, 1};
+    glVertexAttrib4fv(i, v);
+}
+static inline void glVertexAttrib2f(GLuint i, GLfloat x, GLfloat y) {
+    GLfloat v[4] = {x, y, 0, 1};
+    glVertexAttrib4fv(i, v);
+}
+static inline void glVertexAttrib3f(GLuint i, GLfloat x, GLfloat y, GLfloat z) {
+    GLfloat v[4] = {x, y, z, 1};
+    glVertexAttrib4fv(i, v);
+}
+static inline void glVertexAttrib4f(GLuint i, GLfloat x, GLfloat y, GLfloat z, GLfloat w) {
+    GLfloat v[4] = {x, y, z, w};
+    glVertexAttrib4fv(i, v);
+}
+static inline void glVertexAttrib1fv(GLuint i, const GLfloat *v) { glVertexAttrib1f(i, v[0]); }
+static inline void glVertexAttrib2fv(GLuint i, const GLfloat *v) { glVertexAttrib2f(i, v[0], v[1]); }
+static inline void glVertexAttrib3fv(GLuint i, const GLfloat *v) { glVertexAttrib3f(i, v[0], v[1], v[2]); }
+
 #ifdef __cplusplus
 }
 #endif

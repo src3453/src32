@@ -602,8 +602,9 @@ def main(argv=None):
                                         root / "bin" / f"{name}.wax", args, f"foundation.{name}", fnd, *libs,
                                         stack=0x20000 if name in PIKA_COMMANDS else 0x10000 if name in STB_COMMANDS else
                                         0x8000 if name in TCON_COMMANDS or name == "browse" else
-                                        0x10000 if name in ADVGE_COMMANDS else STACK,
-                                        heap=0x80000 if name == "browse" else 0x100000 if name in ADVGE_COMMANDS else 0,
+                                        0x10000 if name in ADVGE_COMMANDS else
+                                        0x8000 if name in GL_COMMANDS else STACK,
+                                        heap=0x80000 if name == "browse" else 0x100000 if name in ADVGE_COMMANDS or name in GL_COMMANDS else 0,
                                         # libstb.h needs <stdlib.h> for size_t in a program without a libc.
                                         extra=("-I", str(FOUNDATION / "include/stb-nolibc")) if name in STB_COMMANDS else
                                         ("-I", str(EDITOR_DIR)) if name in TCON_COMMANDS else ()))

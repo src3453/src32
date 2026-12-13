@@ -136,6 +136,21 @@ static int intersect(GLint *r, const GLint *a, const GLint *b) {
     return r[2] && r[3];
 }
 
+/* The viewport and depth range as a clip-space scale and offset inside the draw
+ * rectangle, for the epilogue of GLSL vertex shaders. */
+void fgl_clip_adjust(float *scale, float *offset) {
+    fgl_update_matrices();
+    float rx = (float)CTX->rect[0], ry = (float)CTX->rect[1];
+    float w = (float)CTX->rect[2], h = (float)CTX->rect[3];
+    float vx = (float)CTX->viewport[0] - rx, vy = (float)CTX->viewport[1] - ry;
+    float vw = (float)CTX->viewport[2], vh = (float)CTX->viewport[3];
+    float n = CTX->depth_range[0], f = CTX->depth_range[1];
+    scale[0] = vw / w, offset[0] = (2.0f * vx + vw) / w - 1.0f;
+    scale[1] = vh / h, offset[1] = (2.0f * vy + vh) / h - 1.0f;
+    scale[2] = (f - n) * 0.5f, offset[2] = (f + n) * 0.5f;
+    scale[3] = 1.0f, offset[3] = 0.0f;
+}
+
 /* The draw rectangle: viewport, screen and (when enabled) scissor box. */
 static void update_rect(void) {
     fgl_context *c = CTX;
@@ -975,7 +990,15 @@ static int get_values(GLenum pname, float *f, GLint *i, int *is_int) {
     case GL_COLOR_MATERIAL_FACE: i[0] = (GLint)c->color_material_face; return 1;
     case GL_COLOR_MATERIAL_PARAMETER: i[0] = (GLint)c->color_material_mode; return 1;
     case GL_FOG_MODE: i[0] = (GLint)c->fog_mode; return 1;
-    case GL_TEXTURE_BINDING_2D: i[0] = (GLint)c->bound; return 1;
+    case GL_TEXTURE_BINDING_2D: i[0] = (GLint)c->bound[c->active_unit]; return 1;
+    case GL_ACTIVE_TEXTURE: i[0] = (GLint)(GL_TEXTURE0 + c->active_unit); return 1;
+    case GL_CURRENT_PROGRAM: i[0] = (GLint)c->program; return 1;
+    case GL_MAX_VERTEX_ATTRIBS: i[0] = VERTEX_ATTRIBS; return 1;
+    case GL_MAX_TEXTURE_IMAGE_UNITS: case GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS: i[0] = TEXTURE_UNITS; return 1;
+    case GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS: i[0] = 0; return 1;
+    case GL_MAX_VARYING_VECTORS: i[0] = 8; return 1;
+    case GL_MAX_VERTEX_UNIFORM_VECTORS: i[0] = 254; return 1;
+    case GL_MAX_FRAGMENT_UNIFORM_VECTORS: i[0] = 254; return 1;
     case GL_LIST_BASE: i[0] = (GLint)c->list_base; return 1;
     case GL_LIST_INDEX: i[0] = (GLint)c->compiling; return 1;
     case GL_LIST_MODE: i[0] = c->compiling ? (GLint)c->list_mode : 0; return 1;
@@ -1062,6 +1085,7 @@ const GLubyte *glGetString(GLenum name) {
     case GL_VENDOR: return (const GLubyte *)"CPT32 Foundation";
     case GL_RENDERER: return (const GLubyte *)"VPU v2 (libgl)";
     case GL_VERSION: return (const GLubyte *)"1.1 Foundation-libgl-1.0";
+    case GL_SHADING_LANGUAGE_VERSION: return (const GLubyte *)"OpenGL ES GLSL ES 1.00 Foundation-libgl";
     case GL_EXTENSIONS:
         return (const GLubyte *)"GL_EXT_bgra GL_EXT_texture_edge_clamp GL_SGIS_texture_edge_clamp "
                                 "GL_ARB_texture_mirrored_repeat GL_SGIS_generate_mipmap GL_EXT_rescale_normal";

@@ -1,6 +1,6 @@
 # libgl: OpenGL 1.1 互換レイヤー（Foundation）
 
-libgl は Foundation のプログラムに OpenGL 1.1 の API を提供する WAL「gl」1.0（`/lib/gl.1.wal`、ソースは [`foundation/lib/gl`](../foundation/lib/gl)）です。固定機能パイプラインを VPU v2 の VSI シェーダ（[VPU 仕様 §11](spec_VPU.md)）に変換し、`/dev/vpu` の v2 コマンドとクライアントヒープ（[API 仕様 §9.9](spec_Foundation_API.md)）で描きます。見本と動作確認は `gldemo`（[シェル仕様](spec_Foundation_shell.md)）、テストは `foundation/tests/gl` です。
+libgl は Foundation のプログラムに OpenGL 1.1 の API を提供する WAL「gl」1.0（`/lib/gl.1.wal`、ソースは [`foundation/lib/gl`](../foundation/lib/gl)）です。固定機能パイプラインを VPU v2 の VSI シェーダ（[VPU 仕様 §11](spec_VPU.md)）に変換し、`/dev/vpu` の v2 コマンドとクライアントヒープ（[API 仕様 §9.9](spec_Foundation_API.md)）で描きます。GLSL ES 1.00 のシェーダ（§5）も使えます。見本と動作確認は `gldemo`（[シェル仕様](spec_Foundation_shell.md)）、テストは `foundation/tests/gl` です。
 
 ## 1. 使い方
 
@@ -102,8 +102,45 @@ OpenGL 1.1 の次の機能に対応します。
 - **数値**: VPU の FP32 の規則（[VPU 仕様 §11.4](spec_VPU.md)）で計算します。色は 8 bit で、`FNDGL_DITHER` は RGB555 にディザを掛けます。
 - **エラー**: プログラムが VPU の命令数を超えたとき、ヒープが足りないとき、ドライバが拒んだときは `GL_OUT_OF_MEMORY` です。
 
-## 5. 今後
+## 5. GLSL ES 1.00 とシェーダ API
 
-1. GLSL: OpenGL ES 2.0 系の GLSL（`#version 100`）を VSI へ翻訳するコンパイラを libgl に加え、`glCreateShader`／`glShaderSource`／`glCompileShader`／`glLinkProgram`／`glUniform*`／`glVertexAttribPointer` を提供する。分岐とループは VSIv2 を使う。固定機能もそのコンパイラの上の組み込みシェーダへ移せる。
+OpenGL ES 2.0 系のプログラマブルシェーダを、同じ文脈で使えます。`#version 100` の GLSL を libgl 内のコンパイラ（`foundation/lib/gl/glsl*.c`）が VSI に翻訳します。コンパイラは libc も OS も使わないので、ホストの C コンパイラでもテストします（`foundation/tests/gl/test_glsl.py`）。
+
+`glUseProgram(0)` なら固定機能、0 以外ならそのプログラムで描きます。深度テスト、ブレンド、カリング、ビューポート、シザー、書き込みマスクは両方に共通です。
+
+### 5.1 API
+
+`glCreateShader`、`glShaderSource`、`glCompileShader`、`glGetShaderiv`、`glGetShaderInfoLog`、`glDeleteShader`、`glCreateProgram`、`glAttachShader`、`glDetachShader`、`glBindAttribLocation`、`glLinkProgram`、`glGetProgramiv`、`glGetProgramInfoLog`、`glUseProgram`、`glDeleteProgram`、`glIsShader`、`glIsProgram`、`glGetAttribLocation`、`glGetUniformLocation`、`glUniform{1,2,3,4}{f,i}[v]`、`glUniformMatrix{2,3,4}fv`、`glVertexAttrib{1,2,3,4}f[v]`、`glVertexAttribPointer`、`glEnableVertexAttribArray`、`glDisableVertexAttribArray`、`glActiveTexture`（`GL_TEXTURE0`〜`GL_TEXTURE3`。固定機能はユニット 0 だけを使います）。
+
+- プログラムの使用中の描画は `glDrawArrays` と `glDrawElements` の三角形（`GL_TRIANGLES`、`GL_TRIANGLE_STRIP`、`GL_TRIANGLE_FAN`、`GL_QUADS`、`GL_QUAD_STRIP`、`GL_POLYGON`）だけです。点と線、`glBegin`、`glArrayElement` は `GL_INVALID_OPERATION` です。
+- GLSL を使うプログラムは、リンク中のコンパイラの再帰のために 32 KiB 以上のユーザースタックが必要です（`foundation/boot/build.py` の `GL_COMMANDS`）。コンパイルとリンクの間だけ、ヒープから約 1 MiB（大きなシェーダでは最大 2.25 MiB）を使います。nommu では `heap_hint`（`gldemo` は 1 MiB）で予約してください。
+- 頂点属性は 16 個。配列の型は `GL_BYTE`〜`GL_UNSIGNED_INT` と `GL_FLOAT`（`normalized` は ES 2.0 の式）。バッファオブジェクトはなく、ポインタはユーザーのメモリです。
+- `glPolygonMode`、`glShadeModel` はプログラムの描画に効きません。表示リストはシェーダ API の呼び出しを記録しません。
+
+### 5.2 言語の対応範囲
+
+- 型: `void`、`float`、`int`、`bool`、`vec2`〜`vec4`、`ivec*`、`bvec*`、`mat2`〜`mat4`、`sampler2D`、これらの 1 次元配列。`int` も binary32 で計算します（整数の除算は 0 方向へ丸めます）。
+- 修飾子: `attribute`、`uniform`、`varying`、`const`、`in`／`out`／`inout` の引数。精度修飾子と `precision` 文は読み飛ばします。
+- 演算子: 代入と複合代入、`++`／`--`、四則、比較、論理、`?:`、`,`、swizzle、添字。行列とベクトルの積。
+- 文: 宣言、`if`／`else`、`for`、`break`、`continue`、`return`、`discard`、ユーザー関数（再帰は不可）。
+- 組み込み関数: `radians`、`degrees`、`sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`pow`、`exp`、`log`、`exp2`、`log2`、`sqrt`、`inversesqrt`、`abs`、`sign`、`floor`、`ceil`、`fract`、`mod`、`min`、`max`、`clamp`、`mix`、`step`、`smoothstep`、`length`、`distance`、`dot`、`cross`、`normalize`、`faceforward`、`reflect`、`refract`、`matrixCompMult`、`lessThan`、`lessThanEqual`、`greaterThan`、`greaterThanEqual`、`equal`、`notEqual`、`any`、`all`、`not`、`texture2D`、`texture2DProj`。
+- 組み込み変数: `gl_Position`、`gl_PointSize`（書くだけ）、`gl_FragColor`、`gl_FragData[0]`、`gl_FragCoord`。
+- プリプロセッサ: `#version 100`、オブジェクト形式の `#define`／`#undef`、`#if`（整数、`defined`、`!`、`&&`、`||`）、`#ifdef`、`#ifndef`、`#elif`、`#else`、`#endif`、`#extension`／`#pragma`／`#line`（無視）。`GL_ES` と `__VERSION__` を定義します。
+
+ない機能（コンパイルエラー）: 構造体、`while`／`do`、関数形式のマクロ、`textureCube`、`texture2DLod`／バイアス付き `texture2D`、`gl_FrontFacing`、`gl_PointCoord`、頂点シェーダのテクスチャ参照。
+
+### 5.3 コード生成
+
+- 生成するコードは分岐のない直線です。`if` の中の代入は条件による選択（`CMP`）に、`discard` は `KIL` にします。ループはコンパイル時に展開するので、`for` の初期値、条件（`添字 比較 定数式`）、増分は定数式に限ります（GLSL ES 1.00 付録 A の形）。展開は 256 回までです。
+- ユーザー関数は呼び出し位置に展開します。
+- `uniform` の配列を定数でない添字で読むと `LDC` を使うので、VPU に VSIv2（`CAPS` bit12）が必要です。ローカル配列の動的な添字は使えません。
+- 命令数は VSIv1 の上限（頂点 128、フラグメント 64）を超えると、VSIv2 がある VPU では VSIv2（256、128）として送ります。どちらも超えるとリンクエラーです。一時レジスタ 16 本を超える場合もリンクエラーです（退避はしません）。
+- `sin`／`cos` などは多項式、`pow` は `EX2`／`LG2`、`sqrt` は `RSQ` と `RCP` で計算します。精度は VPU の表（[VPU 仕様 §11.4](spec_VPU.md)）と多項式の誤差（おおむね 1e-4）の範囲です。
+- `gl_Position` の後に、ビューポートと深度範囲の拡大・移動（§2.3）を足します。`gl_FragCoord` は描画矩形の位置を加えて GL の窓座標（y 上向き）に直します。
+- `uniform` は 1 スカラー／ベクトルが定数 1 本、行列は列の数だけ使います。定数は各ステージ 256 本（リテラルを含む）です。`varying` は 1 変数が 1 本（行列は列数）で 8 本まで、サンプラは 4 個までです。
+
+## 6. 今後
+
+1. 固定機能を GLSL の組み込みシェーダへ移す。VSIv2 の `IF`／`LOOP` を使う直線でないコード生成、構造体、`while`。
 2. 頂点バッファオブジェクトをクライアントヒープへ常駐させ、`DRAW_V2` のインデックス描画を使う。
 3. GL 1.2〜1.3 の追加（マルチテクスチャ、`GL_ADD` 以外の環境の組み合わせ、`glDrawRangeElements` など）。

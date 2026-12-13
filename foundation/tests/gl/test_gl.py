@@ -113,6 +113,34 @@ class GlTests(unittest.TestCase):
         for x, y in ((146, 170), (234, 170), (190, 126), (190, 214)):
             self.assertColor(pixels, x, y, background, tolerance=0)
 
+    def test_shader_picture(self):
+        text, size, pixels = self.run_shell((30, 'gldemo -s\\n'), frames=600)
+        self.assertIn('gldemo: ok', text)
+        self.assertEqual(size, (320, 240))
+        background = (0, 0, 64)
+        self.assertColor(pixels, 12, 120, background, tolerance=0)
+        # Uniform-tinted squares with a depth test, and a blended indexed one.
+        self.assertColor(pixels, 40, 160, (255, 0, 0))
+        self.assertColor(pixels, 80, 170, (255, 0, 0))
+        self.assertColor(pixels, 120, 130, (0, 255, 0))
+        self.assertColor(pixels, 40, 210, (255, 128, 0), tolerance=16)
+        # A texture on unit 1: the blue texel was discarded.
+        self.assertColor(pixels, 235, 45, (255, 255, 255))
+        self.assertColor(pixels, 285, 45, (255, 0, 0))
+        self.assertColor(pixels, 235, 95, (0, 255, 0))
+        self.assertColor(pixels, 285, 95, background)
+        # gl_FragCoord and an unrolled loop: one more step every 10 pixels.
+        for x, red in ((185, 64), (195, 128), (205, 191), (215, 255)):
+            self.assertColor(pixels, x, 185, (red, 0, 255), tolerance=4)
+            self.assertColor(pixels, x, 210, (red, 255, 255), tolerance=4)
+        # Per-pixel lighting: brightest where the normal faces the light.
+        middle, side = pixels[screen(70, 50)], pixels[screen(25, 50)]
+        self.assertGreater(middle[0], 230)
+        self.assertLess(side[0], 40)
+        self.assertGreater(side[2], 40)
+        # The fixed function still works afterwards.
+        self.assertColor(pixels, 170, 40, (255, 0, 255))
+
     def test_animation_and_quit_restore_the_console(self):
         text, size, pixels = self.run_shell((30, 'gldemo\\n'), (400, 'q'), (500, 'gldemo -x\\n'), frames=600)
         self.assertEqual(size, (640, 240))

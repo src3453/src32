@@ -1,16 +1,17 @@
 /* gldemo: a libgl (OpenGL 1.1 on the VPU) sample (doc/spec_Foundation_gl.md).
  *
- *   gldemo [-h] [-t]
+ *   gldemo [-h] [-t | -s]
  *
  * A lit, textured, fogged cube spins until q or Esc. -h uses 640x480. -t draws
  * one fixed test picture instead (foundation/tests/gl checks its pixels):
  * a display list, depth test, blending, alpha test, a textured vertex array,
- * wide lines, a point and a lit cube in its own viewport. */
+ * wide lines, a point and a lit cube in its own viewport. -s draws a second
+ * fixed picture with GLSL ES shaders. */
 #include "cmd.h"
 #include <GL/fndgl.h>
 #include <foundation/keyboard.h>
 
-#define USAGE "gldemo [-h] [-t]\n"
+#define USAGE "gldemo [-h] [-t | -s]\n"
 
 static int equal(const char *a, const char *b) {
     while (*a && *a == *b) ++a, ++b;
@@ -194,13 +195,169 @@ static void test_picture(void) {
     glViewport(0, 0, 320, 240);
 }
 
+/* -s: the same screen through GLSL ES programs. Positions are in pixels. */
+static const char *const VERTEX_SOURCE =
+    "attribute vec3 position;\n"
+    "attribute vec4 extra;\n"
+    "uniform vec2 screen;\n"
+    "varying vec4 v;\n"
+    "void main() {\n"
+    "  v = extra;\n"
+    "  gl_Position = vec4(position.xy / screen * 2.0 - 1.0, position.z, 1.0);\n"
+    "}\n";
+
+static const char *const FRAGMENT_SOURCE[] = {
+    /* 0: a uniform times the varying */
+    "precision mediump float;\n"
+    "uniform vec4 tint;\n"
+    "varying vec4 v;\n"
+    "void main() { gl_FragColor = v * tint; }\n",
+    /* 1: a texture on unit 1; blue texels are discarded */
+    "precision mediump float;\n"
+    "uniform sampler2D image;\n"
+    "varying vec4 v;\n"
+    "void main() {\n"
+    "  vec4 c = texture2D(image, v.xy);\n"
+    "  if (c.b > 0.5 && c.r < 0.5) discard;\n"
+    "  gl_FragColor = c;\n"
+    "}\n",
+    /* 2: stripes from gl_FragCoord and a loop */
+    "precision mediump float;\n"
+    "varying vec4 v;\n"
+    "void main() {\n"
+    "  float level = 0.0;\n"
+    "  for (int i = 0; i < 4; ++i) if (gl_FragCoord.x > 180.0 + 10.0 * float(i)) level += 0.25;\n"
+    "  gl_FragColor = vec4(level, gl_FragCoord.y > 200.0 ? 1.0 : 0.0, v.b, 1.0);\n"
+    "}\n",
+    /* 3: per-pixel diffuse and specular light on a bumped normal */
+    "precision mediump float;\n"
+    "uniform vec3 light;\n"
+    "varying vec4 v;\n"
+    "void main() {\n"
+    "  vec3 n = normalize(vec3(v.xy, 1.0));\n"
+    "  vec3 l = normalize(light);\n"
+    "  float diffuse = max(dot(n, l), 0.0);\n"
+    "  float spec = pow(max(dot(reflect(-l, n), vec3(0.0, 0.0, 1.0)), 0.0), 16.0);\n"
+    "  gl_FragColor = vec4(vec3(0.1, 0.1, 0.4) * diffuse + vec3(spec), 1.0);\n"
+    "}\n",
+};
+
+static GLuint build_program(const char *fragment) {
+    GLuint vs = glCreateShader(GL_VERTEX_SHADER), fs = glCreateShader(GL_FRAGMENT_SHADER);
+    GLuint program = glCreateProgram();
+    glShaderSource(vs, 1, &VERTEX_SOURCE, 0);
+    glShaderSource(fs, 1, &fragment, 0);
+    glCompileShader(vs);
+    glCompileShader(fs);
+    glAttachShader(program, vs);
+    glAttachShader(program, fs);
+    glBindAttribLocation(program, 0, "position");
+    glBindAttribLocation(program, 1, "extra");
+    glLinkProgram(program);
+    GLint ok = 0;
+    glGetProgramiv(program, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        static GLchar log[512];
+        glGetShaderInfoLog(vs, sizeof log, 0, log);
+        cmd_out(log);
+        glGetShaderInfoLog(fs, sizeof log, 0, log);
+        cmd_out(log);
+        glGetProgramInfoLog(program, sizeof log, 0, log);
+        cmd_out(log);
+    }
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    return ok ? program : 0;
+}
+
+/* A rectangle as a strip: positions in pixels, extra from (u0, v0) to (u1, v1). */
+static void rectangle(float x0, float y0, float x1, float y1, float z, float u0, float v0, float u1, float v1,
+                      float b, float a) {
+    const float positions[12] = {x0, y0, z, x1, y0, z, x0, y1, z, x1, y1, z};
+    const float extra[16] = {u0, v0, b, a, u1, v0, b, a, u0, v1, b, a, u1, v1, b, a};
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, positions);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 0, extra);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+static GLuint use(GLuint program) {
+    glUseProgram(program);
+    glUniform2f(glGetUniformLocation(program, "screen"), 320.0f, 240.0f);
+    return program;
+}
+
+static int shader_picture(void) {
+    GLuint programs[4];
+    for (int i = 0; i < 4; ++i)
+        if (!(programs[i] = build_program(FRAGMENT_SOURCE[i]))) return 0;
+
+    glClearColor(0.0f, 0.0f, 0.25f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+
+    /* A red square, then a green one behind it; the uniform tints them. */
+    GLuint p = use(programs[0]);
+    glUniform4f(glGetUniformLocation(p, "tint"), 1.0f, 1.0f, 1.0f, 1.0f);
+    rectangle(20, 150, 100, 230, -0.5f, 1, 0, 1, 0, 0, 1);
+    rectangle(60, 110, 140, 190, 0.5f, 0, 1, 0, 1, 0, 1);
+    /* Half-transparent yellow over the red square, by index. */
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDisable(GL_DEPTH_TEST);
+    glUniform4f(glGetUniformLocation(p, "tint"), 1.0f, 1.0f, 0.0f, 0.5f);
+    static const float corners[12] = {20, 190, 0, 60, 190, 0, 60, 230, 0, 20, 230, 0};
+    static const GLubyte white[16] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255};
+    static const GLubyte order[6] = {0, 1, 2, 0, 2, 3};
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, corners);
+    glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, 0, white);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_BYTE, order);
+    glDisable(GL_BLEND);
+
+    /* White, red / green, blue texels; the blue one is discarded. */
+    static const GLubyte texels[12] = {255, 255, 255, 255, 0, 0, 0, 255, 0, 0, 0, 255};
+    GLuint texture;
+    glActiveTexture(GL_TEXTURE1);
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 2, 2, 0, GL_RGB, GL_UNSIGNED_BYTE, texels);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glActiveTexture(GL_TEXTURE0);
+    p = use(programs[1]);
+    glUniform1i(glGetUniformLocation(p, "image"), 1);
+    rectangle(210, 20, 310, 120, 0, 0, 0, 1, 1, 0, 1);
+
+    use(programs[2]);
+    rectangle(180, 180, 220, 220, 0, 0, 0, 0, 0, 1, 1);
+
+    /* Light from the front over normals that tilt left to right. */
+    p = use(programs[3]);
+    glUniform3f(glGetUniformLocation(p, "light"), 0.0f, 0.0f, 1.0f);
+    rectangle(20, 20, 120, 80, 0, -1, 0, 1, 0, 0, 1);
+
+    /* The fixed function again, after the programs. */
+    glUseProgram(0);
+    glDisableVertexAttribArray(0);
+    glDisableVertexAttribArray(1);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0.0, 320.0, 0.0, 240.0, -10.0, 10.0);
+    glColor3f(1.0f, 0.0f, 1.0f);
+    glRectf(150, 20, 190, 60);
+    return 1;
+}
+
 static int32_t gldemo(uint32_t argc) {
     uint32_t flags = FNDGL_DOUBLE;
-    int test = 0;
+    int test = 0, shaders = 0;
     for (uint32_t i = 1; i < argc; ++i) {
         const char *a = fnd_argv(i);
         if (equal(a, "-h")) flags |= FNDGL_HIGH;
         else if (equal(a, "-t")) test = 1;
+        else if (equal(a, "-s")) test = shaders = 1;
         else return cmd_usage(USAGE);
     }
     fnd_status st = fndglInit(flags);
@@ -210,7 +367,8 @@ static int32_t gldemo(uint32_t argc) {
     GLuint texture = 0;
     float yaw = 0.0f;
     if (test) {
-        test_picture();
+        if (!shaders) test_picture();
+        else if (!shader_picture()) cmd_out("gldemo: shader build failed\n");
         st = fndglSwapBuffers();
         GLenum error = glGetError();
         GLuint device = fndglDeviceErrors();

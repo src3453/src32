@@ -121,10 +121,11 @@ void glDeleteTextures(GLsizei n, const GLuint *names) {
         GLuint name = names[i];
         fgl_texture *t = tex(name);
         if (!name || !t || !t->used) continue;
-        if (CTX->bound == name) {
-            fgl_change();
-            CTX->bound = 0;
-        }
+        for (int u = 0; u < TEXTURE_UNITS; ++u)
+            if (CTX->bound[u] == name) {
+                fgl_change();
+                CTX->bound[u] = 0;
+            }
         /* Queued draws may still sample it; its space is reused only after
          * the wait that precedes every heap write. */
         t->used = 0;
@@ -145,9 +146,9 @@ void fgl_exec_bind_texture(GLenum target, GLuint name) {
         return;
     }
     if (!t->used) tex_defaults(t);
-    if (CTX->bound != name) {
+    if (CTX->bound[CTX->active_unit] != name) {
         fgl_change();
-        CTX->bound = name;
+        CTX->bound[CTX->active_unit] = name;
     }
 }
 
@@ -171,8 +172,18 @@ uint32_t fgl_texture_levels(const fgl_texture *t) {
 
 fgl_texture *fgl_bound_texture(void) {
     if (!(CTX->enables & E_TEXTURE_2D)) return 0;
-    fgl_texture *t = tex(CTX->bound);
+    fgl_texture *t = tex(CTX->bound[0]);
     return t && fgl_texture_levels(t) ? t : 0;
+}
+
+fgl_texture *fgl_unit_texture(uint32_t unit) {
+    fgl_texture *t = unit < TEXTURE_UNITS ? tex(CTX->bound[unit]) : 0;
+    return t && fgl_texture_levels(t) ? t : 0;
+}
+
+void glActiveTexture(GLenum texture) {
+    if (texture < GL_TEXTURE0 || texture >= GL_TEXTURE0 + TEXTURE_UNITS) fgl_error(GL_INVALID_ENUM);
+    else CTX->active_unit = texture - GL_TEXTURE0;
 }
 
 uint32_t fgl_texture_id(GLuint name) { return TEX_ID_BASE + name; }
@@ -347,7 +358,7 @@ void glTexImage2D(GLenum target, GLint level, GLint internalformat, GLsizei w, G
         fgl_error(kind < 0 ? GL_INVALID_ENUM : GL_INVALID_VALUE);
         return;
     }
-    fgl_texture *t = tex(CTX->bound);
+    fgl_texture *t = tex(CTX->bound[CTX->active_unit]);
     if (!t->used) tex_defaults(t);
     fgl_change();
     if (level == 0) {
@@ -389,7 +400,7 @@ void glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GL
     if (!CTX->open) return;
     if (target == GL_TEXTURE_1D) return;
     if (!check_image(target, level, w, h, format, type)) return;
-    fgl_texture *t = tex(CTX->bound);
+    fgl_texture *t = tex(CTX->bound[CTX->active_unit]);
     if (!t->bytes || !(t->defined >> level & 1u)) {
         fgl_error(GL_INVALID_OPERATION);
         return;
@@ -424,7 +435,7 @@ void fgl_exec_tex_parameter(GLenum target, GLenum pname, const float *v) {
         fgl_error(GL_INVALID_ENUM);
         return;
     }
-    fgl_texture *t = tex(CTX->bound);
+    fgl_texture *t = tex(CTX->bound[CTX->active_unit]);
     if (!t->used) tex_defaults(t);
     GLenum e = (GLenum)(int)v[0];
     switch (pname) {
@@ -483,7 +494,7 @@ void glGetTexParameteriv(GLenum target, GLenum pname, GLint *params) {
         fgl_error(GL_INVALID_ENUM);
         return;
     }
-    fgl_texture *t = tex(CTX->bound);
+    fgl_texture *t = tex(CTX->bound[CTX->active_unit]);
     if (!t->used) tex_defaults(t);
     switch (pname) {
     case GL_TEXTURE_MIN_FILTER: params[0] = (GLint)t->min_filter; return;
@@ -507,7 +518,7 @@ void glGetTexLevelParameteriv(GLenum target, GLint level, GLenum pname, GLint *p
         fgl_error(GL_INVALID_VALUE);
         return;
     }
-    fgl_texture *t = tex(CTX->bound);
+    fgl_texture *t = tex(CTX->bound[CTX->active_unit]);
     int defined = t->used && t->bytes && (t->defined >> level & 1u);
     switch (pname) {
     case GL_TEXTURE_WIDTH: params[0] = defined ? (GLint)level_size(t->width, (uint32_t)level) : 0; return;

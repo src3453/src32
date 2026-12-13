@@ -40,6 +40,7 @@ static void defaults(fgl_context *c) {
     set4(c->color, 1.0f, 1.0f, 1.0f, 1.0f);
     c->normal[2] = 1.0f;
     c->texcoord[3] = 1.0f;
+    for (int i = 0; i < VERTEX_ATTRIBS; ++i) c->generic[i][3] = 1.0f;
     c->enables = E_DITHER;
     c->depth_func = GL_LESS;
     c->cull_face = GL_BACK;
@@ -90,6 +91,7 @@ static void release(fgl_context *c) {
     c->batch = 0;
     if (c->has_fb) fnd_close(c->fb);
     c->has_fb = 0;
+    fgl_free_objects();
     fnd_close(c->vpu); /* clears the VPU plane and restores the output GP */
     if (c->restore_console) (void)console_display(FND_CON_SET_DISPLAY, c->old_display, 0);
     c->restore_console = 0;
@@ -133,6 +135,8 @@ fnd_status fndglInit(uint32_t flags) {
     c->heap_ring = c->info.heap_size / 4u;
     if (c->heap_ring > 0x100000u) c->heap_ring = 0x100000u;
     c->heap_ring &= ~3u;
+    c->heap_ring -= 16u; /* a black texel for incomplete textures of GLSL samplers */
+    c->dummy_texture = c->heap_ring;
     if (c->flags & FNDGL_DOUBLE)
         c->has_fb = fnd_file_open("/dev/fb0", FND_OPEN_READ, FND_MODE_DEFAULT, &c->fb) == FND_OK;
     if (!(flags & FNDGL_KEEP_CONSOLE))
@@ -142,6 +146,8 @@ fnd_status fndglInit(uint32_t flags) {
                 FND_OK;
     defaults(c);
     fgl_reset_vpu_state();
+    static const uint32_t black = 0x000000FFu;
+    (void)fnd_vpu_heap_write(c->vpu, c->dummy_texture, &black, 4u);
     fgl_exec_clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     fgl_submit();
     return FND_OK;

@@ -60,6 +60,8 @@ void fgl_reset_vpu_state(void) {
     c->sent_sampler[0] = c->sent_sampler[1] = ~0u;
     c->sent_layout = 0;
     c->sent_rect[2] = -1;
+    c->constants_owner = 0;
+    c->dummy_registered = 0;
     c->vs_valid = c->fs_valid = 0;
     c->vs_current = c->fs_current = ~0u;
     if (c->textures)
@@ -227,6 +229,72 @@ static void fog_constants(void) {
     f[3] = c->fog_density;
 }
 
+#define DUMMY_TEXTURE_ID 0x474C3000u
+
+void fgl_bind_unit(uint32_t unit, fgl_texture *t) {
+    fgl_context *c = CTX;
+    uint32_t id, mode = 0x05u; /* clamp, nearest */
+    if (t) {
+        uint32_t levels = fgl_texture_levels(t);
+        id = fgl_texture_id((GLuint)(t - c->textures));
+        if (t->registered != levels) {
+            uint32_t w[7] = {FND_VPU_OP_SET_TEXTURE | 6u, id, t->base, 1u, t->width, t->height, levels};
+            fgl_cmd(w, 7);
+            t->registered = levels;
+        }
+        mode = fgl_sampler_mode(t);
+    } else { /* an incomplete texture samples (0, 0, 0, 1) */
+        id = DUMMY_TEXTURE_ID;
+        if (!c->dummy_registered) {
+            uint32_t w[7] = {FND_VPU_OP_SET_TEXTURE | 6u, id, c->dummy_texture, 1u, 1u, 1u, 1u};
+            fgl_cmd(w, 7);
+            c->dummy_registered = 1;
+        }
+    }
+    if (unit == 0 && c->sent_sampler[0] == id && c->sent_sampler[1] == mode) return;
+    uint32_t w[4] = {FND_VPU_OP_SET_SAMPLER | 3u, unit, id, mode};
+    fgl_cmd(w, 4);
+    if (unit == 0) c->sent_sampler[0] = id, c->sent_sampler[1] = mode;
+}
+
+void fgl_fragment_state(int cull) {
+    fgl_context *c = CTX;
+    int depth = (c->enables & E_DEPTH_TEST) != 0;
+    set_state(2, cull ? 1u : 0u);
+    set_state(3, depth ? 1u : 0u);
+    set_state(4, depth_func(c->depth_func));
+    set_state(5, depth && c->depth_mask ? 1u : 0u);
+    set_state(6, c->color_mask & 7u); /* alpha is never written: the plane stays opaque */
+    set_state(7, (c->flags & FNDGL_DITHER) ? 0u : 1u);
+    uint32_t blend = (c->enables & E_BLEND) ? 1u : 0u;
+    uint32_t eq = blend_code(c->blend_src) | blend_code(c->blend_dst) << 4;
+    if (c->sent_blend[0] != blend || c->sent_blend[1] != eq) {
+        /* Alpha keeps the destination: the framebuffer has no alpha (doc). */
+        uint32_t w[5] = {FND_VPU_OP_SET_BLEND | 4u, blend, eq, 0u | 1u << 4, 0};
+        fgl_cmd(w, 5);
+        c->sent_blend[0] = blend;
+        c->sent_blend[1] = eq;
+    }
+}
+
+/* Copies vertices into the heap ring and draws them as a triangle list. */
+int fgl_ring_draw(const void *vertices, uint32_t count, uint32_t stride) {
+    fgl_context *c = CTX;
+    uint32_t bytes = count * stride;
+    if (c->ring_pos + bytes > c->heap_ring) {
+        fgl_wait_idle(); /* queued draws still read the start of the ring */
+        c->ring_pos = 0;
+    }
+    if (fnd_vpu_heap_write(c->vpu, c->ring_pos, vertices, bytes) != FND_OK) {
+        fgl_error(GL_OUT_OF_MEMORY);
+        return 0;
+    }
+    uint32_t w[6] = {FND_VPU_OP_DRAW_V2 | 5u, c->ring_pos, count, 0xFFFFFFFFu, 0u, 0u};
+    fgl_cmd(w, 6);
+    c->ring_pos += bytes;
+    return 1;
+}
+
 /* Sends everything the batch needs. Returns 0 when it cannot be drawn. */
 static int sync(int pre) {
     fgl_context *c = CTX;
@@ -235,6 +303,10 @@ static int sync(int pre) {
     int lit = !pre && (c->enables & E_LIGHTING);
     fgl_update_matrices(); /* and the target rectangle */
     if (!fgl_send_rect(c->rect)) return 0;
+    if (c->constants_owner) { /* a GLSL program overwrote them */
+        c->dirty |= D_MATRIX | D_LIGHT | D_FOG | D_FS | D_FIXED;
+        c->constants_owner = 0;
+    }
 
     if (c->dirty & D_FIXED) {
         float *k = c->vsc[C_K];
@@ -304,38 +376,8 @@ static int sync(int pre) {
         return 0;
     }
 
-    if (t) {
-        uint32_t levels = fgl_texture_levels(t), id = fgl_texture_id((GLuint)(t - c->textures));
-        if (t->registered != levels) {
-            uint32_t w[7] = {FND_VPU_OP_SET_TEXTURE | 6u, id, t->base, 1u, t->width, t->height, levels};
-            fgl_cmd(w, 7);
-            t->registered = levels;
-        }
-        uint32_t mode = fgl_sampler_mode(t);
-        if (c->sent_sampler[0] != id || c->sent_sampler[1] != mode) {
-            uint32_t w[4] = {FND_VPU_OP_SET_SAMPLER | 3u, 0, id, mode};
-            fgl_cmd(w, 4);
-            c->sent_sampler[0] = id;
-            c->sent_sampler[1] = mode;
-        }
-    }
-
-    int depth = (c->enables & E_DEPTH_TEST) != 0;
-    set_state(2, !pre && (c->enables & E_CULL_FACE) ? 1u : 0u);
-    set_state(3, depth ? 1u : 0u);
-    set_state(4, depth_func(c->depth_func));
-    set_state(5, depth && c->depth_mask ? 1u : 0u);
-    set_state(6, c->color_mask & 7u); /* alpha is never written: the plane stays opaque */
-    set_state(7, (c->flags & FNDGL_DITHER) ? 0u : 1u);
-    uint32_t blend = (c->enables & E_BLEND) ? 1u : 0u;
-    uint32_t eq = blend_code(c->blend_src) | blend_code(c->blend_dst) << 4;
-    if (c->sent_blend[0] != blend || c->sent_blend[1] != eq) {
-        /* Alpha keeps the destination: the framebuffer has no alpha (doc). */
-        uint32_t w[5] = {FND_VPU_OP_SET_BLEND | 4u, blend, eq, 0u | 1u << 4, 0};
-        fgl_cmd(w, 5);
-        c->sent_blend[0] = blend;
-        c->sent_blend[1] = eq;
-    }
+    if (t) fgl_bind_unit(0, t);
+    fgl_fragment_state(!pre && (c->enables & E_CULL_FACE));
     if (!c->sent_layout) {
         static const uint32_t layout[] = {FND_VPU_OP_SET_ATTR_LAYOUT | 14u, FGL_STRIDE, 4u,
                                           0u, 0x40u, 0u,   /* position F32 x4 */
@@ -358,18 +400,7 @@ void fgl_flush_batch(void) {
     fgl_update_matrices();
     if (c->rect_empty) return; /* the viewport or scissor box is empty */
     if (!sync(c->batch_kind == BATCH_PRE)) return;
-    uint32_t bytes = n * FGL_STRIDE;
-    if (c->ring_pos + bytes > c->heap_ring) {
-        fgl_wait_idle(); /* queued draws still read the start of the ring */
-        c->ring_pos = 0;
-    }
-    if (fnd_vpu_heap_write(c->vpu, c->ring_pos, c->batch, bytes) != FND_OK) {
-        fgl_error(GL_OUT_OF_MEMORY);
-        return;
-    }
-    uint32_t w[6] = {FND_VPU_OP_DRAW_V2 | 5u, c->ring_pos, n, 0xFFFFFFFFu, 0u, 0u};
-    fgl_cmd(w, 6);
-    c->ring_pos += bytes;
+    (void)fgl_ring_draw(c->batch, n, FGL_STRIDE);
 }
 
 static fgl_vertex *reserve(uint32_t kind, uint32_t n) {
@@ -544,6 +575,10 @@ void fgl_exec_begin(GLenum mode) {
     fgl_context *c = CTX;
     if (mode > GL_POLYGON) {
         fgl_error(GL_INVALID_ENUM);
+        return;
+    }
+    if (c->program) { /* GLSL programs draw from vertex attribute arrays only */
+        fgl_error(GL_INVALID_OPERATION);
         return;
     }
     c->in_begin = 1;
@@ -835,6 +870,10 @@ void glDrawArrays(GLenum mode, GLint first, GLsizei count) {
         fgl_error(GL_INVALID_VALUE);
         return;
     }
+    if (CTX->program) {
+        fgl_program_draw(mode, first, count, 0, 0);
+        return;
+    }
     glBegin(mode);
     for (GLsizei k = 0; k < count; ++k) glArrayElement(first + k);
     glEnd();
@@ -847,6 +886,10 @@ void glDrawElements(GLenum mode, GLsizei count, GLenum type, const GLvoid *indic
     }
     if (type != GL_UNSIGNED_BYTE && type != GL_UNSIGNED_SHORT && type != GL_UNSIGNED_INT) {
         fgl_error(GL_INVALID_ENUM);
+        return;
+    }
+    if (CTX->program) {
+        fgl_program_draw(mode, 0, count, type, indices);
         return;
     }
     glBegin(mode);
