@@ -492,13 +492,14 @@ C API は `<foundation/sgc.h>` の `fnd_sgc_get_status`、`fnd_sgc_set_output`�
 - `cpt_sgc_cancel`（未送信を捨てて FIFO clear）、`cpt_sgc_reset`、`cpt_sgc_set_output`、`cpt_sgc_status` は対応するデバイス操作です。cancel／reset と raw の後は現在色が不明になり、次の描画で SET_COLOR を送り直します。
 - テストは `foundation/tests/libsgc`（ホスト側のモデルでコマンド列と FIFO 満杯・バッファ満杯を検証、Foundation 上で WAL を呼んで画素を確認）。`chip8` が利用者の例です。
 
-#### libobj（WAL `obj` 1.0、`/lib/obj.1.wal`）
+#### libobj（WAL `obj` 1.1、`/lib/obj.1.wal`）
 
 Wavefront OBJ／MTL の読み込みライブラリです。ヘッダーは `<foundation/libobj.h>`、実装は `foundation/lib/obj`。`fnd` を import し（ファイルとヒープに使う）、利用側は `--import-wal` で `fnd` と `obj` の両方を指定します。
 
 - `cpt_obj_load(path, max_triangles, &model, &error)` がファイルと `mtllib` を読み、`cpt_obj_free(model)` で解放します。モデルのメモリは fnd のヒープです。
-- 読むのは `v`、`vt`、`vn`、`f`（`v`、`v/t`、`v//n`、`v/t/n`、負の添字、凸多角形は扇形に分割）、`usemtl`、`mtllib` と、MTL の `newmtl`、`Kd`、`map_Kd`（最後の語をファイル名とし、MTL の場所から解決）です。他の行は無視します。座標は変換せず、画像も読みません。
+- 読むのは `v`、`vt`、`vn`、`f`（`v`、`v/t`、`v//n`、`v/t/n`、負の添字、凸多角形は扇形に分割）、`usemtl`、`mtllib` と、MTL の `newmtl`、`Kd`、`map_Kd`（map の行は最後の語をファイル名とし、MTL の場所から解決）です。他の行は無視します。座標は変換せず、画像も読みません。
 - 添字は `positions`／`texcoords`／`normals` への 0 始まりです。`t`、`n` はないか範囲外なら -1、`v` が範囲外なら FORMAT です。材質のない面は `CPT_OBJ_NO_MATERIAL` です。
+- 1.1 は材質ごとの `model->pbr[i]`（`cpt_obj_pbr`）を追加しました。MTL の PBR 拡張の `Pr`、`Pm`、`map_Pr`、`map_Pm`、`norm`（なければ `map_Bump`／`bump`）を読みます。`Pr` がなければ `Ns` から `(2/(Ns+2))^(1/4)`、どちらもなければ 0.5、`Pm` の既定は 0 です。
 - 存在しない `mtllib` は失敗にせず、最初の 1 つを `missing_library` に残します。
 - 失敗時は `error.path` と、OBJ の行が原因なら `error.line` を返します。面がない、面の頂点の添字が不正なら FORMAT、`max_triangles`（0 は無制限）、1 面 64 頂点、ファイル 8 MiB を超えると LIMIT です。
 

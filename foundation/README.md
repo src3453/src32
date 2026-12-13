@@ -425,7 +425,7 @@ src32_testbench /absolute/path/target/foundation-wax/test.wax 42 --cpu pipeline 
 
 スクリーンエディタ `edit [file...]`（micro 風のキー、[仕様](../doc/spec_Foundation_edit.md)）は、curses 風の差分描画ライブラリ `tcon`（`/lib/tcon.1.wal`、[`lib/tcon`](lib/tcon)）を使います。本文の保持と色分けは [`editor`](editor) です。
 
-`libobj`（Wavefront OBJ/MTL の読み込み、[API の libobj](../doc/spec_Foundation_API.md)、[`lib/obj`](lib/obj)）は `/lib/obj.1.wal` です。OBJ ビュアー `objview` は libobj、libstb の stb_image、`/dev/vpu` を使います（[実行例](../examples/foundation-objview/README.md)）。
+`libobj`（Wavefront OBJ/MTL の読み込み、[API の libobj](../doc/spec_Foundation_API.md)、[`lib/obj`](lib/obj)）は `/lib/obj.1.wal` です。OBJ ビュアー `objview` は libobj、libstb の stb_image、libgl（`-g`／`-f` と MMU のないビルドは `/dev/vpu`）を使います（[実行例](../examples/foundation-objview/README.md)）。
 
 `libgl`（OpenGL 1.1 互換、[仕様](../doc/spec_Foundation_gl.md)、[`lib/gl`](lib/gl)）は `/lib/gl.1.wal` です。`<GL/gl.h>` と `<GL/fndgl.h>` で使い、固定機能パイプラインを VSI シェーダに変換して `/dev/vpu` の VPU v2 コマンドとクライアントヒープで描きます。OpenGL ES 2.0 のシェーダ API と GLSL ES 1.00 のコンパイラ（[仕様 §5](../doc/spec_Foundation_gl.md)）も持ちます。見本は `gldemo`（`-s` がシェーダ）と `pbrdemo`（物理ベースレンダリング）。
 

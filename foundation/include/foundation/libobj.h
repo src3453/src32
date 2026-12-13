@@ -2,7 +2,7 @@
 #define FOUNDATION_LIBOBJ_H
 #include <foundation/fnd.h>
 
-/* libobj: the WAL "obj" 1.0 (/lib/obj.1.wal), a Wavefront OBJ/MTL loader
+/* libobj: the WAL "obj" 1.1 (/lib/obj.1.wal), a Wavefront OBJ/MTL loader
  * (doc/spec_Foundation_API.md "libobj"). It reads the files with fnd and
  * allocates from the fnd heap; programs import both "fnd" and "obj". It does
  * not decode images: a material only names its texture file. */
@@ -25,6 +25,15 @@ typedef struct {
     char diffuse_map[CPT_OBJ_PATH_CAP]; /* map_Kd resolved beside the MTL, "" if none */
 } cpt_obj_material;
 
+/* The PBR extension of an MTL material (Pr, Pm, map_Pr, map_Pm, norm). */
+typedef struct {
+    float roughness;                       /* Pr, else from Ns, else 0.5 */
+    float metallic;                        /* Pm, else 0 */
+    char normal_map[CPT_OBJ_PATH_CAP];     /* norm, else map_Bump or bump; "" if none */
+    char roughness_map[CPT_OBJ_PATH_CAP];  /* map_Pr */
+    char metallic_map[CPT_OBJ_PATH_CAP];   /* map_Pm */
+} cpt_obj_pbr;
+
 typedef struct {
     uint32_t position_count, texcoord_count, normal_count, triangle_count, material_count;
     const cpt_obj_vec3 *positions;
@@ -35,6 +44,7 @@ typedef struct {
     const cpt_obj_material *materials;
     /* The first mtllib that does not exist ("" if none); loading goes on. */
     char missing_library[CPT_OBJ_PATH_CAP];
+    const cpt_obj_pbr *pbr; /* one per material (WAL "obj" 1.1) */
 } cpt_obj;
 
 typedef struct {

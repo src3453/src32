@@ -2,6 +2,8 @@
 
 crate.obj  a cube: five faces with a 128x128 PNG texture, the top in a plain Kd colour
 torus.obj  a torus without normals or materials (try objview -s)
+plates.obj a torus of gold and blue plates with the PBR maps of MTL
+           (norm, map_Pr, map_Pm)
 """
 import math
 from pathlib import Path
@@ -67,11 +69,79 @@ def torus(around=32, tube=16):
     return "\n".join(lines) + "\n"
 
 
+PLATES_MTL = """newmtl plates
+Kd 1 1 1
+map_Kd plates_color.png
+norm plates_normal.png
+map_Pr plates_rough.png
+map_Pm plates_metal.png
+"""
+
+
+def bevel(x, y):
+    """Height of 2x2 plates with bevelled edges, 0 in the groove to 8 on top."""
+    cx, cy = x % 64, y % 64
+    return max(0, min(8, min(cx, cy, 63 - cx, 63 - cy) - 2))
+
+
+def gold(x, y):
+    return (x % 128 // 64) != (y % 128 // 64)
+
+
+def plate_color(x, y):
+    if not bevel(x, y):
+        return 50, 50, 50
+    return (255, 216, 138) if gold(x, y) else (30, 80, 170)
+
+
+def plate_normal(x, y):
+    """Tangent space, +y up in the image (OpenGL's convention)."""
+    nx = (bevel(x - 1, y) - bevel(x + 1, y)) * 24
+    ny = (bevel(x, y + 1) - bevel(x, y - 1)) * 24
+    length = math.sqrt(nx * nx + ny * ny + 96 * 96)
+    return tuple(int(128 + 127 * c / length) for c in (nx, ny, 96))
+
+
+def plate_rough(x, y):
+    value = 230 if not bevel(x, y) else 80 if gold(x, y) else 48
+    return value, value, value
+
+
+def plate_metal(x, y):
+    value = 255 if bevel(x, y) and gold(x, y) else 0
+    return value, value, value
+
+
+def plates(around=48, tube=24):
+    """A torus with texture coordinates and normals, facing the camera."""
+    lines = ["mtllib plates.mtl", "usemtl plates"]
+    for i in range(around + 1):
+        a = 2 * math.pi * i / around
+        for j in range(tube + 1):
+            b = 2 * math.pi * j / tube
+            r = 1.0 + 0.45 * math.cos(b)
+            lines.append("v %.5f %.5f %.5f" % (r * math.cos(a), r * math.sin(a), 0.45 * math.sin(b)))
+            lines.append("vn %.5f %.5f %.5f" % (math.cos(b) * math.cos(a), math.cos(b) * math.sin(a), math.sin(b)))
+            lines.append("vt %.5f %.5f" % (6.0 * i / around, 2.0 * j / tube))
+
+    def corner(i, j):
+        n = i * (tube + 1) + j + 1
+        return "%d/%d/%d" % (n, n, n)
+
+    for i in range(around):
+        for j in range(tube):
+            lines.append("f " + " ".join((corner(i, j), corner(i + 1, j), corner(i + 1, j + 1), corner(i, j + 1))))
+    return "\n".join(lines) + "\n"
+
+
 def write(out):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     files = {"crate.obj": crate().encode(), "crate.mtl": CRATE_MTL.encode(),
-             "crate.png": png(128, 128, crate_pixel), "torus.obj": torus().encode()}
+             "crate.png": png(128, 128, crate_pixel), "torus.obj": torus().encode(),
+             "plates.obj": plates().encode(), "plates.mtl": PLATES_MTL.encode(),
+             "plates_color.png": png(128, 128, plate_color), "plates_normal.png": png(128, 128, plate_normal),
+             "plates_rough.png": png(128, 128, plate_rough), "plates_metal.png": png(128, 128, plate_metal)}
     for name, data in files.items():
         (out / name).write_bytes(data)
     return files

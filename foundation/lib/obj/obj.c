@@ -8,7 +8,7 @@ typedef struct {
 } array;
 
 struct loader {
-    array positions, texcoords, normals, corners, materials_of, materials;
+    array positions, texcoords, normals, corners, materials_of, materials, pbr;
     uint32_t current, max_triangles;
     cpt_obj_error error;
     char missing[CPT_OBJ_PATH_CAP];
@@ -188,32 +188,61 @@ static fnd_status fail(struct loader *l, const char *path, uint32_t line, fnd_st
 
 /* ---- MTL ---------------------------------------------------------------- */
 
+/* The file of a map statement. Options such as -s come before the file name:
+ * take the last word. */
+static void map_path(char *out, const char *library, char **line) {
+    char *name = word(line);
+    for (char *w = word(line); *w; w = word(line)) name = w;
+    if (!*name || !resolve(out, library, name)) out[0] = 0;
+}
+
 static fnd_status load_library(struct loader *l, const char *path) {
     char *file;
     fnd_status status = read_file(path, &file);
     if (status != FND_OK) return fail(l, path, 0, status);
     char *cursor = file, *line;
     cpt_obj_material *m = 0;
+    cpt_obj_pbr *p = 0;
+    int has_pr = 0;
     uint32_t number_of_line = 0;
     while ((line = next_line(&cursor)) != 0) {
         ++number_of_line;
         char *key = word(&line);
         if (equal(key, "newmtl")) {
             m = push(&l->materials);
-            if (!m) {
+            p = m ? push(&l->pbr) : 0;
+            if (!p) {
                 status = fail(l, path, number_of_line, FND_E_NO_MEMORY);
                 break;
             }
             set_text(m->name, word(&line), sizeof m->name);
             m->diffuse = (cpt_obj_vec3){1.0f, 1.0f, 1.0f};
             m->diffuse_map[0] = 0;
+            p->roughness = 0.5f;
+            p->metallic = 0.0f;
+            p->normal_map[0] = p->roughness_map[0] = p->metallic_map[0] = 0;
+            has_pr = 0;
         } else if (m && equal(key, "Kd")) {
             m->diffuse = triple(&line);
         } else if (m && equal(key, "map_Kd")) {
-            /* Options such as -s come before the file name: take the last word. */
-            char *name = word(&line);
-            for (char *w = word(&line); *w; w = word(&line)) name = w;
-            if (!*name || !resolve(m->diffuse_map, path, name)) m->diffuse_map[0] = 0;
+            map_path(m->diffuse_map, path, &line);
+        } else if (m && equal(key, "Pr")) {
+            p->roughness = number(word(&line));
+            has_pr = 1;
+        } else if (m && equal(key, "Pm")) {
+            p->metallic = number(word(&line));
+        } else if (m && equal(key, "Ns") && !has_pr) {
+            /* The Blinn exponent: alpha = sqrt(2 / (Ns + 2)), roughness = sqrt(alpha). */
+            float ns = number(word(&line));
+            if (ns >= 0.0f) p->roughness = __builtin_sqrtf(__builtin_sqrtf(2.0f / (ns + 2.0f)));
+        } else if (m && equal(key, "map_Pr")) {
+            map_path(p->roughness_map, path, &line);
+        } else if (m && equal(key, "map_Pm")) {
+            map_path(p->metallic_map, path, &line);
+        } else if (m && equal(key, "norm")) {
+            map_path(p->normal_map, path, &line);
+        } else if (m && !p->normal_map[0] && (equal(key, "map_Bump") || equal(key, "map_bump") || equal(key, "bump"))) {
+            map_path(p->normal_map, path, &line);
         }
     }
     fnd_mem_free(file);
@@ -312,7 +341,7 @@ static fnd_status parse(struct loader *l, const char *path) {
 /* ---- interface ---------------------------------------------------------- */
 
 static void release(struct loader *l) {
-    array *all[] = {&l->positions, &l->texcoords, &l->normals, &l->corners, &l->materials_of, &l->materials};
+    array *all[] = {&l->positions, &l->texcoords, &l->normals, &l->corners, &l->materials_of, &l->materials, &l->pbr};
     for (uint32_t i = 0; i < sizeof all / sizeof *all; ++i) fnd_mem_free(all[i]->data);
 }
 
@@ -327,6 +356,7 @@ fnd_status cpt_obj_load(const char *path, uint32_t max_triangles, cpt_obj **out,
         l->corners = (array){0, 0, sizeof(cpt_obj_corner), 0};
         l->materials_of = (array){0, 0, sizeof(uint32_t), 0};
         l->materials = (array){0, 0, sizeof(cpt_obj_material), 0};
+        l->pbr = (array){0, 0, sizeof(cpt_obj_pbr), 0};
         l->current = CPT_OBJ_NO_MATERIAL;
         l->max_triangles = max_triangles;
         l->error.path[0] = 0;
@@ -345,6 +375,7 @@ fnd_status cpt_obj_load(const char *path, uint32_t max_triangles, cpt_obj **out,
             model->corners = l->corners.data;
             model->materials_of = l->materials_of.data;
             model->materials = l->materials.data;
+            model->pbr = l->pbr.data;
             set_text(model->missing_library, l->missing, sizeof model->missing_library);
             *out = model;
         } else {
@@ -368,5 +399,6 @@ void cpt_obj_free(cpt_obj *model) {
     fnd_mem_free((void *)model->corners);
     fnd_mem_free((void *)model->materials_of);
     fnd_mem_free((void *)model->materials);
+    fnd_mem_free((void *)model->pbr);
     fnd_mem_free(model);
 }

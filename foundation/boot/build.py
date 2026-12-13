@@ -319,6 +319,11 @@ def main(argv=None):
     parser.set_defaults(optimization="-O1")
     args = parser.parse_args(argv)
     fpga = args.platform == "tang-console"
+    # objview's PBR view needs libgl next to libstb and libobj. That does not fit
+    # the page pool of a 16 MiB machine without an MMU, and the FPGA's VPU has no
+    # VSIv2, so those builds keep the /dev/vpu view only.
+    objview_pbr = not fpga and os.environ.get("FND_MM") not in ("nommu", "slot")
+    gl_commands = GL_COMMANDS | ({"objview"} if objview_pbr else set())
     if args.root_drive == "microsd" and not fpga:
         parser.error('--root-drive microsd requires --platform tang-console')
     if args.console == "uart" and not fpga:
@@ -359,7 +364,7 @@ def main(argv=None):
             parser.error(f"--commands {name} imports /lib/tcon.1.wal; add tcon to --libs")
         if name in ADVGE_COMMANDS and "advge" not in libs:
             parser.error(f"--commands {name} imports /lib/advge.1.wal; add advge to --libs")
-        if name in GL_COMMANDS and "gl" not in libs:
+        if name in gl_commands and "gl" not in libs:
             parser.error(f"--commands {name} imports /lib/gl.1.wal; add gl to --libs")
     uart_only = fpga and args.console == "uart"
     ramdisk_bytes = 0x01000000 if args.ramdisk == "sdram0-split" else 0x02000000
@@ -581,12 +586,12 @@ def main(argv=None):
     program_jobs = [] if args.game is not None else [
         pool.submit(program, [FOUNDATION / "shell/shell.c"], root / "bin/shell.wax", args, "foundation.shell", fnd)]
     # The commands that import libsgc go last, so the others start while it builds.
-    for name in sorted(commands, key=lambda name: name in SGC_COMMANDS or name in GUI_COMMANDS or name in CNET_COMMANDS or name in L3P_COMMANDS or name in PIKA_COMMANDS or name in STB_COMMANDS or name in ADVGE_COMMANDS or name in GL_COMMANDS):
+    for name in sorted(commands, key=lambda name: name in SGC_COMMANDS or name in GUI_COMMANDS or name in CNET_COMMANDS or name in L3P_COMMANDS or name in PIKA_COMMANDS or name in STB_COMMANDS or name in ADVGE_COMMANDS or name in gl_commands):
         libs = ([sgc_job.result()] if name in SGC_COMMANDS else []) + ([gui_job.result()] if name in GUI_COMMANDS else []) + \
                ([cnet_job.result()] if name in CNET_COMMANDS else []) + ([l3p_job.result()] if name in L3P_COMMANDS else []) + \
                ([pika_job.result()] if name in PIKA_COMMANDS else []) +                ([stb_job.result()] if name in STB_COMMANDS else []) + \
                ([obj_job.result()] if name in OBJ_COMMANDS else []) +                ([tcon_job.result()] if name in TCON_COMMANDS else []) + \
-               ([advge_job.result()] if name in ADVGE_COMMANDS else []) + ([gl_job.result()] if name in GL_COMMANDS else [])
+               ([advge_job.result()] if name in ADVGE_COMMANDS else []) + ([gl_job.result()] if name in gl_commands else [])
         sources = [FOUNDATION / "bin" / f"{name}.c", FOUNDATION / "bin/cmd.c"]
         if name == "sgubplay":
             sources.append(ROOT / "sdk/cpt32/src/sgub.c")
@@ -596,6 +601,8 @@ def main(argv=None):
             sources.append(FOUNDATION / "lib/http/http.c")
         if name == "browse": # libhtml is linked in (pure computation), not imported
             sources.append(FOUNDATION / "lib/html/html.c")
+        if name == "objview" and objview_pbr:
+            sources.append(FOUNDATION / "bin/objview_pbr.c")
         if name == "edit":
             sources += [EDITOR_DIR / "buffer.c", EDITOR_DIR / "syntax.c"]
         program_jobs.append(pool.submit(program, sources,
@@ -603,11 +610,12 @@ def main(argv=None):
                                         stack=0x20000 if name in PIKA_COMMANDS else 0x10000 if name in STB_COMMANDS else
                                         0x8000 if name in TCON_COMMANDS or name == "browse" else
                                         0x10000 if name in ADVGE_COMMANDS else
-                                        0x8000 if name in GL_COMMANDS else STACK,
-                                        heap=0x80000 if name == "browse" else 0x140000 if name == "pbrdemo" else 0x100000 if name in ADVGE_COMMANDS or name in GL_COMMANDS else 0,
+                                        0x8000 if name in gl_commands else STACK,
+                                        heap=0x80000 if name == "browse" else 0x140000 if name == "pbrdemo" else 0x100000 if name in ADVGE_COMMANDS or name in gl_commands else 0,
                                         # libstb.h needs <stdlib.h> for size_t in a program without a libc.
-                                        extra=("-I", str(FOUNDATION / "include/stb-nolibc")) if name in STB_COMMANDS else
-                                        ("-I", str(EDITOR_DIR)) if name in TCON_COMMANDS else ()))
+                                        extra=(("-I", str(FOUNDATION / "include/stb-nolibc")) if name in STB_COMMANDS else
+                                        ("-I", str(EDITOR_DIR)) if name in TCON_COMMANDS else ()) +
+                                        (("-D", "OBJVIEW_NO_PBR") if name == "objview" and not objview_pbr else ())))
     for name, job in (("lzma", lzma_job), ("sgc", sgc_job), ("rle", rle_job), ("code", code_job),
                       ("crypt", crypt_job), ("gui", gui_job), ("cnet", cnet_job), ("l3p", l3p_job),
                       ("pika", pika_job), ("stb", stb_job), ("obj", obj_job), ("tcon", tcon_job),

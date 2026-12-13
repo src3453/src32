@@ -1,37 +1,38 @@
-/* objview [-h] [-s] [-f] [-n] file.obj: shows a Wavefront OBJ model on /dev/vpu
+/* objview [-h] [-s] [-g] [-f] [-n] file.obj: shows a Wavefront OBJ model
  * (doc/spec_Foundation_shell.md §10.3). The file is read by the WAL "obj"
- * (libobj: Kd and map_Kd materials); texture images are decoded by stb_image
- * from the WAL "stb".
+ * (libobj: MTL materials); texture images are decoded by stb_image from the
+ * WAL "stb".
  *
- * The whole model is uploaded once with MODEL_UPLOAD, so a frame is a CLEAR,
- * three matrices and one DRAW_MODEL in a single write.
+ * The model is drawn with physically based shaders through libgl
+ * (objview_pbr.c). -g and -f draw it with the VPU's own lighting instead, as
+ * does a VPU or a memory size the shaders do not fit: the whole model is then
+ * uploaded once with MODEL_UPLOAD, so a frame is a CLEAR, three matrices and
+ * one DRAW_MODEL in a single write. Builds for a machine without an MMU and for
+ * the FPGA define OBJVIEW_NO_PBR and have only this view (boot/build.py).
  * The console is switched to a matching screen size while the model is shown.
  *   -h  640x480      -s  smooth normals when the file has none      -n  no spin
- *   -f  start with flat shading (g switches while viewing)
+ *   -g  Gouraud shading      -f  flat shading (g switches between the two)
  */
 #include "cmd.h"
+#include "objview.h"
 #include <foundation/keyboard.h>
 #include <foundation/libobj.h>
 #include <foundation/libstb.h>
 #include <foundation/vpu.h>
 
-#define USAGE "objview [-h] [-s] [-f] [-n] file.obj"
+#define USAGE "objview [-h] [-s] [-g] [-f] [-n] file.obj"
 #define MAX_TRIANGLES 18000u /* MODEL_UPLOAD is at most 3 + 512 Ki words */
 #define MAX_MATERIALS 64u
-#define TEXTURE_LIMIT 256 /* larger images are scaled down */
 #define MODEL_ID 0x216u
 #define TEXTURE_BASE 0x2160u /* + material index */
 #define WHITE_TEXTURE (TEXTURE_BASE + MAX_MATERIALS) /* 1x1, for untextured faces */
 #define DEFAULT_COLOR 0xC8C8C8FFu /* faces without a material */
-#define PI 3.14159265f
 
 /* HID page 7 usages. */
 #define KEY_RIGHT 0x4Fu
 #define KEY_LEFT 0x50u
 #define KEY_DOWN 0x51u
 #define KEY_UP 0x52u
-
-typedef cpt_obj_vec3 vec3;
 
 static fnd_handle vpu;
 static const char *failed; /* what an error message is about */
@@ -40,7 +41,7 @@ static const char *failed; /* what an error message is about */
 static char warning_path[CPT_OBJ_PATH_CAP];
 static fnd_status warning;
 
-static void warn(const char *path, fnd_status status) {
+void warn(const char *path, fnd_status status) {
     if (warning != FND_OK) return;
     warning = status;
     for (uint32_t i = 0; i + 1u < sizeof warning_path && path[i]; ++i) warning_path[i] = path[i];
@@ -48,7 +49,7 @@ static void warn(const char *path, fnd_status status) {
 
 /* ---- math --------------------------------------------------------------- */
 
-static float inverse_sqrt(float x) {
+float inverse_sqrt(float x) {
     if (!(x > 1e-20f)) return 0.0f;
     union { float f; uint32_t u; } v = {x};
     v.u = 0x5F3759DFu - (v.u >> 1);
@@ -56,7 +57,7 @@ static float inverse_sqrt(float x) {
     return v.f;
 }
 
-static float sine(float a) {
+float sine(float a) {
     while (a > PI) a -= 2.0f * PI;
     while (a < -PI) a += 2.0f * PI;
     if (a > PI / 2) a = PI - a;
@@ -65,15 +66,15 @@ static float sine(float a) {
     return a * (1.0f - s / 6.0f * (1.0f - s / 20.0f * (1.0f - s / 42.0f * (1.0f - s / 72.0f))));
 }
 
-static float cosine(float a) { return sine(a + PI / 2); }
+float cosine(float a) { return sine(a + PI / 2); }
 
-static vec3 sub(vec3 a, vec3 b) { return (vec3){a.x - b.x, a.y - b.y, a.z - b.z}; }
+vec3 sub(vec3 a, vec3 b) { return (vec3){a.x - b.x, a.y - b.y, a.z - b.z}; }
 
-static vec3 cross(vec3 a, vec3 b) {
+vec3 cross(vec3 a, vec3 b) {
     return (vec3){a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
 }
 
-static vec3 normalized(vec3 a) {
+vec3 normalized(vec3 a) {
     float k = inverse_sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
     return k == 0.0f ? (vec3){0.0f, 0.0f, 1.0f} : (vec3){a.x * k, a.y * k, a.z * k};
 }
@@ -146,7 +147,8 @@ static fnd_status upload_texture(uint32_t id, const uint8_t *rgba, uint32_t w, u
     return status;
 }
 
-static fnd_status load_texture(const char *path, uint32_t id) {
+fnd_status load_image(const char *path, int width, int height, int limit, uint8_t **out, int *out_width,
+                      int *out_height) {
     uint8_t *file;
     uint32_t size;
     fnd_status status = load(path, &file, &size);
@@ -158,25 +160,31 @@ static fnd_status load_texture(const char *path, uint32_t id) {
         failed = path;
         return FND_E_FORMAT;
     }
-    int tw = w > TEXTURE_LIMIT ? TEXTURE_LIMIT : w, th = h > TEXTURE_LIMIT ? TEXTURE_LIMIT : h;
-    uint8_t *pixels = image, *scaled = 0;
-    if (tw != w || th != h) {
-        /* Nearest samples: the VPU samples nearest too, and this stays integer. */
-        scaled = fnd_mem_alloc((uint32_t)(tw * th) * 4u);
-        if (!scaled) {
-            stbi_image_free(image);
-            return FND_E_NO_MEMORY;
-        }
-        for (int y = 0; y < th; ++y) {
-            const uint32_t *row = (const uint32_t *)image + (uint32_t)((y * h + h / 2) / th) * (uint32_t)w;
-            for (int x = 0; x < tw; ++x)
-                ((uint32_t *)scaled)[y * tw + x] = row[(x * w + w / 2) / tw];
-        }
-        pixels = scaled;
+    int tw = width ? width : w > limit ? limit : w, th = height ? height : h > limit ? limit : h;
+    /* Nearest samples: the VPU samples nearest too, and this stays integer. */
+    uint8_t *scaled = fnd_mem_alloc((uint32_t)(tw * th) * 4u);
+    if (!scaled) {
+        stbi_image_free(image);
+        return FND_E_NO_MEMORY;
     }
-    status = upload_texture(id, pixels, (uint32_t)tw, (uint32_t)th);
-    if (scaled) fnd_mem_free(scaled);
+    for (int y = 0; y < th; ++y) {
+        const uint32_t *row = (const uint32_t *)image + (uint32_t)((y * h + h / 2) / th) * (uint32_t)w;
+        for (int x = 0; x < tw; ++x) ((uint32_t *)scaled)[y * tw + x] = row[(x * w + w / 2) / tw];
+    }
     stbi_image_free(image);
+    *out = scaled;
+    *out_width = tw;
+    *out_height = th;
+    return FND_OK;
+}
+
+static fnd_status load_texture(const char *path, uint32_t id) {
+    uint8_t *pixels;
+    int w, h;
+    fnd_status status = load_image(path, 0, 0, TEXTURE_LIMIT, &pixels, &w, &h);
+    if (status != FND_OK) return status;
+    status = upload_texture(id, pixels, (uint32_t)w, (uint32_t)h);
+    fnd_mem_free(pixels);
     return status;
 }
 
@@ -388,41 +396,48 @@ static int held(const fnd_keyboard *keys, uint32_t usage) {
 
 /* Arrows turn, + and - zoom, space starts and stops the spin, g changes between
  * Gouraud and flat shading, r resets, q or Esc quits. */
-static fnd_status view_loop(int spin, int flat) {
-    float yaw = 0.6f, pitch = 0.4f, distance = 3.0f;
-    uint32_t mode = flat ? 1u : 2u; /* FLAT or GOURAUD */
-    int dirty = 1;
-    for (;;) {
-        fnd_key_t key;
-        fnd_status status;
-        while ((status = fnd_con_pollkey(&key)) == FND_OK) {
-            uint32_t ch = key.code == FND_KEY_CHAR ? key.ch : 0u;
-            if (key.code == FND_KEY_ESC || ch == 'q') return FND_OK;
-            if (ch == ' ') spin = !spin;
-            if (ch == 'g') mode = mode == 2u ? 1u : 2u;
-            if (ch == 'r') yaw = 0.6f, pitch = 0.4f, distance = 3.0f;
-            if ((ch == '+' || ch == '=') && distance > 1.3f) distance *= 0.9f;
-            if (ch == '-' && distance < 30.0f) distance *= 1.1f;
-            dirty = 1;
+fnd_status view_input(view_state *view) {
+    fnd_key_t key;
+    fnd_status status;
+    while ((status = fnd_con_pollkey(&key)) == FND_OK) {
+        uint32_t ch = key.code == FND_KEY_CHAR ? key.ch : 0u;
+        if (key.code == FND_KEY_ESC || ch == 'q') {
+            view->quit = 1;
+            return FND_OK;
         }
-        if (status != FND_END) return status;
-        fnd_keyboard keys;
-        status = fnd_con_key_state(&keys);
-        if (status != FND_OK) return status;
-        float turn = 0.0f, tilt = 0.0f;
-        if (held(&keys, KEY_LEFT)) turn -= 0.08f;
-        if (held(&keys, KEY_RIGHT)) turn += 0.08f;
-        if (held(&keys, KEY_UP)) tilt -= 0.08f;
-        if (held(&keys, KEY_DOWN)) tilt += 0.08f;
-        if (spin) turn += 0.03f;
-        if (turn != 0.0f || tilt != 0.0f) dirty = 1;
-        yaw += turn;
-        pitch += tilt;
-        if (dirty) {
-            status = draw(yaw, pitch, distance, mode);
+        if (ch == ' ') view->spin = !view->spin;
+        if (ch == 'g') view->flat = !view->flat;
+        if (ch == 'r') view->yaw = 0.6f, view->pitch = 0.4f, view->distance = 3.0f;
+        if ((ch == '+' || ch == '=') && view->distance > 1.3f) view->distance *= 0.9f;
+        if (ch == '-' && view->distance < 30.0f) view->distance *= 1.1f;
+        view->dirty = 1;
+    }
+    if (status != FND_END) return status;
+    fnd_keyboard keys;
+    status = fnd_con_key_state(&keys);
+    if (status != FND_OK) return status;
+    float turn = 0.0f, tilt = 0.0f;
+    if (held(&keys, KEY_LEFT)) turn -= 0.08f;
+    if (held(&keys, KEY_RIGHT)) turn += 0.08f;
+    if (held(&keys, KEY_UP)) tilt -= 0.08f;
+    if (held(&keys, KEY_DOWN)) tilt += 0.08f;
+    if (view->spin) turn += 0.03f;
+    if (turn != 0.0f || tilt != 0.0f) view->dirty = 1;
+    view->yaw += turn;
+    view->pitch += tilt;
+    return FND_OK;
+}
+
+static fnd_status view_loop(int spin, int flat) {
+    view_state view = {0.6f, 0.4f, 3.0f, spin, flat, 1, 0};
+    for (;;) {
+        fnd_status status = view_input(&view);
+        if (status != FND_OK || view.quit) return status;
+        if (view.dirty) {
+            status = draw(view.yaw, view.pitch, view.distance, view.flat ? 1u : 2u); /* FLAT or GOURAUD */
             if (status == FND_OK) status = check_vpu();
             if (status != FND_OK) return status;
-            dirty = 0;
+            view.dirty = 0;
         }
         fnd_sys_sleep(1);
     }
@@ -441,12 +456,13 @@ static fnd_status console_display(uint32_t op, uint32_t mode, uint32_t *old) {
 static int32_t objview(uint32_t argc) {
     const char *path = 0;
     uint32_t high = 0;
-    int smooth = 0, spin = 1, flat = 0;
+    int smooth = 0, spin = 1, flat = 0, pbr = 1;
     for (uint32_t i = 1; i < argc; ++i) {
         const char *a = fnd_argv(i);
         if (equal(a, "-h")) high = 1u;
         else if (equal(a, "-s")) smooth = 1;
-        else if (equal(a, "-f")) flat = 1;
+        else if (equal(a, "-g")) pbr = 0;
+        else if (equal(a, "-f")) pbr = 0, flat = 1;
         else if (equal(a, "-n")) spin = 0;
         else if (a[0] == '-' || path) return cmd_usage(USAGE);
         else path = a;
@@ -475,6 +491,28 @@ static int32_t objview(uint32_t argc) {
     }
     if (obj->missing_library[0]) warn(obj->missing_library, FND_E_NOT_FOUND);
 
+    if (obj->material_count > MAX_MATERIALS) {
+        cpt_obj_free(obj);
+        return cmd_report("objview", path, FND_E_LIMIT);
+    }
+#ifdef OBJVIEW_NO_PBR
+    (void)pbr;
+#else
+    if (pbr) { /* libgl opens /dev/vpu itself */
+        int shown = 0;
+        vec3 *positions = normalize_model(obj);
+        failed = path;
+        status = positions ? objview_pbr(obj, positions, smooth, spin, high, &shown, &failed) : FND_E_NO_MEMORY;
+        fnd_mem_free(positions);
+        if (!shown && (status == FND_E_UNSUPPORTED || status == FND_E_NO_MEMORY)) {
+            warn("PBR", status); /* the plain view needs less */
+        } else {
+            cpt_obj_free(obj);
+            if (warning != FND_OK) cmd_report("objview", warning_path, warning);
+            return status == FND_OK ? FND_OK : cmd_report("objview", failed, status);
+        }
+    }
+#endif
     status = fnd_file_open("/dev/vpu", FND_OPEN_READ | FND_OPEN_WRITE, FND_MODE_DEFAULT, &vpu);
     if (status != FND_OK) return cmd_report("objview", "/dev/vpu", status);
     static const uint8_t white[4] = {255, 255, 255, 255};

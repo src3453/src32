@@ -1,4 +1,4 @@
-"""Build libobj as the Foundation WAL "obj" 1.0 (/lib/obj.1.wal)."""
+"""Build libobj as the Foundation WAL "obj" 1.1 (/lib/obj.1.wal)."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -14,7 +14,7 @@ def build(out, fnd, clang=None, optimization="-O2", *, run=None):
     out.mkdir(parents=True, exist_ok=True)
     command = [sys.executable, str(ROOT / "tools/llvm-src32/driver.py"), str(HERE / "obj.c"),
                "-I", str(ROOT / "foundation/include"), "-I", str(ROOT / "sdk/cpt32/include"),
-               optimization, "--wal4", "--image-id", "obj", "--abi-version", "1.0",
+               optimization, "--wal4", "--image-id", "obj", "--abi-version", "1.1",
                "--exports", str(HERE / "obj.exports"), "--import-wal", str(fnd),
                "-o", str(out / "libobj.wal")]
     if clang:
