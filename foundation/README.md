@@ -218,6 +218,8 @@ python foundation/run.py
 
 リポジトリルートで実行してください。スクリプトを絶対パスで指定すれば、別の作業ディレクトリからも使えます。Python と llvmlite、Clang、Rust/Cargo が必要です（[ツールチェーンの準備](../tools/llvm-src32/README.md#必要なツール)）。`--clang PATH` で Clang を指定でき、`--build-only` はビルドと設定生成だけを行います。`-j N` は SRC32 側の Clang 並列数で、既定はマシンの物理コア数（SMT を除く）です。
 
+console は PCG の出力を UART にも複製するため、ターミナルに同じ内容が流れます。`--no-uart-output` を指定すると、ゲストの UART 出力をホストの標準出力へ書きません（UART 入力とエミュレーターのログはそのままです。`--arg --uart-tcp` 使用時の TCP 側にも影響しません）。
+
 `--arg` 以降の引数は、そのままエミュレーターへ渡します。`run.py` のオプションは `--arg` より前に指定してください。空白を含む値は通常のシェル引数と同様に引用符で囲みます。
 
 外部でビルドしたコマンドは `--bin-dir DIR` で毎回ディスクへ追加できます。Rust で書いたコマンド（[`sdk/rust/fnd`](../sdk/rust/README.md)、例は [`examples/rust-foundation`](../examples/rust-foundation/README.md)）もこの方法で入れます。

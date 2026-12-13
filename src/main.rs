@@ -219,6 +219,9 @@ struct GuestMachine {
 /// The `--uart-tcp` line, shared by every machine this process builds.
 static TCP_UART: std::sync::OnceLock<UartHandle> = std::sync::OnceLock::new();
 
+/// Set by `--no-uart-output`: guest UART bytes are not written to stdout.
+static QUIET_UART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn is_cartridge_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
@@ -244,7 +247,10 @@ fn build_guest_machine(
     match TCP_UART.get() {
         Some(uart) => connect_uart_handle(&mut bus, uart),
         None => {
-            connect_uart(&mut bus);
+            let uart = connect_uart(&mut bus);
+            if QUIET_UART.load(std::sync::atomic::Ordering::Relaxed) {
+                uart.set_echo_stdout(false);
+            }
         }
     }
     connect_rng(&mut bus);
@@ -3205,6 +3211,7 @@ struct GuiLaunchOptions {
     cpu_execution: CpuExecutionSettings,
     crt: Option<bool>,
     uart_tcp: Option<String>,
+    no_uart_output: bool,
 }
 
 fn crt_settings_from_config(path: &Path) -> Result<render::CrtSettings, String> {
@@ -3276,6 +3283,7 @@ fn parse_gui_args(args: &[String]) -> Result<GuiLaunchOptions, String> {
     let mut start_paused = false;
     let mut crt = None;
     let mut uart_tcp = None;
+    let mut no_uart_output = false;
 
     let mut music_stream = None;
     let mut cpu: Option<CpuKind> = None;
@@ -3292,6 +3300,7 @@ fn parse_gui_args(args: &[String]) -> Result<GuiLaunchOptions, String> {
                 }
                 uart_tcp = Some(args.next().ok_or("--uart-tcp requires ADDR")?.clone());
             }
+            "--no-uart-output" => no_uart_output = true,
             "--profile-cpu" => {
                 profile_cpu = true;
                 enable_debug_gui = true;
@@ -3381,6 +3390,7 @@ fn parse_gui_args(args: &[String]) -> Result<GuiLaunchOptions, String> {
         cpu_execution,
         crt,
         uart_tcp,
+        no_uart_output,
     })
 }
 
@@ -3413,13 +3423,13 @@ fn main() {
             Err(message) => {
                 tracing::error!(%message, "Invalid command line");
                 eprintln!(
-                    "Usage: cargo run -- <program.bin> [--debug-gui] [--profile-cpu] [--start-paused] [--crt|--no-crt] [--cpu-execution strict|best-effort|cycle-independent] [--cpu-time-slice-ms 1..16] [--music-stream song.sgub] [--cpu scalar|cached|cached-relaxed|jit|jit-relaxed|pipeline] [--uart-tcp 127.0.0.1:PORT] | cargo run -- [-m|--monitor] [program.bin] [--cpu scalar|cached|cached-relaxed|jit|jit-relaxed|pipeline]; editor: cargo run --bin music_editor -- [project.yaml]"
+                    "Usage: cargo run -- <program.bin> [--debug-gui] [--profile-cpu] [--start-paused] [--crt|--no-crt] [--cpu-execution strict|best-effort|cycle-independent] [--cpu-time-slice-ms 1..16] [--music-stream song.sgub] [--cpu scalar|cached|cached-relaxed|jit|jit-relaxed|pipeline] [--uart-tcp 127.0.0.1:PORT] [--no-uart-output] | cargo run -- [-m|--monitor] [program.bin] [--cpu scalar|cached|cached-relaxed|jit|jit-relaxed|pipeline]; editor: cargo run --bin music_editor -- [project.yaml]"
                 );
             }
         },
         None => {
             eprintln!(
-                "Usage: cargo run -- <program.bin> [--debug-gui] [--profile-cpu] [--start-paused] [--crt|--no-crt] [--cpu-execution strict|best-effort|cycle-independent] [--cpu-time-slice-ms 1..16] [--music-stream song.sgub] [--cpu scalar|cached|cached-relaxed|jit|jit-relaxed|pipeline] [--uart-tcp 127.0.0.1:PORT] | cargo run -- [-m|--monitor] [program.bin] [--cpu scalar|cached|cached-relaxed|jit|jit-relaxed|pipeline]; editor: cargo run --bin music_editor -- [project.yaml]"
+                "Usage: cargo run -- <program.bin> [--debug-gui] [--profile-cpu] [--start-paused] [--crt|--no-crt] [--cpu-execution strict|best-effort|cycle-independent] [--cpu-time-slice-ms 1..16] [--music-stream song.sgub] [--cpu scalar|cached|cached-relaxed|jit|jit-relaxed|pipeline] [--uart-tcp 127.0.0.1:PORT] [--no-uart-output] | cargo run -- [-m|--monitor] [program.bin] [--cpu scalar|cached|cached-relaxed|jit|jit-relaxed|pipeline]; editor: cargo run --bin music_editor -- [project.yaml]"
             );
         }
     }
@@ -3431,6 +3441,7 @@ fn run_gui_with_options(options: &GuiLaunchOptions) -> Result<(), String> {
     let cpu_kind = resolve_cpu_kind(options.cpu, Path::new("config.yaml"))?;
     tracing::info!(cpu = cpu_kind.as_str(), "CPU micro-architecture selected");
     let display_handle = event_loop.owned_display_handle();
+    QUIET_UART.store(options.no_uart_output, std::sync::atomic::Ordering::Relaxed);
     if let Some(addr) = &options.uart_tcp {
         let uart = UartHandle::new();
         let addr = uart

@@ -95,6 +95,8 @@ def main():
                              "features: switching them makes cargo recompile the cpt32 binary every time)")
     parser.add_argument("--disk", action="store_true",
                         help="boot foundation.img through the BIOS and stage1 instead of loading the WAX")
+    parser.add_argument("--no-uart-output", action="store_true",
+                        help="do not write the guest's UART output to stdout (UART input still works)")
     parser.add_argument("--arg", nargs=argparse.REMAINDER, default=[], metavar="ARG",
                         help="pass all remaining arguments to the emulator (place this option last)")
     args = parser.parse_args()
@@ -165,7 +167,8 @@ def main():
     print(f"Foundation image: {image}", flush=True)
     if not args.build_only:
         executable = "cpt32.exe" if os.name == "nt" else "cpt32"
-        return subprocess.run([str(ROOT / "target/release" / executable), str(image), *args.arg],
+        options = ["--no-uart-output"] if args.no_uart_output else []
+        return subprocess.run([str(ROOT / "target/release" / executable), str(image), *options, *args.arg],
                               cwd=runtime, env=environment).returncode
     return 0
 
