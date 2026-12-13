@@ -1,4 +1,4 @@
-# libgl: OpenGL 1.1 on the VPU v2, and the /dev/vpu client heap
+# libgl: OpenGL 1.1 on the VPU v2, and the /dev/vpu client heap (#234)
 
 仕様は `doc/spec_Foundation_gl.md`（libgl）と `doc/spec_Foundation_API.md` §9.9（`/dev/vpu` のヒープ、`VPU_GET_INFO`／`VPU_HEAP_WRITE`／`VPU_SET_RECT`）。検証は `python3 -m unittest discover -s foundation/tests/gl`（`FND_MM=nommu` でも）と `foundation/tests/vpu`、`foundation/tests/objview`。
 
