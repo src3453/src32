@@ -37,11 +37,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 # for wasm32 (the web frontend uses the CPU pipeline and the VDP framebuffer).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rand = "0.10.3"
-cranelift-codegen = { version = "=0.117.2", optional = true }
-cranelift-frontend = { version = "=0.117.2", optional = true }
-cranelift-native = { version = "=0.117.2", optional = true }
-cranelift-module = { version = "=0.117.2", optional = true }
-cranelift-jit = { version = "=0.117.2", optional = true }
+cranelift-codegen = { version = "=0.138.1", optional = true }
+cranelift-frontend = { version = "=0.138.1", optional = true }
+cranelift-native = { version = "=0.138.1", optional = true }
+cranelift-module = { version = "=0.138.1", optional = true }
+cranelift-jit = { version = "=0.138.1", optional = true }
 wgpu = "29.0.3" # 30.x will raise compatibility error on imgui-wgpu
 winit = "0.30.13"
 cpal = "0.18.2"
