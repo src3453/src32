@@ -175,7 +175,7 @@ impl Op {
         }
     }
 
-    fn has_dst(self) -> bool {
+    pub fn has_dst(self) -> bool {
         !matches!(self, Op::Nop | Op::End | Op::Kil) && !self.is_control()
     }
 
@@ -311,6 +311,13 @@ enum Block {
 /// other bits zero. Any violation rejects
 /// the whole program (spec §11.3).
 pub fn decode(stage_word: u32, words: &[u32]) -> Result<Program, &'static str> {
+    decode_at(stage_word, words, &mut None)
+}
+
+/// `decode` that also reports where it failed: `at` is the index of the
+/// offending instruction, or `None` when the error is about the whole program.
+pub fn decode_at(stage_word: u32, words: &[u32], at: &mut Option<usize>) -> Result<Program, &'static str> {
+    *at = None;
     if stage_word & !0xfff != 0 {
         return Err("reserved stage bits");
     }
@@ -363,6 +370,7 @@ pub fn decode(stage_word: u32, words: &[u32]) -> Result<Program, &'static str> {
     // Worst-case executions of the current instruction, and the totals.
     let (mut times, mut executed, mut tex_executed) = (1u64, 0u64, 0u64);
     for (n, w) in words.chunks_exact(4).enumerate() {
+        *at = Some(n);
         let op = Op::decode((w[0] >> 24) as u8).ok_or("opcode")?;
         if op == Op::End && n != count - 1 {
             return Err("END must be last");
@@ -525,6 +533,7 @@ pub fn decode(stage_word: u32, words: &[u32]) -> Result<Program, &'static str> {
         }
         program.code.push(Instr { op, dst_bank, dst_index, mask, saturate, sampler, half, src, cond, max, count_src });
     }
+    *at = None;
     if !blocks.is_empty() {
         return Err("unclosed block");
     }

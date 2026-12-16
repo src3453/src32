@@ -10,7 +10,23 @@ fn git(args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+/// libgl's GLSL compiler (freestanding C) for VPU Shader Studio.
+#[cfg(feature = "vpu-studio")]
+fn build_glsl_compiler() {
+    println!("cargo:rerun-if-changed=foundation/lib/gl");
+    cc::Build::new()
+        .include("foundation/lib/gl")
+        .files(["glsl_parse.c", "glsl_gen.c", "glsl_link.c"].map(|f| format!("foundation/lib/gl/{f}")))
+        .file("src/vpu_studio/glsl_shim.c")
+        .warnings(false)
+        // The compiler runs on every edit, so it is optimized in debug builds too.
+        .opt_level(2)
+        .compile("fgl_glsl");
+}
+
 fn main() {
+    #[cfg(feature = "vpu-studio")]
+    build_glsl_compiler();
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=Cargo.toml");

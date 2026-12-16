@@ -1,0 +1,38 @@
+language: asm
+asm:
+  vertex: |
+    .vs
+    ;@ v0 position
+    mov o0, v0               ; the quad covers the clip square
+    mov o1, v0
+  fragment: |
+    .fs vsi2
+    ;@ c0 vec4 region = -0.6 0 1.6 1.2   ; centre x, y and half size x, y
+    ;@ c1 = 4 1 0.03125 0                ; escape radius squared, 1, 1/32, 0
+    ;@ c2 = 3 5 9                        ; palette frequencies
+    mad r0.xy, v1, c0.zwzw, c0           ; c = point in the plane
+    mov r1, c1.w                         ; z = 0, r1.z = iteration count
+    loop 32
+      mul r2.xy, r1, r1                  ; x*x, y*y
+      add r3.x, r2.x, r2.y
+      brkge r3.x, c1.x                   ; |z|^2 >= 4
+      mul r3.y, r1.x, r1.y
+      add r1.x, r2.x, -r2.y              ; x*x - y*y + cx
+      add r1.x, r1.x, r0.x
+      add r3.y, r3.y, r3.y
+      add r1.y, r3.y, r0.y               ; 2xy + cy
+      add r1.z, r1.z, c1.y
+    endloop
+    mul r4.x, r1.z, c1.z                 ; 0..1
+    mul r4.xyz, r4.x, c2
+    frc r4.xyz, r4
+    ifge r1.z, c1.x                      ; leave the far outside dark
+      mov o0.xyz, r4
+    else
+      mov o0.xyz, c1.w
+    endif
+    mov o0.w, c1.y
+mesh:
+  kind: quad
+draw:
+  high_resolution: false

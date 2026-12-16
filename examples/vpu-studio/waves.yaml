@@ -1,0 +1,41 @@
+language: glsl
+glsl:
+  vertex: |
+    attribute vec3 position;
+    uniform mat4 mvp;
+    uniform float time;
+    uniform float height;
+    varying vec3 vNormal;
+    varying float vHeight;
+
+    void main() {
+      vec3 p = position;
+      float a = p.x * 5.0 + time * 2.0;
+      float b = p.z * 4.0 + time * 1.3;
+      p.y = (sin(a) + cos(b)) * height;
+      vNormal = vec3(-5.0 * cos(a) * height, 1.0, 4.0 * sin(b) * height);
+      vHeight = p.y / height * 0.25 + 0.5;
+      gl_Position = mvp * vec4(p, 1.0);
+    }
+  fragment: |
+    precision mediump float;
+    uniform vec3 lightDir;
+    uniform vec3 lowColor;
+    uniform vec3 highColor;
+    varying vec3 vNormal;
+    varying float vHeight;
+
+    void main() {
+      float diffuse = max(dot(normalize(vNormal), lightDir), 0.0);
+      gl_FragColor = vec4(mix(lowColor, highColor, vHeight) * (0.3 + 0.8 * diffuse), 1.0);
+    }
+mesh:
+  kind: plane
+uniforms:
+  height: !value [0.12]
+  lowColor: !value [0.02, 0.2, 0.4]
+  highColor: !value [0.6, 0.95, 0.9]
+draw:
+  cull_back: false
+view:
+  pitch: 35.0

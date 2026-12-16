@@ -1,0 +1,31 @@
+language: asm
+asm:
+  vertex: |
+    .vs
+    ;@ v0 position
+    ;@ v1 normal
+    ;@ c0 mat4t mvp          ; rows, for dp4
+    ;@ c4 mat4t model
+    dp4 o0.x, v0, c0
+    dp4 o0.y, v0, c1
+    dp4 o0.z, v0, c2
+    dp4 o0.w, v0, c3
+    dp3 o1.x, v1, c4         ; the normal in world space
+    dp3 o1.y, v1, c5
+    dp3 o1.z, v1, c6
+  fragment: |
+    .fs
+    ;@ c0 vec3 lightDir
+    ;@ c1 vec3 baseColor
+    ;@ c2 = 0.2 0.8 0 1      ; ambient, diffuse, 0, 1
+    dp3 r0.x, v1, v1         ; normalize v1
+    rsq r0.x, r0.x
+    mul r0.xyz, v1, r0.x
+    dp3_sat r1.x, r0, c0     ; N.L, clamped to 0..1
+    mad r1.x, r1.x, c2.y, c2.x
+    mul o0.xyz, c1, r1.x
+    mov o0.w, c2.w
+mesh:
+  kind: sphere
+uniforms:
+  baseColor: !value [0.9, 0.5, 0.2]

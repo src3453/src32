@@ -337,6 +337,11 @@ impl Vpu {
         self.timer = Some(CommandTimer::new(clock));
     }
 
+    /// Estimated cycles of the last triangle command (spec_gpu_timing.md), also without `enable_timing`.
+    pub fn last_draw_cycles(&self) -> u64 {
+        self.work_cycles
+    }
+
     pub(crate) fn timing_enabled(&self) -> bool {
         self.timer.is_some()
     }

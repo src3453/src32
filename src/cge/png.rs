@@ -166,7 +166,13 @@ pub fn decode(data: &[u8]) -> Result<Image, String> {
     Ok(Image { width: w, height: h, rgba, indices, palette: (ctype == 3).then_some(plte) })
 }
 
-/// テストとエディタの書き出し用の最小エンコーダ（RGBA8、フィルタなし）。CRC は 0。
+fn crc32(data: &[u8]) -> u32 {
+    !data.iter().fold(!0u32, |crc, &byte| {
+        (0..8).fold(crc ^ u32::from(byte), |c, _| if c & 1 != 0 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 })
+    })
+}
+
+/// テストとエディタの書き出し用の最小エンコーダ（RGBA8、フィルタなし）。
 pub fn encode_rgba(width: usize, height: usize, rgba: &[u8]) -> Vec<u8> {
     let mut raw = Vec::with_capacity((width * 4 + 1) * height);
     for y in 0..height {
@@ -176,9 +182,11 @@ pub fn encode_rgba(width: usize, height: usize, rgba: &[u8]) -> Vec<u8> {
     let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
     let chunk = |out: &mut Vec<u8>, tag: &[u8; 4], body: &[u8]| {
         out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        let start = out.len();
         out.extend_from_slice(tag);
         out.extend_from_slice(body);
-        out.extend_from_slice(&[0; 4]);
+        let crc = crc32(&out[start..]);
+        out.extend_from_slice(&crc.to_be_bytes());
     };
     let mut ihdr = Vec::new();
     ihdr.extend_from_slice(&(width as u32).to_be_bytes());
@@ -193,6 +201,12 @@ pub fn encode_rgba(width: usize, height: usize, rgba: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chunks_have_their_crc() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        assert!(encode_rgba(1, 1, &[0; 4]).ends_with(b"IEND\xAE\x42\x60\x82"));
+    }
 
     #[test]
     fn rgba_round_trip() {

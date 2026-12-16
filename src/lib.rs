@@ -18,6 +18,8 @@ pub mod memory_config;
 pub mod music;
 pub mod sdram;
 pub mod sys;
+#[cfg(feature = "vpu-studio")]
+pub mod vpu_studio;
 pub mod wav;
 pub mod wax;
 pub mod devices {
@@ -56,6 +58,7 @@ pub mod devices {
         pub mod sgc;
     }
     pub mod vpu {
+        pub mod asm;
         pub mod vpu;
         pub mod fmath;
         pub mod pipeline;

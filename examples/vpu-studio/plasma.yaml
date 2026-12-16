@@ -1,0 +1,26 @@
+language: glsl
+glsl:
+  vertex: |
+    attribute vec3 position;
+
+    void main() {
+      gl_Position = vec4(position, 1.0);
+    }
+  fragment: |
+    precision mediump float;
+    uniform vec2 resolution;
+    uniform float time;
+    uniform float zoom;
+
+    void main() {
+      vec2 p = (gl_FragCoord.xy * 2.0 - resolution) / resolution.y * zoom;
+      float v = sin(p.x + time);
+      v += sin(p.y * 1.3 - time * 0.7);
+      v += sin(length(p) * 2.0 - time * 1.5);
+      vec3 phase = vec3(0.0, 2.1, 4.2) + v * 1.5;
+      gl_FragColor = vec4(0.5 + 0.5 * cos(phase), 1.0);
+    }
+mesh:
+  kind: quad
+uniforms:
+  zoom: !value [4.0]

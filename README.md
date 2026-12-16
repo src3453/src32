@@ -182,6 +182,14 @@ cd path/to/config-dir && cargo run --release --bin src32_testbench -- /path/to/d
 [`tinybasic.sol`](tinybasic.sol) は PCG コンソールと PeC キーボードを使う sol 版インタプリタです。freestanding C 移植の機能・ビルド・実行方法は [`examples/tinybasic-c/README.md`](examples/tinybasic-c/README.md) を参照してください。C 版は LLVM/SRC32 ツールチェーンと `sdk/cpt32` を使い、`csc` は使いません。
 
 
+## VPU Shader Studio
+
+VPU のシェーダーを GLSL か VSIv1／VSIv2 アセンブリで、絵を見ながら書く GUI ツールです。コンパイラが出したアセンブリも見られます。使い方は [`doc/vpu_shader_studio.md`](doc/vpu_shader_studio.md) を参照してください。
+
+```sh
+cargo run --release --features vpu-studio --bin vpu_studio
+```
+
 ## SGU Music Editor
 
 ROM・CPU・VDP を起動せず、独立した ImGui エディタで 16 チャンネルの曲を編集します。

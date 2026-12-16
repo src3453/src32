@@ -1,0 +1,65 @@
+language: glsl
+glsl:
+  vertex: |
+    attribute vec3 position;
+    attribute vec3 normal;
+    uniform mat4 mvp;
+    uniform mat4 model;
+    varying vec3 vNormal;
+    varying vec3 vPosition;
+
+    void main() {
+      vNormal = (model * vec4(normal, 0.0)).xyz;
+      vPosition = (model * vec4(position, 1.0)).xyz;
+      gl_Position = mvp * vec4(position, 1.0);
+    }
+  fragment: |
+    // The lighting of foundation/bin/pbr_glsl.h (pbrdemo, objview).
+    precision mediump float;
+    uniform vec3 eye;
+    uniform vec3 lightDir;
+    uniform vec3 lightColor;
+    uniform vec3 albedo;
+    uniform float metal;
+    uniform float rough;
+    varying vec3 vNormal;
+    varying vec3 vPosition;
+
+    void main() {
+      vec3 n = normalize(vNormal);
+      vec3 v = normalize(eye - vPosition);
+      vec3 h = normalize(v + lightDir);
+      float nl = max(dot(n, lightDir), 0.0);
+      float nv = max(dot(n, v), 0.001);
+      float nh = max(dot(n, h), 0.0);
+      float a = rough * rough;
+      float a2 = a * a;
+      float d = nh * nh * (a2 - 1.0) + 1.0;
+      float spec = a2 / (d * d) * 0.5 / mix(2.0 * nl * nv, nl + nv, a);
+      float t = 1.0 - max(dot(v, h), 0.0);
+      float t2 = t * t;
+      vec3 f0 = mix(vec3(0.04), albedo, metal);
+      vec3 f = f0 + (1.0 - f0) * (t2 * t2 * t);
+      vec3 diffuse = albedo * (1.0 - metal);
+      vec3 color = (diffuse * (1.0 - f) + f * spec) * lightColor * nl;
+
+      // Sky over ground, sharper for smoother surfaces.
+      vec3 sky = vec3(0.45, 0.55, 0.75);
+      vec3 ground = vec3(0.16, 0.12, 0.09);
+      vec3 r = reflect(-v, n);
+      vec3 irradiance = mix(ground, sky, n.y * 0.5 + 0.5);
+      vec3 env = mix(ground, sky, clamp(r.y * (1.0 - a) * 4.0 + 0.5, 0.0, 1.0));
+      color += diffuse * irradiance + mix(env, irradiance, a) * f0;
+      color = color / (color + 1.0);
+      gl_FragColor = vec4(sqrt(color), 1.0);
+    }
+mesh:
+  kind: torus
+uniforms:
+  albedo: !value [1.0, 0.72, 0.3]
+  lightColor: !value [3.0, 2.9, 2.7]
+  metal: !value [1.0]
+  rough: !value [0.35]
+view:
+  pitch: 35.0
+  spin: 15.0

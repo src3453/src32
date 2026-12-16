@@ -1,0 +1,53 @@
+language: glsl
+glsl:
+  vertex: |
+    attribute vec3 position;
+    attribute vec3 normal;
+    attribute vec4 tangent;
+    attribute vec2 uv;
+    uniform mat4 mvp;
+    uniform mat4 model;
+    varying vec3 vNormal;
+    varying vec3 vTangent;
+    varying vec3 vPosition;
+    varying vec2 vUv;
+
+    void main() {
+      vNormal = (model * vec4(normal, 0.0)).xyz;
+      vTangent = (model * vec4(tangent.xyz, 0.0)).xyz;
+      vPosition = (model * vec4(position, 1.0)).xyz;
+      vUv = uv;
+      gl_Position = mvp * vec4(position, 1.0);
+    }
+  fragment: |
+    precision mediump float;
+    uniform sampler2D colorMap;
+    uniform sampler2D normalMap;
+    uniform vec3 eye;
+    uniform vec3 lightDir;
+    varying vec3 vNormal;
+    varying vec3 vTangent;
+    varying vec3 vPosition;
+    varying vec2 vUv;
+
+    void main() {
+      vec3 n = normalize(vNormal);
+      vec3 t = normalize(vTangent);
+      vec3 b = cross(n, t);
+      vec3 m = texture2D(normalMap, vUv).xyz * 2.0 - 1.0;
+      n = normalize(t * m.x + b * m.y + n * m.z);
+      vec3 h = normalize(normalize(eye - vPosition) + lightDir);
+      float diffuse = max(dot(n, lightDir), 0.0);
+      float specular = pow(max(dot(n, h), 0.0), 24.0) * 0.2;
+      vec3 base = texture2D(colorMap, vUv).rgb;
+      gl_FragColor = vec4(base * (0.2 + 0.9 * diffuse) + specular, 1.0);
+    }
+mesh:
+  kind: cube
+textures:
+  - pattern: bricks
+  - pattern: brick_normals
+  - {}
+  - {}
+view:
+  spin: 20.0

@@ -8,6 +8,8 @@ default-run = "cpt32"
 [features]
 default = []
 jit = ["dep:cranelift-codegen", "dep:cranelift-frontend", "dep:cranelift-native", "dep:cranelift-module", "dep:cranelift-jit"]
+# VPU Shader Studio. It compiles libgl's GLSL compiler, so it needs a host C compiler.
+vpu-studio = ["dep:cc", "dep:arboard"]
 
 
 [[bin]]
@@ -22,6 +24,12 @@ path = "src/bin/cpt32_tool.rs"
 name = "cpu_jit_bench"
 path = "src/bin/cpu_jit_bench.rs"
 required-features = ["jit"]
+
+[[bin]]
+name = "vpu_studio"
+path = "src/bin/vpu_studio.rs"
+required-features = ["vpu-studio"]
+
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
 yaml_serde = "0.10.7"
@@ -52,6 +60,10 @@ imgui-winit-support = "0.13.0"
 imgui-wgpu = "0.28.0"
 wasmtime = { version = "30.0.2", default-features = false, features = ["cranelift", "runtime", "std", "wat"] }
 socket2 = { version = "0.6", features = ["all"] }
+arboard = { version = "3", default-features = false, optional = true }
+
+[build-dependencies]
+cc = { version = "1", optional = true }
 
 [dev-dependencies]
 naga = { version = "29.0.1", features = ["wgsl-in"] }
