@@ -1,7 +1,11 @@
 # SRC32 Specification
-Revision 3.7 (2026-12-12)
+Revision 4.0 (2026-12-17)
 
 # Changelog
+- 4.0 (2026-12-17): **Incompatible:** the exception vectors `0xFFFF0004/08/0C` hold
+  one instruction, like the IRQ slots, instead of a handler address. Their reset
+  content is `HALT`. A supervisor program that installs exception or SYSCALL
+  handlers must be rebuilt. CPUID does not change.
 - 3.7 (2026-12-12): Added the experimental Extension D (dispatch, `DIS imm16`,
   opcode `0x26`; see `doc/spec_CPU_dispatch.md`). CPUID bit 12. `CPUID` now also
   writes R3 (execution units; `0` without Extension D). Every CPU kind executes
@@ -529,7 +533,7 @@ Extension I adds support for external interrupts, additional read-only registers
 
 Full definition: `doc/spec_CPU_priv.md`.
 
-- `0x23 (imm)`: `SYSCALL imm16`: trap to `[0xFFFF000C]`; `imm16[7:0]` is the
+- `0x23 (imm)`: `SYSCALL imm16`: trap to the slot `0xFFFF000C`; `imm16[7:0]` is the
   call number (0–255), `imm16[15:8]` a context byte, both copied to CAUSE.
 - `0x24 (imm)`: `MFSR rd, sr`: read system register `imm16` (supervisor only).
 - `0x25 (imm)`: `MTSR sr, rs1`: write system register `imm16` (supervisor only).
@@ -671,7 +675,7 @@ at word offset `n` is at bits `31-8n..24-8n`, and the halfword at offset `n`
 An atomic access must be 4-byte aligned (unlike `LD`/`ST`) and must target Main
 RAM. The following checks apply in this order, and the first failure is raised:
 
-| Check | CAUSE | Vector word |
+| Check | CAUSE | Vector slot |
 | --- | --- | --- |
 | `rs1` is not a multiple of 4 | `0x8007_0000` (misaligned atomic) | `0xFFFF0008` |
 | U mode: the word is not both readable and writable | `0x8005_000k` or `0x8006_000k` | `0xFFFF0008` |
@@ -809,9 +813,12 @@ Rules:
 - Implemented RAM: configured from 16 to 256 MiB; default 16 MiB.
 - CPU reads and writes to unmapped addresses raise the Bus Error exception.
 - Bus Error entry records the faulting instruction address in EPC, sets CAUSE
-  to `0x8002_0000`, masks interrupts, and transfers to the handler address
-  stored at `0xFFFF0008`. If the vector retains its default self-reference, the
-  CPU halts at the Bus Error vector instead of panicking the host process.
+  to `0x8002_0000`, masks interrupts, and executes the instruction in the slot
+  at `0xFFFF0008`. The slot's reset content is `HALT`, so without a handler the
+  CPU stops there instead of panicking the host process.
+- An instruction fetch that fails raises its exception only when that
+  instruction would execute. A pipelined CPU must discard the bus error of a
+  prefetch that a branch skips, such as the unmapped word after the last slot.
 - Every exception (illegal instruction, bus error, SYSCALL, privileged
   instruction, protection fault) follows the trap rule in
   `doc/spec_CPU_priv.md` §5–6.
@@ -824,9 +831,11 @@ Endianness:
 CPU vectors and state use byte-addressed MMIO. Multi-byte values use big-endian
 byte order; accesses may be byte, halfword, or word sized and may be unaligned.
 
-- `0xFFFF0000..0xFFFF000F`: reset and exception vector words: reset `0x00`,
+- `0xFFFF0000..0xFFFF000F`: writable exception vector instruction slots:
   illegal/privileged instruction `0x04`, bus error/protection fault `0x08`,
-  SYSCALL `0x0C`.
+  SYSCALL `0x0C`. Exception entry sets PC to the slot and executes the
+  instruction stored there. Reset content: `HALT` (`0xFC000000`). The word at
+  `0x00` is reserved for reset; the CPU does not use it.
 - `0xFFFF0100..0xFFFF013F`: sixteen writable IRQ vector instruction slots.
   IRQ entry sets PC to `0xFFFF0100 + CAUSE * 4` and executes the instruction
   stored in that slot.

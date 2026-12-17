@@ -27,7 +27,8 @@ fn unmapped_store_enters_bus_error_handler_for_each_cpu_kind() {
         let mut bus = Bus::new();
         connect_ram_with_size(&mut bus, 1024 * 1024);
         let mut cpu = AnyCpu::new(kind, bus);
-        cpu.write_mem_u32_be(BUS_ERROR_VECTOR, 0x100);
+        cpu.write_reg(27, 0x100).unwrap();
+        cpu.write_mem_u32_be(BUS_ERROR_VECTOR, (0x0B << 26) | (27 << 21)); // JR R27
         let mut program = Vec::new();
         program.extend_from_slice(&encode_i(0x3D, 1, 0, 0x10)); // LDIH R1, 0x10
         program.extend_from_slice(&encode_i(0x02, 0, 1, 0)); // ST R0, [R1]
@@ -60,7 +61,8 @@ fn unmapped_load_enters_bus_error_handler_for_each_cpu_kind() {
         let mut bus = Bus::new();
         connect_ram_with_size(&mut bus, 1024 * 1024);
         let mut cpu = AnyCpu::new(kind, bus);
-        cpu.write_mem_u32_be(BUS_ERROR_VECTOR, 0x100);
+        cpu.write_reg(27, 0x100).unwrap();
+        cpu.write_mem_u32_be(BUS_ERROR_VECTOR, (0x0B << 26) | (27 << 21)); // JR R27
         let mut program = Vec::new();
         program.extend_from_slice(&encode_i(0x3D, 1, 0, 0x10)); // LDIH R1, 0x10
         program.extend_from_slice(&encode_i(0x01, 2, 1, 0)); // LD R2, [R1]
@@ -91,7 +93,8 @@ fn unmapped_store_without_bus_error_handler_stops_cpu_without_host_panic() {
     assert!(!cpu.is_running());
     assert_eq!(cpu.epc(), 4);
     assert_eq!(cpu.irq_cause(), 0x8002_0000);
-    assert_eq!(cpu.pc(), BUS_ERROR_VECTOR);
+    // The slot's reset content is HALT.
+    assert_eq!(cpu.pc(), BUS_ERROR_VECTOR + 4);
 }
 
 #[test]

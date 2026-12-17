@@ -146,7 +146,8 @@ fn undefined_encodings_trap_as_illegal_instructions() {
     ] {
         for kind in kinds() {
             let mut cpu = boot(kind, &[word]);
-            cpu.write_mem_u32_be(ILLEGAL_VECTOR, 0x100);
+            cpu.write_reg(27, 0x100).unwrap();
+            cpu.write_mem_u32_be(ILLEGAL_VECTOR, (0x0B << 26) | (27 << 21)); // JR R27
             cpu.load_program(0x100, &HALT.to_be_bytes());
             cpu.run(128);
             assert!(!cpu.is_running(), "{kind:?} {word:08X}");

@@ -1216,10 +1216,42 @@ int main(void) {
                     with self.subTest(cpu=cpu):
                         self.execute(image, 42, cpu)
 
+    def test_irq_and_syscall_handlers_share_the_vector_register(self):
+        # Every vector slot is JR R30, so with both handlers R30 names an entry
+        # that tells them apart by CAUSE and leaves the registers untouched.
+        source = self.work / 'both.c'
+        source.write_text('''#include <cpt32/cpu.h>
+#define IRQC_PENDING (*(volatile uint16_t *)0xFFFF0040u)
+#define IRQC_ENABLE (*(volatile uint16_t *)0xFFFF0044u)
+static volatile uint32_t irqs, calls;
+void irqc_dispatch(void) {
+    if (IRQC_PENDING & IRQC_ENABLE & 1u) { IRQC_PENDING = 1u; ++irqs; }
+}
+void syscall_dispatch(cpt32_trap_frame *frame) {
+    ++calls;
+    frame->r[1] = frame->r[1] * 10u + frame->r[2];
+}
+int main(void) {
+    if (cpt32_syscall(1, 0, 3, 4, 0, 0) != 34u) return 1;
+    IRQC_PENDING = 0xFFFFu;
+    IRQC_ENABLE = 1u;
+    cpt32_halt();
+    IRQC_ENABLE = 0u;
+    if (irqs == 0u) return 2;
+    if (cpt32_syscall(1, 0, 5, 6, 0, 0) != 56u) return 3;
+    return calls == 2u ? 42 : 4;
+}
+''', encoding='utf-8')
+        image = self.work / 'both.wax'
+        self.driver(source, '-I', ROOT / 'sdk/cpt32/include', '-o', image)
+        for cpu in ('scalar', 'cached', 'cached-relaxed', 'pipeline'):
+            with self.subTest(cpu=cpu):
+                self.execute(image, 42, cpu)
+
     def test_user_mode_store_to_kernel_memory_faults(self):
         # The control program exits with 42. With -DTOUCH the user code first
         # stores to kernel data; the protection fault reaches the default
-        # (self-referencing) bus-error vector, which halts before the exit.
+        # bus-error slot (HALT), which stops before the exit.
         source = self.work / 'touch.c'
         source.write_text('''#include <cpt32/cpu.h>
 volatile uint32_t kernel_word;

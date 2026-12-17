@@ -328,10 +328,10 @@ PeCのMMIOはUART、RNG、入力、クアッドタイマ、RTC、IDCの各領域
 
 | Address | Purpose |
 |--------|--------|
-| 0xFFFF0000 | Reset Vector |
-| 0xFFFF0004 | Illegal Instruction |
-| 0xFFFF0008 | Bus Error |
-| 0xFFFF000C | Syscall (Extension P) |
+| 0xFFFF0000 | Reset Vector (reserved) |
+| 0xFFFF0004 | Illegal Instruction slot (1 instruction) |
+| 0xFFFF0008 | Bus Error slot (1 instruction) |
+| 0xFFFF000C | Syscall slot (Extension P, 1 instruction) |
 | 0xFFFF0100 | Interrupt Vector slots, 4 bytes per IRQ (IRQC take care of IRQs) |
 
 CPU予約領域のMMIO実装では、ベクターテーブルを `0xFFFF0000` から配置し、

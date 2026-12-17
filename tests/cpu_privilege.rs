@@ -2,7 +2,9 @@
 
 use cpt32::bus::Bus;
 use cpt32::cpu_select::{AnyCpu, CpuKind};
-use cpt32::devices::cpu::{BUS_ERROR_VECTOR, ILLEGAL_INSTRUCTION_VECTOR, SYSCALL_VECTOR};
+use cpt32::devices::cpu::{
+    BUS_ERROR_VECTOR, ILLEGAL_INSTRUCTION_VECTOR, INTERRUPT_VECTOR, SYSCALL_VECTOR,
+};
 use cpt32::devices::ram::connect_ram;
 
 const KINDS: &[CpuKind] = &[
@@ -83,6 +85,12 @@ fn report_and_halt() -> Vec<u32> {
     vec![mfsr(11, SR_CAUSE), mfsr(12, SR_EPC), HALT]
 }
 
+/// Point a vector slot at `handler`: the slot runs `JR reg`.
+fn set_handler(cpu: &mut AnyCpu, vector: u32, reg: usize, handler: u32) {
+    cpu.write_reg(reg, handler).unwrap();
+    cpu.write_mem_u32_be(vector, (0x0B << 26) | ((reg as u32) << 21));
+}
+
 fn boot(kind: CpuKind, pieces: &[(u32, Vec<u32>)]) -> AnyCpu {
     let mut bus = Bus::new();
     connect_ram(&mut bus);
@@ -97,11 +105,50 @@ fn boot(kind: CpuKind, pieces: &[(u32, Vec<u32>)]) -> AnyCpu {
         let image: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
         cpu.load_program(*base, &image);
     }
-    cpu.write_mem_u32_be(SYSCALL_VECTOR, 0x200);
-    cpu.write_mem_u32_be(BUS_ERROR_VECTOR, 0x300);
-    cpu.write_mem_u32_be(ILLEGAL_INSTRUCTION_VECTOR, 0x400);
+    set_handler(&mut cpu, SYSCALL_VECTOR, 25, 0x200);
+    set_handler(&mut cpu, BUS_ERROR_VECTOR, 26, 0x300);
+    set_handler(&mut cpu, ILLEGAL_INSTRUCTION_VECTOR, 27, 0x400);
     cpu.set_pc(0);
     cpu
+}
+
+#[test]
+fn exception_slot_executes_its_instruction() {
+    for &kind in KINDS {
+        let mut cpu = boot(kind, &[(0, vec![0x2F << 26])]);
+        // Not a branch: execution falls through into the next slot.
+        cpu.write_mem_u32_be(ILLEGAL_INSTRUCTION_VECTOR, addi(9, 0, 5));
+        cpu.write_mem_u32_be(BUS_ERROR_VECTOR, HALT);
+        cpu.run(128);
+        assert!(!cpu.is_running(), "{kind:?}");
+        assert_eq!(cpu.read_reg(9), 5, "{kind:?}");
+        assert_eq!(cpu.irq_cause(), 0x8001_0000, "{kind:?}");
+        assert_eq!(cpu.epc(), 0, "{kind:?}");
+        assert_eq!(cpu.pc(), BUS_ERROR_VECTOR + 4, "{kind:?}");
+    }
+}
+
+#[test]
+fn prefetch_past_the_last_slot_does_not_fault() {
+    // 0xFFFF0010 and 0xFFFF0140 are unmapped. The pipeline fetches them while
+    // the JR in the slot before is in flight, and must discard the bus error.
+    for &kind in KINDS {
+        let program = vec![syscall(0, 0), HALT];
+        let mut cpu = boot(kind, &[(0, program), (0x200, vec![IRET])]);
+        cpu.run(128);
+        assert!(!cpu.is_running(), "{kind:?} SYSCALL");
+        assert_eq!(cpu.irq_cause(), 0x8003_0000, "{kind:?}");
+        assert_eq!(cpu.pc(), 8, "{kind:?}");
+
+        let mut cpu = boot(kind, &[(0, vec![HALT, HALT]), (0x200, vec![IRET])]);
+        set_handler(&mut cpu, INTERRUPT_VECTOR + 15 * 4, 25, 0x200);
+        cpu.run(64);
+        cpu.set_irq_input(true, 15);
+        cpu.run(128);
+        assert!(!cpu.is_running(), "{kind:?} IRQ15");
+        assert_eq!(cpu.irq_cause(), 15, "{kind:?}");
+        assert_eq!(cpu.pc(), 8, "{kind:?}");
+    }
 }
 
 #[test]

@@ -1209,8 +1209,8 @@ impl Cpu {
     }
 
     /// Exception entry (doc/spec_CPU_priv.md section 6). `epc` is the faulting
-    /// instruction, or the next one for SYSCALL. A vector word still holding
-    /// its own address halts the CPU at that vector.
+    /// instruction, or the next one for SYSCALL. The vector slot holds one
+    /// instruction, like an IRQ slot; its reset content is HALT.
     fn enter_exception(&mut self, exception: Exception, epc: u32) {
         if let Exception::PageFault { addr, .. } = exception {
             self.sys.vm.vfault = addr;
@@ -1218,14 +1218,10 @@ impl Cpu {
         self.sys
             .enter_trap(&mut self.reg, epc, exception.cause(), self.instr_mode);
         self.instr_mode = InstructionMode::Normal;
-        let vector = exception.vector();
-        self.pc = self.bus.read_u32_be(vector);
+        self.pc = exception.vector();
         self.instruction = None;
         self.state = CpuState::Fetch;
-        self.running = self.pc != vector;
-        if !self.running {
-            self.state = CpuState::Halt;
-        }
+        self.running = true;
     }
 
     /// User-mode protection check and translation; a denied access enters

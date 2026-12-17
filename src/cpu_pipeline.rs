@@ -1938,10 +1938,8 @@ impl PipelineCpu {
         }
         self.sys
             .enter_trap(&mut self.reg, epc, exception.cause(), mode);
-        let vector = exception.vector();
-        let pc = self.bus.read_u32_be(vector);
-        self.redirect_empty(pc, InstructionMode::Normal);
-        self.running = pc != vector;
+        self.redirect_empty(exception.vector(), InstructionMode::Normal);
+        self.running = true;
         self.sync_register_block();
     }
 
@@ -2483,6 +2481,11 @@ impl PipelineCpu {
                         };
                         self.fetch_pc = self.fetch_pc.wrapping_add(SHORT_INSN_SIZE);
                     }
+                }
+                if self.bus.take_bus_error() {
+                    // Raised only if the instruction commits: this may be a
+                    // prefetch past a branch (a JR in the last vector slot).
+                    next_if_id.fetch_fault = Some(Exception::BusError);
                 }
             }
         }

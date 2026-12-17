@@ -138,7 +138,8 @@ fn faults_are_precise_and_touch_nothing() {
                     HALT,
                 ];
                 let mut cpu = boot(kind, &program);
-                cpu.write_mem_u32_be(FAULT_VECTOR, HANDLER);
+                cpu.write_reg(27, HANDLER).unwrap();
+                cpu.write_mem_u32_be(FAULT_VECTOR, (0x0B << 26) | (27 << 21)); // JR R27
                 cpu.load_program(HANDLER, &words(&[HALT]));
                 let target = (high << 16 | u32::from(low as u16)) & !3;
                 let before = cpu.read_mem_u32_be(target);
@@ -165,7 +166,8 @@ fn undefined_encodings_trap_as_illegal_instructions() {
     ] {
         for kind in kinds() {
             let mut cpu = boot(kind, &[word]);
-            cpu.write_mem_u32_be(ILLEGAL_VECTOR, HANDLER);
+            cpu.write_reg(27, HANDLER).unwrap();
+            cpu.write_mem_u32_be(ILLEGAL_VECTOR, (0x0B << 26) | (27 << 21)); // JR R27
             cpu.load_program(HANDLER, &words(&[HALT]));
             run(&mut cpu, kind);
             assert_eq!(cpu.irq_cause(), 0x8001_0000, "{kind:?} {word:08X}");

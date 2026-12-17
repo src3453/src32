@@ -12,6 +12,9 @@ pub const ILLEGAL_INSTRUCTION_VECTOR: u32 = VECTOR_BASE + 0x04;
 pub const BUS_ERROR_VECTOR: u32 = VECTOR_BASE + 0x08;
 pub const SYSCALL_VECTOR: u32 = VECTOR_BASE + 0x0C;
 pub const INTERRUPT_VECTOR: u32 = VECTOR_BASE + 0x100;
+/// `HALT`: the reset content of the exception slots, so an exception without
+/// a handler stops the CPU.
+pub const HALT_INSTRUCTION: u32 = 0x3F << 26;
 
 /// CPU state exposed through the CPU-reserved MMIO area.
 ///
@@ -35,9 +38,9 @@ impl CpuRegisterBlock {
     pub fn new() -> Self {
         let mut vectors = [0; 80];
         vectors[0] = RESET_VECTOR;
-        vectors[1] = ILLEGAL_INSTRUCTION_VECTOR;
-        vectors[2] = BUS_ERROR_VECTOR;
-        vectors[3] = SYSCALL_VECTOR;
+        vectors[1] = HALT_INSTRUCTION;
+        vectors[2] = HALT_INSTRUCTION;
+        vectors[3] = HALT_INSTRUCTION;
         vectors[64] = INTERRUPT_VECTOR;
         Self {
             regs: [0; 32],

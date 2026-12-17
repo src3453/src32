@@ -134,6 +134,12 @@ fn standard_map() -> Vec<(u32, u32, u32)> {
     ]
 }
 
+/// Point a vector slot at `handler`: the slot runs `JR reg`.
+fn set_handler(cpu: &mut AnyCpu, vector: u32, reg: usize, handler: u32) {
+    cpu.write_reg(reg, handler).unwrap();
+    cpu.write_mem_u32_be(vector, (0x0B << 26) | ((reg as u32) << 21));
+}
+
 fn boot(kind: CpuKind, user: &[u32], handler: &[u32], map: &[(u32, u32, u32)]) -> AnyCpu {
     let mut bus = Bus::new();
     connect_ram(&mut bus);
@@ -148,9 +154,9 @@ fn boot(kind: CpuKind, user: &[u32], handler: &[u32], map: &[(u32, u32, u32)]) -
     cpu.load_program(SYSCALL_HANDLER, &words(handler));
     cpu.load_program(FAULT_HANDLER, &words(&report_and_halt()));
     cpu.load_program(USER_CODE_PA, &words(user));
-    cpu.write_mem_u32_be(SYSCALL_VECTOR, SYSCALL_HANDLER);
-    cpu.write_mem_u32_be(BUS_ERROR_VECTOR, FAULT_HANDLER);
-    cpu.write_mem_u32_be(ILLEGAL_INSTRUCTION_VECTOR, 0x400);
+    set_handler(&mut cpu, SYSCALL_VECTOR, 25, SYSCALL_HANDLER);
+    set_handler(&mut cpu, BUS_ERROR_VECTOR, 26, FAULT_HANDLER);
+    set_handler(&mut cpu, ILLEGAL_INSTRUCTION_VECTOR, 27, 0x400);
     cpu.write_mem_u32_be(L1, pte(L2_LOW, V));
     cpu.write_mem_u32_be(L1 + 4 * 1023, pte(L2_HIGH, V));
     for &(table, index, value) in map {

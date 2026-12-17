@@ -1,6 +1,6 @@
 # SRC32 Extension P (uppercase) — Privilege Levels and System Calls
 
-Revision 1.0 (2026-10-21). Status: implemented in every CPU kind
+Revision 2.0 (2026-12-17: exception vectors hold an instruction). Status: implemented in every CPU kind
 (`src/cpu_privilege.rs`, `src/cpu.rs`, `src/cpu_pipeline.rs`).
 
 Extension P depends on Extension I. Case is significant: lowercase `p`
@@ -62,7 +62,7 @@ There are no Short-mode forms. Leave a Short-mode routine with `S.RET` first.
 - `rd` and `rs1` are ignored and should be 0.
 - Allowed in both S and U. Registers are unchanged.
 - Effect: trap with `CAUSE = 0x8003_0000 | imm16`, `EPC = address of the next
-  instruction`, vector word `0xFFFF000C`.
+  instruction`, vector slot `0xFFFF000C`.
 
 Assembler: `SYSCALL n` (n = 0..255) or `SYSCALL n, ctx` (ctx = 0..255).
 
@@ -122,9 +122,9 @@ read-only there too.
 
 ## 5. CAUSE
 
-| CAUSE | Trap | `EPC` | Vector word |
+| CAUSE | Trap | `EPC` | Vector slot (instruction) |
 |---|---|---|---|
-| `0x0000_000n` | IRQ `n` (0..15) | next instruction | IRQ slot `0xFFFF0100 + 4n` (instruction) |
+| `0x0000_000n` | IRQ `n` (0..15) | next instruction | `0xFFFF0100 + 4n` |
 | `0x8001_0000` | Illegal instruction | faulting instruction | `0xFFFF0004` |
 | `0x8002_0000` | Bus error | faulting instruction | `0xFFFF0008` |
 | `0x8003_xxxx` | `SYSCALL` (`xxxx` = imm16) | next instruction | `0xFFFF000C` |
@@ -161,12 +161,13 @@ STATUS.PSM = (INSTR_MODE == Short)
 if STATUS.U == 1: swap R28..R30 to the S bank
 STATUS.U   = 0
 INSTR_MODE = Normal
-PC         = IRQ slot address, or the word stored at the exception vector
+PC         = slot address
 ```
 
-If an exception vector word still holds its own address (the reset default),
-the CPU halts at that vector instead of looping. The default vector words are
-`0xFFFF0004`, `0xFFFF0008` and `0xFFFF000C`.
+A slot holds one instruction, for exceptions and IRQs alike. `JR R30` with the
+handler address in `R30` is the usual content; `JMP` cannot reach RAM from a
+slot. The reset content of the exception slots is `HALT`. `IE` is 0 there, so
+the CPU stops until it is reset.
 
 A pending IRQ latch is kept across an exception. It is taken once `IE` is 1
 again.
@@ -222,8 +223,8 @@ cards unless you trust the user code: DMA is a bus master and is not checked.
 `R28`, `R29` and `R30` exist twice. The CPU uses the S copy in S mode and the
 U copy in U mode. Every other register, including `R31` (LR), is shared.
 
-This keeps the existing IRQ vector style (`JR R30` in the slot) and the sol
-dispatcher safe. On a trap from U, `R30` and `R28` are the kernel's values, so
+This keeps the vector style (`JR R30` in the slot) and the sol dispatcher
+safe. Kernel code must never change the S copy of `R30` once the slots use it. On a trap from U, `R30` and `R28` are the kernel's values, so
 user code cannot redirect the handler or its stack.
 
 The CPU-state MMIO view `0xFFFF0200..` and the debugger show the bank of the
@@ -274,7 +275,7 @@ current mode.
 ### 10.2 SYSCALL handler skeleton
 
 ```
-    ; 0xFFFF000C holds syscall_entry
+    ; slot 0xFFFF000C holds JR R30, and the S copy of R30 = syscall_entry
 syscall_entry:
     ; R28 is the S stack here, even when called from U
     ADDI R28, R28, -8
@@ -292,6 +293,9 @@ syscall_entry:
 
 ## 11. Compatibility with earlier revisions
 
+- Revision 2.0: the words at `0xFFFF0004/08/0C` are instructions. Before, they
+  were handler addresses, and a word holding its own address halted the CPU. A
+  kernel that stores addresses there does not work any more: store `JR R30`.
 - Bus error `CAUSE` changes from `2` to `0x8002_0000`. IRQ2 keeps `CAUSE = 2`,
   so the two no longer collide.
 - An illegal instruction raises an exception instead of stopping the emulator

@@ -2726,17 +2726,22 @@ class _Module:
             # indirect branch target; ordinary lowering never uses this register.
             c.imm(11, 0xFFFF0044)
             c.mem("STH", 0, 11)
-            c.imm(30, ("label", "__llvm_src32_irq_entry"))
+            c.imm(30, ("label", "__llvm_src32_irq_entry" if syscall_dispatch is None
+                       else "__llvm_src32_trap_entry"))
             c.imm(11, 0xFFFF0100)
             c.imm(10, (0x0B << 26) | (30 << 21))  # JR R30
             for line in range(16):
                 c.mem("ST", 10, 11, line * 4)
         if syscall_dispatch is not None:
-            c.imm(11, 0xFFFF000C)  # Extension P SYSCALL vector word
-            c.imm(10, ("label", "__llvm_src32_syscall_entry"))
+            # The SYSCALL slot executes one instruction too (JR R30). With an
+            # IRQ dispatcher R30 already names the entry both share.
+            if irq_dispatch is None:
+                c.imm(30, ("label", "__llvm_src32_syscall_entry"))
+            c.imm(11, 0xFFFF000C)
+            c.imm(10, (0x0B << 26) | (30 << 21))  # JR R30
             c.mem("ST", 10, 11)
         if kernel_trap is not None:
-            # Every trap enters the stub: IRQ slots run JR R30, and the S-bank
+            # Every trap enters the stub: all slots run JR R30, and the S-bank
             # R30 keeps the stub address. Device IRQs start masked.
             c.imm(11, 0xFFFF0044)
             c.mem("STH", 0, 11)
@@ -2747,7 +2752,7 @@ class _Module:
                 c.mem("ST", 10, 11, line * 4)
             c.imm(11, 0xFFFF0000)
             for vector in (0x04, 0x08, 0x0C):
-                c.mem("ST", 30, 11, vector)
+                c.mem("ST", 10, 11, vector)
         c.imm(12, ("label", symbol(self.entry)))
         c.emit("JALR R12")
         if self.protected:
@@ -2759,6 +2764,23 @@ class _Module:
         stop = c.fresh("stop")
         c.label(stop)
         c.jump(stop)
+        if irq_dispatch is not None and syscall_dispatch is not None:
+            # CAUSE bit 31 tells SYSCALL from an IRQ. Both entries expect every
+            # register as the trap left it.
+            from_syscall = c.fresh("trap_syscall")
+            c.label("__llvm_src32_trap_entry")
+            c.add_const(28, 28, -8)
+            c.mem("ST", 1, 28)
+            c.emit("MFSR R1, CAUSE")
+            c.emit("SLT R1, R1, R0")
+            c.emit(f"BNE R1, R0, {from_syscall}")
+            c.mem("LD", 1, 28)
+            c.add_const(28, 28, 8)
+            c.emit("JMP __llvm_src32_irq_entry")
+            c.label(from_syscall)
+            c.mem("LD", 1, 28)
+            c.add_const(28, 28, 8)
+            c.emit("JMP __llvm_src32_syscall_entry")
         if irq_dispatch is not None:
             c.label("__llvm_src32_irq_entry")
             # Preserve all interrupted registers, with an 8-byte-aligned frame.

@@ -109,7 +109,7 @@ python tools/llvm-src32/driver.py game.ll -o game.wax
 | `cpt32_jump(entry, r1, sp)` | R1=r1、R28(SP)=sp、R29(FP)=0 を設定して `JR entry` | 戻らない。モード・IEは変えない。ブートローダーの引き渡し用 |
 | `cpt32_ctx_resume(frame)` | `cpt32_ctx_current = frame`、trap depth = 0 にしてトラップスタブの復元経路へ分岐 | `kernel_trap` が必要。Sモードのみ。戻らない。最初のコンテキストの開始用 |
 
-`void syscall_dispatch(cpt32_trap_frame *frame)` を定義すると、`main` の前に SYSCALL ベクター（`0xFFFF000C`）を登録します。
+`void syscall_dispatch(cpt32_trap_frame *frame)` を定義すると、`main` の前に SYSCALL スロット（`0xFFFF000C`）に `JR R30` を置き、S の R30 に入口を入れます。`irqc_dispatch` も定義したときは、CAUSE で振り分ける共通の入口になります。
 入口は S のスタック（Uからの呼出しでもバンク切替えでカーネルの R28）に136 byteを確保し、`frame->r[0]` に CAUSE、`frame->r[n]` に Rn（`r[28]` は未使用で0）を保存して呼び出します。
 戻ると `frame` から R1〜R31 を復元して `IRET` するので、`frame->r[1]` に書いた値が `cpt32_syscall` の戻り値になります。
 番号は `CPT32_CAUSE_SYSCALL_NUMBER(frame->r[0])`、コンテキストは `CPT32_CAUSE_SYSCALL_CONTEXT(...)` で取り出します。
@@ -118,7 +118,7 @@ python tools/llvm-src32/driver.py game.ll -o game.wax
 
 #### 文脈切替トラップスタブ（`kernel_trap`）
 
-`cpt32_ctx_frame *kernel_trap(cpt32_ctx_frame *frame)` と `void kernel_panic(uint32_t cause, uint32_t epc)` を定義すると、起動コードは IRQ slot 0〜15（`JR R30`、S バンクの R30 = スタブ）と例外ベクター `0xFFFF0004`/`08`/`0C` をすべてスタブへ向け、IRQC ENABLE を 0 にします。契約は [Foundation 仕様 §3](../../doc/spec_Foundation.md) です。
+`cpt32_ctx_frame *kernel_trap(cpt32_ctx_frame *frame)` と `void kernel_panic(uint32_t cause, uint32_t epc)` を定義すると、起動コードは IRQ slot 0〜15 と例外 slot `0xFFFF0004`/`08`/`0C` のすべてに `JR R30`（S バンクの R30 = スタブ）を置き、IRQC ENABLE を 0 にします。契約は [Foundation 仕様 §3](../../doc/spec_Foundation.md) です。
 
 - トラップ時、スタブは全レジスタ・CAUSE・EPC・STATUS を `*cpt32_ctx_current`（34 語の `cpt32_ctx_frame`）へ保存します。U からなら `r[28..30]` は `USP`/`UFP`/`UGP`、S（idle など）からなら現在の R28〜R30 です。
 - R28 を `--stack-top`（カーネルスタック頂上）、R29 を 0 にして、割込み禁止のまま `kernel_trap(frame)` を呼びます。戻り値の frame を `cpt32_ctx_current` にし、EPC、STATUS（PIE/PU/PSM のみ）、R1〜R31 を復元して `IRET` します。S frame へ戻るときは R28/R29 を frame から読み、R30 はスタブのアドレスのまま保ちます。
