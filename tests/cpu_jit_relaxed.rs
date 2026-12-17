@@ -208,7 +208,11 @@ fn timer_irq_is_accepted_at_a_block_boundary() {
     let image: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
     cpu.load_program(0, &image);
     cpu.write_mem_u32_be(0xffff_0110, i(4, 2, 2, 1));
-    cpu.write_mem_u32_be(0xffff_0114, 0x8000_0000); // IRET
+    // Acknowledge IRQC source 4 (the request is a level), then IRET.
+    cpu.write_mem_u32_be(0xffff_0114, i(0x15, 26, 27, 0)); // STB R26, [R27]
+    cpu.write_mem_u32_be(0xffff_0118, 0x8000_0000); // IRET
+    cpu.write_reg(26, 1 << 4).unwrap();
+    cpu.write_reg(27, 0xffff_0041).unwrap();
     cpu.write_mem_u8(0xffff_0045, 1 << 4);
     cpu.write_mem_u32_be(0x8004_0184, 1);
     cpu.write_mem_u32_be(0x8004_0410, 73);

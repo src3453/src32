@@ -178,6 +178,11 @@ static void dis_decode32(uint32_t pc, uint32_t raw, struct dis_insn *in) {
         dis_extr(raw, in);
         return;
     }
+    if (raw == 0xFC000001u) { /* HALT with bit 0 set */
+        dis_str(t, "WAIT");
+        in->valid = 1;
+        return;
+    }
     if (!dis_names[op])
         return;
     dis_str(t, dis_names[op]);

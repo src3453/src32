@@ -25,6 +25,11 @@ def test_jump_family_accepts_numeric_absolute_targets():
     assert assemble_hex("S.JAL 4\nS.RET\ntarget:\nS.RET") == assemble_hex("S.JAL target\nS.RET\ntarget:\nS.RET")
 
 
+def test_wait_is_halt_with_bit_zero_set():
+    assert assemble_hex("HALT") == "fc000000"
+    assert assemble_hex("WAIT") == "fc000001"
+
+
 def test_register_jump_and_link_opcodes():
     assert assemble_hex("JALR R5") == "84a00000"
     assert assemble_hex("JALRS R5") == "88a00000"

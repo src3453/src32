@@ -1,7 +1,13 @@
 # SRC32 Specification
-Revision 4.0 (2026-12-17)
+Revision 4.1 (2026-12-17)
 
 # Changelog
+- 4.1 (2026-12-17): **Incompatible:** the CPU's IRQ input is level sensitive (§4.6).
+  A request stays up until its source is acknowledged, so a handler that returns
+  with `IRET` before acknowledging its IRQC source is entered again at once, and
+  the number is read when the request is accepted. All sixteen IRQ slots reset to
+  `HALT`, not `NOP`. Added `WAIT` (`HALT` with bit 0 set, §4.6). Extension I now
+  includes `MFSR`/`MTSR` of `STATUS`, `EPC` and `CAUSE`. CPUID does not change.
 - 4.0 (2026-12-17): **Incompatible:** the exception vectors `0xFFFF0004/08/0C` hold
   one instruction, like the IRQ slots, instead of a handler address. Their reset
   content is `HALT`. A supervisor program that installs exception or SYSCALL
@@ -403,7 +409,7 @@ Bit positions:
 - `0x3E (reg)`: `CPUID`: Write CPU ID/features to fixed registers:
   - `R1 <- CPU_ID`
   - `R2 <- CPU_FEATURES`
-- `0x3F (reg)`: `HALT`: Stop instruction execution. Without Extension I the CPU stays stopped; Extension I defines the wake-up (§4.6)
+- `0x3F (reg)`: `HALT`: Stop instruction execution. Without Extension I the CPU stays stopped; Extension I defines the wake-up (§4.6). `HALT` with bit 0 of the word set is `WAIT` (§4.6)
 `BEQ`/`BNE` note:
 
 - In encoding, `rs2` is stored in the `rd` field for immediate mode.
@@ -438,8 +444,11 @@ The CPU exposes one external interrupt input from the separate `IRQC` device:
 - `irq_valid`: interrupt request level
 - `irq_number[3:0]`: selected source number
 
-The CPU input is rising-edge triggered. A low-to-high transition latches one
-request, and the CPU samples it only after an instruction has completed. On
+The CPU input is level sensitive. While `irq_valid` is 1 and `STATUS.IE` is 1, the
+CPU accepts the request after an instruction has completed, and it reads
+`irq_number` at that moment. There is no latch in the CPU. A request that is not
+acknowledged at its source is accepted again as soon as `IRET` sets `IE`, so a
+handler acknowledges the IRQC source (IRQC §5) before it returns. On
 acceptance:
 
 ```
@@ -456,6 +465,31 @@ mode; see `doc/spec_CPU_priv.md` §6 for the complete trap rule.
 Nested interrupts are disabled in this revision. Source arbitration is not a
 CPU function: the external `IRQC` selects the lowest-numbered enabled pending
 IRQ and drives `irq_valid`/`irq_number`.
+
+All sixteen IRQ slots reset to `HALT`: an IRQ that nobody handles stops the CPU
+at its own slot instead of running on into the next one. `STATUS` resets with
+`IE = 1`; IRQC resets with every source disabled, so no IRQ arrives until
+software enables one.
+
+`WAIT` (`0x3F`, bit 0 of the word set) closes the window between checking a
+flag and `HALT`. It sleeps until `irq_valid` is 1, whatever `IE` is:
+
+- `irq_valid` is already 1 when `WAIT` executes: it does nothing.
+- `IE = 0`: the CPU continues at the next instruction and no handler runs.
+- `IE = 1`: the request is accepted as an interrupt. `EPC` holds the instruction
+  after `WAIT`.
+
+Unlike `HALT` the word is not `0xFC000000`, so code that set the unused bits of
+a `HALT` word by accident now sleeps differently.
+
+`MFSR` and `MTSR` of `STATUS` (`0x00`), `EPC` (`0x01`) and `CAUSE` (`0x02`) are
+part of Extension I, so a CPU without Extension P can enable and disable
+interrupts and read the cause. Only those three registers exist without P; any
+other number is an illegal instruction there.
+
+A trap overwrites `EPC`, `CAUSE` and `PIE` without saving them. An exception
+that a handler takes while it runs (`IE` is 0 there) destroys the interrupted
+context, so a handler that can fault saves `EPC`, `CAUSE` and `STATUS` first.
 
 IRQCのレジスタ、edge latch、pending ACK、source配線は[IRQC仕様](spec_IRQC.md)を参照してください。
 
@@ -527,7 +561,9 @@ Register 0-14 is mapped to `R0-R14`, and register 15 is mapped to `R31` (LR).
 Extension I adds support for external interrupts, additional read-only registers, and the `IRET` instruction to return from interrupt handlers. `IRET` is not part of the Base ISA.
 
 - `0x20 (reg)`: `IRET`: Return from interrupt (`PC <- EPC`, `IE <- PIE`, restore mode)
+- `0x24`, `0x25`: `MFSR`/`MTSR` of `STATUS`, `EPC`, `CAUSE` only (§4.6); Extension P defines the rest
 - `HALT` wake-up: a halted CPU resumes when an enabled IRQ is accepted. `EPC` holds the instruction after the `HALT`, so `IRET` resumes there.
+- `WAIT` (`HALT` with bit 0 set): wakes on any request, even with `IE = 0` (§4.6)
 
 ## 4.8 Extension P (Privilege Levels and System Calls)
 
@@ -838,7 +874,7 @@ byte order; accesses may be byte, halfword, or word sized and may be unaligned.
   `0x00` is reserved for reset; the CPU does not use it.
 - `0xFFFF0100..0xFFFF013F`: sixteen writable IRQ vector instruction slots.
   IRQ entry sets PC to `0xFFFF0100 + CAUSE * 4` and executes the instruction
-  stored in that slot.
+  stored in that slot. Reset content: `HALT`.
 - `0xFFFF0040..0xFFFF004F`: IRQC pending and enable registers. The gaps between
   vector windows are left available for MMIO devices.
 - `0xFFFF0200..0xFFFF0293`: CPU state. `R0..R31` occupy offsets

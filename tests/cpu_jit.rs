@@ -13,6 +13,15 @@ fn i(op: u32, rd: u32, a: u32, imm: i16) -> u32 {
     (op << 26) | (rd << 21) | (a << 16) | u32::from(imm as u16)
 }
 
+/// IRQ4 handler tail at slot 5: acknowledge IRQC source 4 (the request is a
+/// level), then IRET in the next slot. Slot 4 holds the handler's own work.
+fn ack_irq4_then_iret(cpu: &mut AnyCpu) {
+    cpu.write_mem_u32_be(0xffff_0114, i(0x15, 26, 27, 0)); // STB R26, [R27]
+    cpu.write_mem_u32_be(0xffff_0118, 0x8000_0000); // IRET
+    cpu.write_reg(26, 1 << 4).unwrap();
+    cpu.write_reg(27, 0xffff_0041).unwrap();
+}
+
 fn boot(kind: CpuKind, base: u32, words: &[u32]) -> AnyCpu {
     let mut bus = Bus::new();
     connect_ram(&mut bus);
@@ -416,8 +425,9 @@ fn native_irq_iret_and_debugger_register_sync_match_cached() {
         assert!(!cpu.is_running());
         cpu.set_irq_input(true, 3);
         cpu.run(1);
+        // The line is a level: the CPU re-enters the handler until it is lowered.
         cpu.set_irq_input(false, 3);
-        cpu.run(2);
+        cpu.run(3);
     }
     same(&cached, &jit);
     assert_eq!(jit.read_reg(7), 1);
@@ -442,7 +452,7 @@ fn native_blocked_cpu_batches_idle_devices_but_observes_timer_irq_deadline() {
     let mut jit = machine(CpuKind::Jit);
     assert_eq!(jit.kind(), CpuKind::Jit);
     jit.write_mem_u32_be(0xffff_0110, i(4, 2, 2, 1));
-    jit.write_mem_u32_be(0xffff_0114, 0x8000_0000); // IRET
+    ack_irq4_then_iret(&mut jit);
     jit.write_mem_u8(0xffff_0045, 1 << 4);
     jit.write_mem_u32_be(0x8004_0184, 1);
     jit.write_mem_u32_be(0x8004_0410, 73);
@@ -650,7 +660,7 @@ fn idle_native_batches_stop_before_every_timer_deadline_and_pending_external_irq
                 .collect::<Vec<_>>(),
         );
         cpu.write_mem_u32_be(0xffff_0110, i(4, 2, 2, 1));
-        cpu.write_mem_u32_be(0xffff_0114, 0x8000_0000);
+        ack_irq4_then_iret(&mut cpu);
         cpu.write_mem_u32_be(0xffff_010c, 0x8000_0000);
         cpu.run(4096);
         cpu

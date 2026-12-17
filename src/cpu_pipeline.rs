@@ -79,6 +79,8 @@ enum Instruction {
     Cpuid,
     Dis { count: i16 },
     Halt,
+    /// `HALT` with bit 0 set: sleep until an IRQ request, even with IE = 0.
+    Wait,
     And { rd: u8, rs1: u8, rs2: u8 },
     Or { rd: u8, rs1: u8, rs2: u8 },
     Xor { rd: u8, rs1: u8, rs2: u8 },
@@ -186,6 +188,7 @@ struct ExMem {
     branch_target: u32,
     branch_new_mode: Option<InstructionMode>,
     halt: bool,
+    wait: bool,
     iret: bool,
     cpuid: bool,
     link_value: Option<(usize, u32)>,
@@ -208,6 +211,7 @@ struct MemWb {
     writeback: bool,
     value: u32,
     halt: bool,
+    wait: bool,
     iret: bool,
     cpuid: bool,
     link_value: Option<(usize, u32)>,
@@ -322,6 +326,8 @@ pub struct PipelineCpu {
     external_irq_number: u8,
     irqc_line: bool,
     irqc_number: u8,
+    /// Halted by `WAIT`: any IRQ request wakes the CPU, whatever IE is.
+    wait_halt: bool,
     register_block: Rc<RefCell<CpuRegisterBlock>>,
     irq_controller: Rc<RefCell<IrqController>>,
     if_id: IfId,
@@ -377,6 +383,7 @@ fn invalid_ex_mem() -> ExMem {
         branch_target: 0,
         branch_new_mode: None,
         halt: false,
+        wait: false,
         iret: false,
         cpuid: false,
         link_value: None,
@@ -396,6 +403,7 @@ fn invalid_mem_wb() -> MemWb {
         writeback: false,
         value: 0,
         halt: false,
+        wait: false,
         iret: false,
         cpuid: false,
         link_value: None,
@@ -436,6 +444,7 @@ impl PipelineCpu {
             external_irq_number: 0,
             irqc_line: false,
             irqc_number: 0,
+            wait_halt: false,
             register_block,
             irq_controller,
             if_id: IfId {
@@ -486,6 +495,7 @@ impl PipelineCpu {
         self.external_irq_number = 0;
         self.irqc_line = false;
         self.irqc_number = 0;
+        self.wait_halt = false;
         self.if_id.valid = false;
         self.id_ex = invalid_id_ex();
         self.ex_mem = invalid_ex_mem();
@@ -728,10 +738,10 @@ impl PipelineCpu {
         } else {
             self.irqc_number
         };
-        if level && !self.irq_line {
-            self.irq_pending = true;
-            self.irq_pending_number = number & 0x0F;
-        }
+        // Level sensitive: a request stays up until its source is acknowledged,
+        // and the number is the one the controller selects right now.
+        self.irq_pending = level;
+        self.irq_pending_number = number & 0x0F;
         self.irq_line = level;
     }
 
@@ -927,6 +937,7 @@ impl PipelineCpu {
             Instruction::Cpuid => "CPUID".to_string(),
             Instruction::Dis { count } => format!("DIS {count}"),
             Instruction::Halt => "HALT".to_string(),
+            Instruction::Wait => "WAIT".to_string(),
             Instruction::Iret => "IRET".to_string(),
             Instruction::Syscall { imm } => format_syscall(imm),
             Instruction::Mfsr { rd, sr } => format!("MFSR R{rd}, {}", format_sr(sr)),
@@ -1088,6 +1099,7 @@ impl PipelineCpu {
             },
             0x3E => Instruction::Cpuid,
             0x26 => Instruction::Dis { count: imm16 },
+            0x3F if raw & 1 != 0 => Instruction::Wait,
             0x3F => Instruction::Halt,
             0x20 => Instruction::Iret,
             _ => Instruction::Unknown(raw),
@@ -1277,6 +1289,7 @@ impl PipelineCpu {
                         out.dest = Some(fpu.rd as usize);
                     }
                     Instruction::Halt
+                    | Instruction::Wait
                     | Instruction::Iret
                     | Instruction::Syscall { .. }
                     | Instruction::Unknown(_) => {}
@@ -1447,6 +1460,7 @@ impl PipelineCpu {
         let exception = id_ex.exception.or(match id_ex.decoded {
             Decoded::Normal(
                 Instruction::Halt
+                | Instruction::Wait
                 | Instruction::Iret
                 | Instruction::Mfsr { .. }
                 | Instruction::Mtsr { .. },
@@ -1671,10 +1685,11 @@ impl PipelineCpu {
                     out.dest = None;
                     out.cpuid = true;
                 }
-                Instruction::Halt => {
+                Instruction::Halt | Instruction::Wait => {
                     out.writeback = false;
                     out.dest = None;
                     out.halt = true;
+                    out.wait = matches!(insn, Instruction::Wait);
                 }
                 Instruction::Iret => {
                     // Mode and banks change at commit, which flushes and refetches.
@@ -1871,8 +1886,11 @@ impl PipelineCpu {
     }
 
     fn accept_pending_irq(&mut self) -> bool {
-        if !self.sys.ie || !self.irq_pending {
+        if !self.irq_pending {
             return false;
+        }
+        if !self.sys.ie {
+            return self.wake_from_wait();
         }
         // Taking the IRQ discards MEM/WB and resumes at that instruction, which
         // would repeat an atomic update. Take it after the next commit instead.
@@ -1893,7 +1911,7 @@ impl PipelineCpu {
         let cause = u32::from(self.irq_pending_number);
         self.sys
             .enter_trap(&mut self.reg, self.retire_pc, cause, self.retire_mode);
-        self.irq_pending = false;
+        self.wait_halt = false;
         self.fetch_mode = InstructionMode::Normal;
         let vector_pc = IRQ_VECTOR_BASE.wrapping_add(cause * 4);
         self.fetch_pc = vector_pc;
@@ -1909,6 +1927,28 @@ impl PipelineCpu {
         self.ex_armed = false;
         self.running = true;
         true
+    }
+
+    /// `WAIT` ends on any request. With IE = 0 the CPU just continues at the
+    /// next instruction; with IE = 1 the request is taken as an interrupt.
+    #[cold]
+    fn wake_from_wait(&mut self) -> bool {
+        if self.running || !self.wait_halt {
+            return false;
+        }
+        self.wait_halt = false;
+        self.redirect_empty(self.retire_pc, self.retire_mode);
+        self.running = true;
+        true
+    }
+
+    /// Re-read the IRQC output now, so the request level and its number are
+    /// current at the moment they are used.
+    fn sample_irqc_line(&mut self) {
+        let output = self.irq_controller.borrow().irq_output();
+        self.irqc_line = output.valid;
+        self.irqc_number = output.number;
+        self.refresh_irq_input();
     }
 
     fn enter_bus_error(&mut self, fault_pc: u32, mode: InstructionMode) {
@@ -2038,6 +2078,13 @@ impl PipelineCpu {
             return true;
         }
         if wb.halt {
+            if wb.wait {
+                self.sample_irqc_line();
+                if self.irq_pending {
+                    return false;
+                }
+            }
+            self.wait_halt = wb.wait;
             // Precise HALT: takes effect at commit like the scalar CPU.
             // Over-fetched fall-through instructions are discarded (the
             // scalar CPU never fetched them); resume address is already in
@@ -2135,7 +2182,8 @@ impl PipelineCpu {
         let wb = self.mem_wb;
         let wb_start = Self::profile_start::<PROFILE>();
         let flushed = self.commit_mem_wb(wb);
-        let halted_by_commit = wb.valid && wb.halt;
+        // A WAIT that finds a request already up does not stop the CPU.
+        let halted_by_commit = wb.valid && wb.halt && !self.running;
         if let Some(start) = wb_start {
             self.record_profile_time::<PROFILE>(CpuProfileStage::Commit, start.elapsed());
         }
@@ -2158,6 +2206,7 @@ impl PipelineCpu {
             next_mem_wb.branch_taken = em.branch_taken;
             next_mem_wb.branch_target = em.branch_target;
             next_mem_wb.halt = em.halt;
+            next_mem_wb.wait = em.wait;
             next_mem_wb.iret = em.iret;
             next_mem_wb.cpuid = em.cpuid;
             next_mem_wb.link_value = em.link_value;

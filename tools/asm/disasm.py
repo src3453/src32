@@ -269,7 +269,7 @@ def decode_normal(pc: int, raw: int) -> DecodedInsn:
         base.asm = "CPUID"
         return base
     if op == 0x3F:
-        base.asm = "HALT"
+        base.asm = "WAIT" if raw & 1 else "HALT"
         return base
 
     db = ", ".join(f"0x{x:02X}" for x in raw.to_bytes(4, byteorder="big"))

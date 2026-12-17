@@ -12,7 +12,7 @@ pub const ILLEGAL_INSTRUCTION_VECTOR: u32 = VECTOR_BASE + 0x04;
 pub const BUS_ERROR_VECTOR: u32 = VECTOR_BASE + 0x08;
 pub const SYSCALL_VECTOR: u32 = VECTOR_BASE + 0x0C;
 pub const INTERRUPT_VECTOR: u32 = VECTOR_BASE + 0x100;
-/// `HALT`: the reset content of the exception slots, so an exception without
+/// `HALT`: the reset content of the exception and IRQ slots, so a trap without
 /// a handler stops the CPU.
 pub const HALT_INSTRUCTION: u32 = 0x3F << 26;
 
@@ -41,7 +41,11 @@ impl CpuRegisterBlock {
         vectors[1] = HALT_INSTRUCTION;
         vectors[2] = HALT_INSTRUCTION;
         vectors[3] = HALT_INSTRUCTION;
-        vectors[64] = INTERRUPT_VECTOR;
+        // Every IRQ slot starts as HALT too: an IRQ nobody handles stops the
+        // CPU at its own slot instead of running on into the next one.
+        for slot in &mut vectors[64..80] {
+            *slot = HALT_INSTRUCTION;
+        }
         Self {
             regs: [0; 32],
             pc: 0,

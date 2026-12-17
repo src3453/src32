@@ -67,6 +67,8 @@ OP_INFO = {
     # Extension D (doc/spec_CPU_dispatch.md)
     "DIS": (0x26, "DIS"),
     "HALT": (0x3F, "R0"),
+    # HALT with bit 0 set: sleep until any IRQ request, even with IE = 0.
+    "WAIT": (0x3F, "WAIT"),
     # Extension P (doc/spec_CPU_priv.md)
     "SYSCALL": (0x23, "SYS"),
     "MFSR": (0x24, "MFSR"),
@@ -917,6 +919,10 @@ class Assembler:
 
             if kind == "R0":
                 self.emit_insn(enc_r(opcode, 0, 0, 0))
+                continue
+
+            if kind == "WAIT":
+                self.emit_insn(be32((opcode << 26) | 1))
                 continue
 
             if kind == "R1":

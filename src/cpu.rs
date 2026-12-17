@@ -87,6 +87,8 @@ enum Instruction {
     Cpuid,
     Dis { count: i16 },
     Halt,
+    /// `HALT` with bit 0 set: sleep until an IRQ request, even with IE = 0.
+    Wait,
     And { rd: u8, rs1: u8, rs2: u8 },
     Or { rd: u8, rs1: u8, rs2: u8 },
     Xor { rd: u8, rs1: u8, rs2: u8 },
@@ -151,6 +153,8 @@ const REG_DISPATCH_WIDTH: usize = 3; // Extension D: CPUID writes 0 without it
 pub const IRQ_VECTOR_BASE: u32 = 0xFFFF_0100;
 
 const INSN_SIZE: u32 = 4;
+/// Bit 0 of a `HALT` word turns it into `WAIT`.
+const WAIT_BIT: u32 = 1;
 const SHORT_INSN_SIZE: u32 = 2;
 
 /// Current phase of the non-pipelined CPU. One call to `tick` advances one state.
@@ -350,6 +354,8 @@ pub struct Cpu {
     external_irq_number: u8,
     irqc_line: bool,
     irqc_number: u8,
+    /// Halted by `WAIT`: any IRQ request wakes the CPU, whatever IE is.
+    wait_halt: bool,
     register_block: Rc<RefCell<CpuRegisterBlock>>,
     irq_controller: Rc<RefCell<IrqController>>,
     state: CpuState,
@@ -452,6 +458,7 @@ impl Cpu {
             external_irq_number: 0,
             irqc_line: false,
             irqc_number: 0,
+            wait_halt: false,
             register_block,
             irq_controller,
             state: CpuState::Fetch,
@@ -497,6 +504,7 @@ impl Cpu {
         self.external_irq_number = 0;
         self.irqc_line = false;
         self.irqc_number = 0;
+        self.wait_halt = false;
         self.state = CpuState::Fetch;
         self.instruction = None;
         self.cycles_left = 0;
@@ -1020,7 +1028,7 @@ impl Cpu {
                 info.writes = bit(REG_LR as u8);
             }
             // They name no register, so no load-use stall before them.
-            I::Halt | I::Dis { .. } => info.groupable = false,
+            I::Halt | I::Wait | I::Dis { .. } => info.groupable = false,
             _ => {
                 info.reads = u32::MAX & !1;
                 info.groupable = false;
@@ -1158,10 +1166,35 @@ impl Cpu {
 
     #[inline]
     fn accept_pending_irq(&mut self) -> bool {
-        if !self.sys.ie || !self.irq_pending {
+        if !self.irq_pending {
             return false;
         }
+        if !self.sys.ie {
+            return self.wake_from_wait();
+        }
         self.take_pending_irq()
+    }
+
+    /// `WAIT` ends on any request. With IE = 0 the CPU just continues at the
+    /// next instruction; with IE = 1 the request is taken as an interrupt.
+    #[cold]
+    fn wake_from_wait(&mut self) -> bool {
+        if self.running || !self.wait_halt {
+            return false;
+        }
+        self.wait_halt = false;
+        self.running = true;
+        self.state = CpuState::Fetch;
+        true
+    }
+
+    /// Re-read the IRQC output now, so the request level and its number are
+    /// current at the moment they are used.
+    fn sample_irqc_line(&mut self) {
+        let output = self.irq_controller.borrow().irq_output();
+        self.irqc_line = output.valid;
+        self.irqc_number = output.number;
+        self.refresh_irq_input();
     }
 
     #[cold]
@@ -1180,7 +1213,7 @@ impl Cpu {
         let cause = u32::from(self.irq_pending_number);
         self.sys
             .enter_trap(&mut self.reg, self.pc, cause, self.instr_mode);
-        self.irq_pending = false;
+        self.wait_halt = false;
         self.instr_mode = InstructionMode::Normal;
         self.pc = IRQ_VECTOR_BASE.wrapping_add(cause * 4);
         self.instruction = None;
@@ -1301,7 +1334,8 @@ impl Cpu {
         self.sys.status()
     }
 
-    /// Drive the CPU's external IRQ input. A rising edge latches one request.
+    /// Drive the CPU's external IRQ input. It is a level: the request stays up
+    /// until the caller lowers it.
     /// IRQC owns source arbitration; the CPU only receives the selected number.
     pub fn set_irq_input(&mut self, level: bool, number: u8) {
         self.forget_spin();
@@ -1318,10 +1352,10 @@ impl Cpu {
         } else {
             self.irqc_number
         };
-        if level && !self.irq_line {
-            self.irq_pending = true;
-            self.irq_pending_number = number & 0x0F;
-        }
+        // Level sensitive: a request stays up until its source is acknowledged,
+        // and the number is the one the controller selects right now.
+        self.irq_pending = level;
+        self.irq_pending_number = number & 0x0F;
         self.irq_line = level;
     }
 
@@ -1632,6 +1666,7 @@ impl Cpu {
             },
             0x3E => Instruction::Cpuid,
             DIS_OPCODE => Instruction::Dis { count: imm16 },
+            0x3F if raw & WAIT_BIT != 0 => Instruction::Wait,
             0x3F => Instruction::Halt,
             0x20 => Instruction::Iret,
             _ => Instruction::Unknown(raw),
@@ -1701,6 +1736,7 @@ impl Cpu {
             Instruction::Cpuid => "CPUID".to_string(),
             Instruction::Dis { count } => format!("DIS {count}"),
             Instruction::Halt => "HALT".to_string(),
+            Instruction::Wait => "WAIT".to_string(),
             Instruction::Iret => "IRET".to_string(),
             Instruction::Syscall { imm } => format_syscall(imm),
             Instruction::Mfsr { rd, sr } => format!("MFSR R{}, {}", rd, format_sr(sr)),
@@ -1830,6 +1866,7 @@ impl Cpu {
         matches!(
             insn,
             Instruction::Halt
+                | Instruction::Wait
                 | Instruction::Iret
                 | Instruction::Mfsr { .. }
                 | Instruction::Mtsr { .. }
@@ -2030,6 +2067,17 @@ impl Cpu {
             Instruction::Halt => {
                 self.bus.flush_relaxed_devices();
                 self.running = false;
+                self.wait_halt = false;
+            }
+            Instruction::Wait => {
+                self.bus.flush_relaxed_devices();
+                // A request that is already up makes WAIT a no-op, so one that
+                // arrives between the caller's check and WAIT is not lost.
+                self.sample_irqc_line();
+                if !self.irq_pending {
+                    self.running = false;
+                    self.wait_halt = true;
+                }
             }
             Instruction::Iret => {
                 self.bus.flush_relaxed_devices();

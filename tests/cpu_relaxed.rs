@@ -22,6 +22,14 @@ fn machine(kind: CpuKind, words: &[u32]) -> AnyCpu {
     );
     cpu
 }
+/// IRQ4 handler: acknowledge IRQC source 4 (the request is a level), then fall
+/// through into the IRET in the next slot.
+fn ack_irq4_then_iret(cpu: &mut AnyCpu) {
+    cpu.write_mem_u32_be(0xffff_0110, i(0x15, 26, 27, 0)); // STB R26, [R27]
+    cpu.write_mem_u32_be(0xffff_0114, 0x8000_0000);
+    cpu.write_reg(26, 1 << 4).unwrap();
+    cpu.write_reg(27, 0xffff_0041).unwrap();
+}
 fn same(a: &AnyCpu, b: &AnyCpu) {
     for reg in 0..32 {
         assert_eq!(a.read_reg(reg), b.read_reg(reg), "R{reg}");
@@ -72,7 +80,7 @@ fn relaxed_timer_irq_wakes_halt_and_iret_returns() {
         let mut strict = machine(CpuKind::Cached, &words);
         let mut relaxed = machine(CpuKind::CachedRelaxed, &words);
         for cpu in [&mut strict, &mut relaxed] {
-            cpu.write_mem_u32_be(0xffff_0110, 0x8000_0000); // IRQ4 IRET
+            ack_irq4_then_iret(cpu);
             cpu.write_mem_u8(0xffff_0045, 1 << 4);
             cpu.write_mem_u32_be(0x8004_0184, 1);
             cpu.write_mem_u32_be(0x8004_0410, 47);
@@ -127,7 +135,7 @@ fn relaxed_active_dma_retains_per_cycle_code_invalidation_and_irq() {
 #[test]
 fn relaxed_halt_boundary_irq_syncs_the_handler_pc_before_next_cycle() {
     let mut cpu = machine(CpuKind::CachedRelaxed, &[0xfc00_0000, i(4, 1, 1, 1)]);
-    cpu.write_mem_u32_be(0xffff_0110, 0x8000_0000);
+    ack_irq4_then_iret(&mut cpu);
     cpu.write_mem_u8(0xffff_0045, 1 << 4);
     cpu.write_mem_u32_be(0x8004_0184, 1);
     cpu.write_mem_u32_be(0x8004_0410, 1);
@@ -135,7 +143,13 @@ fn relaxed_halt_boundary_irq_syncs_the_handler_pc_before_next_cycle() {
     cpu.run(1);
     assert_eq!(cpu.pc(), 0xffff_0110);
     assert!(!cpu.irq_enabled());
-    cpu.run(1);
+    // The STB acknowledges the source, then the IRET returns past the HALT.
+    for _ in 0..16 {
+        if cpu.pc() == 4 {
+            break;
+        }
+        cpu.run(1);
+    }
     assert_eq!(cpu.pc(), 4);
     assert!(cpu.irq_enabled());
     assert_eq!(cpu.read_reg(1), 0);

@@ -144,7 +144,13 @@ fn prefetch_past_the_last_slot_does_not_fault() {
         set_handler(&mut cpu, INTERRUPT_VECTOR + 15 * 4, 25, 0x200);
         cpu.run(64);
         cpu.set_irq_input(true, 15);
-        cpu.run(128);
+        for _ in 0..128 {
+            cpu.run(1);
+            // The line is a level: lower it once the CPU has entered.
+            if !cpu.irq_enabled() {
+                cpu.set_irq_input(false, 15);
+            }
+        }
         assert!(!cpu.is_running(), "{kind:?} IRQ15");
         assert_eq!(cpu.irq_cause(), 15, "{kind:?}");
         assert_eq!(cpu.pc(), 8, "{kind:?}");

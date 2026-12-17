@@ -24,6 +24,8 @@ enum Form {
     Dis,
     Mfsr,
     Mtsr,
+    /// `HALT` with bit 0 set.
+    Wait,
     ShortR2,
     ShortR3,
     ShortI8,
@@ -98,6 +100,7 @@ fn opcode(mnemonic: &str) -> Option<(u32, Form)> {
         b"CPUID" => (0x3E, None),
         b"DIS" => (0x26, Dis),
         b"HALT" => (0x3F, None),
+        b"WAIT" => (0x3F, Wait),
         b"FADD" => (0x00, F3),
         b"FSUB" => (0x01, F3),
         b"FMUL" => (0x02, F3),
@@ -1219,6 +1222,7 @@ impl<'a> Assembler<'a> {
         let high = code << 26;
         match form {
             Form::None => self.emit32(high),
+            Form::Wait => self.emit32(high | 1),
             Form::R1 => {
                 arity(1)?;
                 self.emit32(high | register(operands[0], number)? << 21);

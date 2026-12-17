@@ -169,8 +169,14 @@ handler address in `R30` is the usual content; `JMP` cannot reach RAM from a
 slot. The reset content of the exception slots is `HALT`. `IE` is 0 there, so
 the CPU stops until it is reset.
 
-A pending IRQ latch is kept across an exception. It is taken once `IE` is 1
-again.
+The IRQ input is a level (`doc/spec_CPU.md` §4.6), so an IRQ request that is up
+during an exception is accepted once `IE` is 1 again.
+
+A trap overwrites `EPC`, `CAUSE` and `STATUS.PIE`/`PU`/`PSM`; there is no stack of
+them. An exception taken inside a handler therefore destroys the context of
+the interrupted program. A handler that can fault (for example one that
+touches user memory) saves `EPC`, `CAUSE` and `STATUS` before the first access
+that can fail.
 
 `IRET` (S only):
 

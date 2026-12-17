@@ -208,6 +208,10 @@ fn interrupts_never_repeat_an_update() {
             cpu.set_irq_input(true, 0);
             for _ in 0..400 {
                 cpu.tick();
+                // The line is a level: lower it once the CPU has entered.
+                if !cpu.irq_enabled() {
+                    cpu.set_irq_input(false, 0);
+                }
             }
             run(&mut cpu, kind);
             let case = format!("{kind:?} delay {delay}");

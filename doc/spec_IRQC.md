@@ -68,9 +68,9 @@ active = PENDING & ENABLE
 - `active != 0`: `irq_valid = true`。最小番号のpending sourceを選び、`irq_number`にその番号を出します。
 - 優先順位は固定です。IRQ0が最優先、IRQ15が最低優先です。優先順位設定レジスタはありません。
 
-CPU入力は立ち上がりedgeでIRQをラッチします。CPUは命令完了後に割り込みを受け付け、`CAUSE`に選択された番号を保存し、`0xFFFF0100 + irq_number * 4`のIRQ vectorへ分岐します。IRQ受付時にCPUの割り込み許可は無効になり、`IRET`で復帰します。
+CPU入力はレベル方式です。`irq_valid`が1で`STATUS.IE`が1の間、CPUは命令完了後に割り込みを受け付け、その時点の`irq_number`を`CAUSE`に保存し、`0xFFFF0100 + irq_number * 4`のIRQ vectorへ分岐します。CPUにラッチはありません。IRQ受付時にCPUの割り込み許可は無効になり、`IRET`で復帰します。
 
-IRQC出力がhighのまま選択番号だけ変わった場合、CPU入力には新しい立ち上がりedgeがありません。複数sourceが同時にpendingになった場合、ハンドラは`PENDING & ENABLE`を確認し、有効なpending要因を処理してから復帰してください。IRQCにはEOIレジスタはなく、`IRET`もIRQCのPENDINGまたはENABLEを変更しません。
+ハンドラが該当source bitを`PENDING`へ書いてACKしないまま`IRET`すると、`IE`が戻った直後に同じ要求を再び受け付けます。ACKは`IRET`の前に済ませてください。複数sourceが同時にpendingのとき、先にACKしたものを除いた最小番号が次の要求になります。IRQCにはEOIレジスタはなく、`IRET`もIRQCのPENDINGまたはENABLEを変更しません。
 
 ## 6. 現在のsource割り当て
 

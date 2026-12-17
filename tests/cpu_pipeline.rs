@@ -398,7 +398,12 @@ fn halt_wakes_on_irq_and_returns_past_halt() {
     image.extend_from_slice(&encode_i(0x04, 1, 0, 42)); // ADDI R1, 42 @4
     image.extend_from_slice(&encode_r(0x3F, 0, 0, 0)); // HALT @8
     cpu.load_program(0, &image);
-    cpu.write_mem_u32_be(0xFFFF_0100, 0x8000_0000); // IRET slot (op 0x20)
+    // IRQ0 handler: acknowledge IRQC source 0 (the request is a level), then
+    // fall through into the IRET in the next slot.
+    cpu.write_mem_u32_be(0xFFFF_0100, u32::from_be_bytes(encode_i(0x15, 26, 27, 0))); // STB R26, [R27]
+    cpu.write_mem_u32_be(0xFFFF_0104, 0x8000_0000); // IRET (op 0x20)
+    cpu.write_reg(26, 1).unwrap();
+    cpu.write_reg(27, 0xFFFF_0041).unwrap();
     cpu.run(8);
     assert!(!cpu.is_running());
     cpu.write_mem_u8(0xFFFF_0045, 0x01); // enable IRQC source 0

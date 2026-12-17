@@ -300,7 +300,12 @@ fn halted_cpu_resumes_on_pec_timer_irq_and_counts_system_cycles() {
     image.extend_from_slice(&encode_i(0x04, 1, 0, 42)); // ADDI R1, R0, 42
     image.extend_from_slice(&encode_r(0x3F, 0, 0, 0)); // HALT
     cpu.load_program(0, &image);
-    cpu.write_mem_u32_be(0xFFFF_0110, u32::from_be_bytes(encode_iret()));
+    // IRQ4 handler: acknowledge IRQC source 4 (the request is a level), then
+    // fall through into the IRET in the next slot.
+    cpu.write_mem_u32_be(0xFFFF_0110, u32::from_be_bytes(encode_i(0x15, 26, 27, 0))); // STB R26, [R27]
+    cpu.write_mem_u32_be(0xFFFF_0114, u32::from_be_bytes(encode_iret()));
+    cpu.write_reg(26, 1 << 4).unwrap();
+    cpu.write_reg(27, 0xFFFF_0041).unwrap();
 
     cpu.write_mem_u8(0xFFFF_0045, 1 << 4);
     cpu.write_mem_u32_be(0x8004_0184, 1);
