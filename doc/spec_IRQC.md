@@ -89,7 +89,8 @@ CPU入力はレベル方式です。`irq_valid`が1で`STATUS.IE`が1の間、CP
 | 10 | WASM expansion card slot 5 | slot 5 IRQ level。 |
 | 11 | WASM expansion card slot 6 | slot 6 IRQ level。 |
 | 12 | WASM expansion card slot 7 | slot 7 IRQ level。 |
-| 13–15 | 未割り当て | 現在の標準エミュレーター経路では未使用。 |
+| 13 | サブCPU（オプション） | `S2M_STATUS & S2M_IRQ_ENABLE` が0でない間high。要因はサブCPUの`S2M_STATUS`で識別します（[`spec_SubCPU.md`](spec_SubCPU.md) §7.1）。サブCPUがなければlow。 |
+| 14–15 | 未割り当て | 現在の標準エミュレーター経路では未使用。 |
 
 この割り当てはプラットフォームのsource配線です。IRQC自体は全16 sourceを受け付けます。
 

@@ -22,6 +22,7 @@ tags:
 - [[doc/ja/spec_CPU|SRC32 仕様（日本語）]] — 原文対応の日本語版
 - [[doc/spec_CPU_p|Extension p — Pipelining]] / [[doc/ja/spec_CPU_p|Extension p 仕様（日本語）]]
 - [[doc/spec_CPU_u|SRC32u 仕様（草案）]] — レジスタ 16 本の小型版。サブ CPU 用
+- [[doc/spec_SubCPU|サブ CPU 仕様（草案）]] — 専用 SRAM、許可窓、メールボックス、BMC 上のマスター
 - [[doc/spec_ABI|SRC32 ABI Specification]] / [[doc/ja/spec_ABI|SRC32 ABI 仕様（日本語）]]
 
 ## 関連分野

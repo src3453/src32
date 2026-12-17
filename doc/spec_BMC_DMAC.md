@@ -6,13 +6,15 @@
 
 ### 1.1 役割とバスマスター
 
-BMCは複数のバスマスターからの要求を一つずつ選び、単一バスの所有権を与える。マスターは次の8つとする。
+BMCは複数のバスマスターからの要求を一つずつ選び、単一バスの所有権を与える。マスターは次のとおりとする。
 
 | Master ID | マスター |
 |---:|---|
 | 0 | SRC32 CPU |
 | 1 | VPU |
 | 2–7 | DMAC channel 0–5 |
+| 8 | サブCPU（オプション。[`spec_SubCPU.md`](spec_SubCPU.md)。単発のbeatのみでバーストなし） |
+| 9–15 | 予約 |
 
 一つのマスターは同時に一件の未完了トランザクションを保持できる。BMCはトランザクションの完了またはエラー応答まで次のマスターへ所有権を移さない。マスターは完了応答まで要求とアドレス、方向、書き込みデータを保持する。
 
@@ -22,7 +24,7 @@ BMCは複数のバスマスターからの要求を一つずつ選び、単一�
 
 連続要求による飢餓を避けるため、待機中マスターは他マスターへの調停grantが256回発生するごとに実効優先度を一段上げる。実効優先度はP0を上限とし、要求がgrantされると待機時間をリセットする。DMAバーストは設定上限のbeat数で必ず一度バスを解放するため、CPU/VPU要求を無期限に塞がない。
 
-初期優先度はCPU=P0、VPU=P1、DMA channel 0–5=P2とする。ソフトウェアはマスターごとにP0～P7を設定できる。DMAC転送中の優先度変更は次の調停から反映する。
+初期優先度はCPU=P0、VPU=P1、DMA channel 0–5=P2、サブCPU=P2とする。サブCPUが実装されていない構成では、Master ID 8は要求を出さない。ソフトウェアはマスターごとにP0～P7を設定できる。DMAC転送中の優先度変更は次の調停から反映する。
 
 ### 1.3 アクセスとエラー
 
@@ -42,12 +44,14 @@ BMCは複数のバスマスターからの要求を一つずつ選び、単一�
 | `0x004` | CONTROL | RW | bit 0: 調停有効。0ではCPU以外の新規grantを停止する。reset値1 |
 | `0x008` | STATUS | RO | bit 0: bus busy、bit 1: grant中マスター有効 |
 | `0x00C` | ACTIVE_MASTER | RO | grant中Master ID、grantがなければ`0xFFFFFFFF` |
-| `0x010` | PENDING | RO | bit 0–7: Master IDごとの要求中ビット |
+| `0x010` | PENDING | RO | bit 0–8: Master IDごとの要求中ビット（bit 8はサブCPU。他のbitは0） |
 | `0x020`–`0x03C` | MASTER_PRIORITY[n] | RW | Master ID `n`の優先度。bit 2:0=P0..P7。他ビットは0。reset値はCPU P0、VPU P1、DMA P2 |
 | `0x040` | MAX_BURST | RW | DMAの最大連続beat数。値0は1 beat、reset値16、範囲1–256 |
 | `0x080` | MAIN_RAM_SIZE | RO | 実装されているMain RAMのbyte数（`0x00000000`から連続） |
 | `0x084` | VRAM_SIZE | RO | 実装されているVRAMのbyte数（`0x10000000`から連続） |
 | `0x088` | PCMRAM_SIZE | RO | 実装されているPCMRAMのbyte数（`0x18000000`から連続） |
+| `0x08C` | FEATURES | RO | bit 0: サブCPUが実装されている（[`spec_SubCPU.md`](spec_SubCPU.md)）。他のbitは0。このレジスタを持たない旧版では0が読める |
+| `0x0A0` | MASTER_PRIORITY[8] | RW | サブCPU（Master ID 8）の優先度。形式は`0x020`–`0x03C`と同じ。reset値P2。サブCPUがなければ読み出し0、書き込み無視 |
 
 CONTROLで調停を無効にしても既に開始したbeatは完了させる。MASTER_PRIORITYへの書き込みは値の下位3-bitのみ受理する。
 
@@ -165,4 +169,4 @@ C SDKでは[`<cpt32/dmac.h>`](../sdk/cpt32/include/cpt32/dmac.h)の`dmac_blit()`
 
 ## 3. リセット値と予約事項
 
-リセット直後、DMACの全チャネルは無効かつidle、IRQ_ENABLE/IRQ_STATUSは0である。CHn_ROWS、CHn_SRC_STRIDE、CHn_DST_STRIDE、CHn_KEY、CHn_ROWS_REMAINは0。BMCは有効で、CPU=P0、VPU=P1、各DMA=P2、MAX_BURST=16とする。IDC DATA endpointのsector-ready handshakeは本書2.3節と[`spec_IDC.md`](spec_IDC.md)で定める。その他のデバイス待ち時間やPeC FIFO handshakeは個別のデバイス仕様に従う。
+リセット直後、DMACの全チャネルは無効かつidle、IRQ_ENABLE/IRQ_STATUSは0である。CHn_ROWS、CHn_SRC_STRIDE、CHn_DST_STRIDE、CHn_KEY、CHn_ROWS_REMAINは0。BMCは有効で、CPU=P0、VPU=P1、各DMA=P2、サブCPU=P2、MAX_BURST=16とする。IDC DATA endpointのsector-ready handshakeは本書2.3節と[`spec_IDC.md`](spec_IDC.md)で定める。その他のデバイス待ち時間やPeC FIFO handshakeは個別のデバイス仕様に従う。
