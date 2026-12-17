@@ -25,6 +25,7 @@ pub mod wax;
 pub mod devices {
     pub mod bios;
     pub mod bmc;
+    pub mod subcpu;
     pub mod cpu;
     #[cfg(not(target_arch = "wasm32"))]
     pub mod expansion;

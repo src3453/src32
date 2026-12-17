@@ -438,6 +438,8 @@ pub fn run(program_path: Option<&str>, cli_cpu: Option<CpuKind>) {
         .unwrap_or_else(|error| panic!("Invalid memory configuration: {error}"));
     connect_ram_with_size(&mut bus, ram_size);
     cpt32::bus::connect_bmc_dmac(&mut bus);
+    cpt32::devices::subcpu::connect_subcpu_from_config(Path::new("config.yaml"), &mut bus)
+        .unwrap_or_else(|error| panic!("Invalid sub-CPU configuration: {error}"));
     connect_idc_from_config(&mut bus)
         .unwrap_or_else(|error| panic!("Invalid disk configuration: {error}"));
     connect_pec_timer_rtc(&mut bus);

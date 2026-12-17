@@ -15,6 +15,7 @@
 #include <cpt32/irqc.h>
 #include <cpt32/mmio.h>
 #include <cpt32/pcg.h>
+#include <cpt32/subcpu.h>
 #include <stdint.h>
 
 #define POST_HOLD_FRAMES 120u
@@ -126,7 +127,20 @@ static void post(void) {
   pcg_colorfg(COLOR_TITLE);
   pcg_prnlnscr("CPT32 BIOS v0.5 POST+BOOT (C)");
   pcg_colorfg(COLOR_TEXT);
-  pcg_prnlnscr("CPU: SRC32 @48MHz");
+  pcg_prnlnscr("Main CPU: SRC32 @48MHz");
+  /* The BMC FEATURES register is always mapped; the sub-CPU's own registers
+   * exist only when it reports the feature (unmapped access is a bus error). */
+  if (bmc_has_subcpu()) {
+    pcg_prnscr("Sub CPU: SRC32u @");
+    print_dec(CPT32_MMIO32(SUBCPU_CLOCK_HZ) / 1000000u);
+    pcg_prnscr("MHz SRAM=");
+    print_dec(CPT32_MMIO32(SUBCPU_SRAM_SIZE) >> 10);
+    pcg_prnscr("K ");
+    verdict(CPT32_MMIO32(SUBCPU_ID) == SUBCPU_ID_VALUE);
+    newline();
+  } else {
+    pcg_prnlnscr("Sub CPU: none");
+  }
   uint32_t ram = bmc_main_ram_bytes();
   print_size("MEM: RAM", ram);
   print_size(" VRAM", bmc_vram_bytes());

@@ -203,6 +203,7 @@ pub struct Bus {
     uart_irq: Option<Arc<AtomicBool>>,
     pec_timing: Option<Rc<RefCell<PeCTimingState>>>,
     irq_controller: Option<Rc<RefCell<IrqController>>>,
+    subcpu: Option<Rc<RefCell<crate::devices::subcpu::SubCpuShared>>>,
     system_cycles: u64,
     cycle_clock: Rc<Cell<u64>>,
     expansion_devices: [Option<usize>; 8],
@@ -263,6 +264,7 @@ impl Bus {
             uart_irq: None,
             pec_timing: None,
             irq_controller: None,
+            subcpu: None,
             system_cycles: 0,
             cycle_clock: Rc::new(Cell::new(0)),
             expansion_devices: [None; 8],
@@ -298,6 +300,28 @@ impl Bus {
 
     pub(crate) fn attach_bmc(&mut self, bmc: Rc<RefCell<Bmc>>) {
         self.bmc = Some(bmc);
+    }
+
+    /// Attach the optional sub-CPU (`devices::subcpu::connect_subcpu`): the
+    /// BMC reports it and the bus runs it as system time advances.
+    pub(crate) fn attach_subcpu(
+        &mut self,
+        subcpu: Rc<RefCell<crate::devices::subcpu::SubCpuShared>>,
+    ) {
+        if let Some(bmc) = &self.bmc {
+            bmc.borrow_mut().set_sub_present(true);
+        }
+        self.subcpu = Some(subcpu);
+        self.refresh_device_irqs();
+    }
+
+    /// Catch the sub-CPU up to the current system cycle.
+    #[inline]
+    fn run_subcpu(&mut self) {
+        if let Some(subcpu) = &self.subcpu {
+            let subcpu = Rc::clone(subcpu);
+            subcpu.borrow_mut().run_to(self.system_cycles, self);
+        }
     }
 
     pub(crate) fn attach_dmac(&mut self, dmac: Rc<RefCell<Dmac>>) {
@@ -678,6 +702,7 @@ impl Bus {
             self.system_cycles = next_cycle;
             self.cycle_clock.set(next_cycle);
             self.run_due_expansion_events();
+            self.run_subcpu();
             self.refresh_device_irqs();
         }
     }
@@ -693,11 +718,22 @@ impl Bus {
         let card_cycles = self
             .next_expansion_event_cycle()
             .map(|deadline| deadline.saturating_sub(now));
-        match (self.cycles_until_pec_irq(), card_cycles) {
+        let device_cycles = match (self.cycles_until_pec_irq(), card_cycles) {
             (Some(pec), Some(card)) => Some(pec.min(card)),
             (Some(pec), None) => Some(pec),
             (None, Some(card)) => Some(card),
             (None, None) => None,
+        };
+        // A runnable sub-CPU can change shared memory and raise its IRQ at any
+        // time, so no idle window outlasts its run window.
+        let sub_cycles = self
+            .subcpu
+            .as_ref()
+            .and_then(|subcpu| subcpu.borrow().cycles_until_event());
+        match (device_cycles, sub_cycles) {
+            (Some(device), Some(sub)) => Some(device.min(sub)),
+            (device, None) => device,
+            (None, sub) => sub,
         }
     }
 
@@ -1319,9 +1355,17 @@ impl Bus {
                 }
             }
         }
+        if self
+            .subcpu
+            .as_ref()
+            .is_some_and(|subcpu| subcpu.borrow().main_irq_level())
+        {
+            levels |= 1 << crate::devices::subcpu::SUBCPU_IRQC_SOURCE;
+        }
         if let Some(irq) = &self.irq_controller {
-            // Sources 1..=12: DMAC, IDC, PeC input / UART RX, PeC timing, slots 0..=7.
-            irq.borrow_mut().set_source_levels(0x1FFE, levels);
+            // Sources 1..=13: DMAC, IDC, PeC input / UART RX, PeC timing, slots 0..=7,
+            // sub-CPU.
+            irq.borrow_mut().set_source_levels(0x3FFE, levels);
         }
     }
 
@@ -1854,6 +1898,62 @@ pub fn connect_devices_with_sgu_version(
     connect_bmc_dmac(bus);
     let _sgu = crate::devices::sgu::sgu::connect_sgu_with_version(bus, sgu_version);
     crate::devices::vdp::vdp::connect_vdp_with_vram_size(bus, vram_size)
+}
+
+impl crate::devices::subcpu::SubBus for Bus {
+    /// One bus beat of the sub-CPU (Master ID 8). Contention with the other
+    /// masters is not modelled (doc/spec_SubCPU.md §8); the beat completes at
+    /// once, but is not granted while the BMC's arbitration is disabled.
+    fn sub_beat(
+        &mut self,
+        addr: u32,
+        width: u8,
+        write: bool,
+        value: u32,
+    ) -> crate::devices::subcpu::Beat {
+        use crate::devices::subcpu::Beat;
+        if self
+            .bmc
+            .as_ref()
+            .is_some_and(|bmc| !bmc.borrow().arbitration_enabled())
+        {
+            return Beat::Stall;
+        }
+        let width32 = u32::from(width);
+        if Self::overlaps_idc_data(addr, width32) {
+            return Beat::Fault;
+        }
+        let Some(index) = self.find_device_index(addr) else {
+            return Beat::Fault;
+        };
+        let mapped = &mut self.devices[index];
+        let offset = addr - mapped.region.start;
+        if mapped.region.size - offset < width32 || mapped.device.is_faulted() {
+            return Beat::Fault;
+        }
+        // The spin fast-forward must not treat the loop as unchanged.
+        self.effectful_accesses += 1;
+        if write {
+            mapped.device.write_be(offset, width, value);
+            if mapped.device.is_faulted() {
+                return Beat::Fault;
+            }
+            // Like a DMAC write, the sub-CPU's write to Main RAM invalidates
+            // the main L1 index (doc/spec_CPU_cache.md).
+            if addr < 0x0100_0000 {
+                if let Some(cache) = &self.l1_cache {
+                    cache.borrow_mut().external_write(addr, width32);
+                }
+            }
+            Beat::Done(value)
+        } else {
+            let loaded = mapped.device.read_be(offset, width);
+            if mapped.device.is_faulted() {
+                return Beat::Fault;
+            }
+            Beat::Done(loaded)
+        }
+    }
 }
 
 pub fn connect_bmc_dmac(bus: &mut Bus) {

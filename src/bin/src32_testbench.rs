@@ -48,7 +48,9 @@ fn pad_event(parts: &[&str]) -> HostInputEvent {
             trigger: u8::try_from(integer(parts[2])).expect("trigger must fit u8"),
             value: u16::try_from(integer(parts[3])).expect("trigger value must fit u16"),
         },
-        _ => panic!("--pad requires FRAME:SLOT:connect|disconnect|button:N:0|1|axis:N:V|trigger:N:V"),
+        _ => {
+            panic!("--pad requires FRAME:SLOT:connect|disconnect|button:N:0|1|axis:N:V|trigger:N:V")
+        }
     }
 }
 
@@ -367,6 +369,8 @@ fn main() {
         .expect("Invalid SGU configuration");
     cpt32::devices::ram::connect_ram_with_size(&mut bus, ram_size);
     connect_bmc_dmac(&mut bus);
+    cpt32::devices::subcpu::connect_subcpu_from_config(Path::new("config.yaml"), &mut bus)
+        .expect("Invalid sub-CPU configuration");
     let sound = cpt32::devices::sgu::sgu::connect_sound_with_version(&mut bus, sgu_version);
     let (sgus, si22) = (sound.sgus, sound.si22);
     let gpu_timing = cpt32::devices::gpu_timing::gpu_timing_from_config(Path::new("config.yaml"))

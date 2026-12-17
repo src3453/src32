@@ -244,6 +244,7 @@ fn build_guest_machine(
     let (ram_size, vram_size) = memory_sizes_from_config(Path::new("config.yaml"))?;
     connect_ram_with_size(&mut bus, ram_size);
     cpt32::bus::connect_bmc_dmac(&mut bus);
+    cpt32::devices::subcpu::connect_subcpu_from_config(Path::new("config.yaml"), &mut bus)?;
     match TCP_UART.get() {
         Some(uart) => connect_uart_handle(&mut bus, uart),
         None => {

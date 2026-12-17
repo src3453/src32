@@ -17,7 +17,9 @@ const MEMORY_SIZE_REGISTERS: u32 = 0x080;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Bmc {
     enabled: bool,
-    priorities: [u8; 8],
+    priorities: [u8; 9],
+    /// Master ID 8 (the sub-CPU) exists (doc/spec_SubCPU.md).
+    sub_present: bool,
     waited: [u16; 8],
     pending: u8,
     active: Option<u8>,
@@ -29,7 +31,8 @@ impl Bmc {
     pub fn new() -> Self {
         Self {
             enabled: true,
-            priorities: [0, 1, 2, 2, 2, 2, 2, 2],
+            priorities: [0, 1, 2, 2, 2, 2, 2, 2, 2],
+            sub_present: false,
             waited: [0; 8],
             pending: 0,
             active: None,
@@ -91,6 +94,16 @@ impl Bmc {
         Some(winner)
     }
 
+    /// Whether arbitration is enabled; with it off no master but the CPU,
+    /// the sub-CPU included, is granted a new beat.
+    pub fn arbitration_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn set_sub_present(&mut self, present: bool) {
+        self.sub_present = present;
+    }
+
     pub fn release(&mut self) {
         self.active = None;
     }
@@ -135,6 +148,8 @@ impl Bmc {
                 u32::from(self.priorities[master])
             }
             0x040 => self.max_burst,
+            0x08C => u32::from(self.sub_present),
+            0x0A0 if self.sub_present => u32::from(self.priorities[8]),
             _ => 0,
         }
     }
@@ -149,6 +164,7 @@ impl Bmc {
                 let master = ((reg - 0x020) / 4) as usize;
                 self.priorities[master] = value & 7;
             }
+            0x0A0 if lane == 3 && self.sub_present => self.priorities[8] = value & 7,
             0x040 => {
                 let mask = !(0xFFu32 << shift);
                 let next = (self.max_burst & mask) | (u32::from(value) << shift);
@@ -253,6 +269,7 @@ mod tests {
                             active: Some(6),
                             next_master,
                             max_burst: 16,
+                            sub_present: false,
                         };
                         let mut actual = make();
                         let mut expected = make();

@@ -36,6 +36,11 @@
 #bios:
 #  image: "assets/bios.rom"
 
+# Optional 12 MHz sub-CPU with 64 KiB private SRAM (doc/spec_SubCPU.md).
+# Off by default; when on, the BMC reports it and the BIOS POST lists it.
+#subcpu:
+#  enabled: true
+
 # Main RAM and VDP VRAM capacities. Omit either key to use its default.
 # RAM supports 16..256 MiB (16 MiB default). VRAM supports 8..128 MiB (8 MiB default).
 #memory:
