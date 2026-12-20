@@ -81,3 +81,13 @@ Expect `xtest: ok`, then `KeyPress keycode 38 keysym a` and the pointer at 350,2
 5. VT/console: the PCG console still receives the keys; X should take the keyboard (`KD_GRAPHICS`, `K_OFF`).
 6. Real hardware ordering: the driver waits for idle before the CPU reads (`WaitMarker`), but this was only
    run on the emulator, where the FIFO executes at the last word.
+
+## Xt and Motif
+
+`build-deps.sh` also builds xbitmaps, libXext, libICE, libSM, libXt, libXmu and libXpm; `build-motif.sh`
+cross-builds Motif 2.3.8 (static `libXm`, `libMrm`, and the window manager `mwm`, copied to `$X11_ROOT/clients`
+and so into the rootfs). `clients/motiftest.c` is the smoke test: a MainWindow with a Label, PushButton and
+ToggleButton. Start the server, then `mwm &` and `motiftest 1000 &`; mwm frames the window with its title bar.
+Motif's host tools (`makestrs`) are built with `gcc -std=gnu89`; the target is compiled with
+`-include string.h -include stdlib.h` because Motif 2.3.8 omits those includes.
+Not done yet: mwm's `system.mwmrc` (it runs on built-in defaults and warns), UIL, Xft/fonts beyond `misc`, CDE.

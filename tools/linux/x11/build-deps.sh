@@ -17,10 +17,19 @@ at() { # name [configure args...]
   CFLAGS="-O2 -w -I$PREFIX/include -I$KHDR" LDFLAGS="-L$PREFIX/lib" \
   CC_FOR_BUILD=gcc CFLAGS_FOR_BUILD=-O1 \
   "$X11_ROOT/src/$n/configure" --build=x86_64-pc-linux-gnu --host=armeb-unknown-linux-musl \
-    --prefix="$PREFIX" --enable-static --disable-shared --disable-docs --disable-specs "$@" >configure.log 2>&1 \
+    --prefix="$PREFIX" --enable-static --disable-shared --disable-docs --disable-specs xorg_cv_malloc0_returns_null=no "$@" >configure.log 2>&1 \
     || { tail -30 configure.log; exit 1; }
-  make -j4 >make.log 2>&1 || { tail -40 make.log; exit 1; }
-  make install >install.log 2>&1 || { tail -20 install.log; exit 1; }
+  # AT_DIRS: only these subdirectories (libXpm's sxpm needs gettext tools)
+  if [ -n "${AT_DIRS:-}" ]; then
+    for d in $AT_DIRS; do
+      make -C $d -j4 >make.log 2>&1 || { tail -40 make.log; exit 1; }
+      make -C $d install >install.log 2>&1 || { tail -20 install.log; exit 1; }
+    done
+    make install-pkgconfigDATA >>install.log 2>&1 || true
+  else
+    make -j4 >make.log 2>&1 || { tail -40 make.log; exit 1; }
+    make install >install.log 2>&1 || { tail -20 install.log; exit 1; }
+  fi
   cd "$X11_ROOT/src"
 }
 mes() { # name [meson args...]
@@ -32,7 +41,7 @@ mes() { # name [meson args...]
   ninja -C "$X11_ROOT/build/$n" install >"$X11_ROOT/build/$n.log" 2>&1 || { tail -40 "$X11_ROOT/build/$n.log"; exit 1; }
 }
 
-pkgs=("$@"); [ ${#pkgs[@]} = 0 ] && pkgs=(xorgproto xtrans libXau xcb-proto libxcb libX11 libxkbfile zlib libfontenc libXfont2 pixman libsha1 xkbcomp)
+pkgs=("$@"); [ ${#pkgs[@]} = 0 ] && pkgs=(xorgproto xtrans libXau xcb-proto libxcb libX11 libxkbfile zlib libfontenc libXfont2 pixman libsha1 xkbcomp xbitmaps libXext libICE libSM libXt libXmu libXpm)
 for p in "${pkgs[@]}"; do
   echo "== $p"
   case $p in
@@ -50,6 +59,13 @@ for p in "${pkgs[@]}"; do
       make -j4 libz.a >/dev/null && make install >/dev/null; cd "$X11_ROOT/src" ;;
     libXfont2) at libXfont2-2.0.7 --disable-freetype --without-bzip2 ;;
     xkbcomp)   at xkbcomp-1.4.7 LIBS="-lxcb -lXau" ;;
+    xbitmaps)  at xbitmaps-1.1.3 ;;
+    libXext)   at libXext-1.3.6 ;;
+    libICE)    at libICE-1.1.1 ;;
+    libSM)     at libSM-1.2.4 --without-libuuid ;;
+    libXt)     at libXt-1.3.0 ;;
+    libXmu)    at libXmu-1.2.1 ;;
+    libXpm)    AT_DIRS="src include" at libXpm-3.5.17 ;;
     libsha1)   # a tiny SHA-1 for xorg-server (os/xsha1.c); there is none in musl
       mkdir -p "$PREFIX/include" "$PREFIX/lib/pkgconfig"
       "$SRC32_CC" -O2 -c "$here_x11/libsha1/sha1.c" -o "$X11_ROOT/build/sha1.o"

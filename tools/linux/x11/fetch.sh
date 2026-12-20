@@ -11,11 +11,13 @@ get() { [ -s "$(basename "$1")" ] || curl -sfLO "$1" || { echo "cannot fetch $1"
 get https://github.com/mesonbuild/meson/releases/download/1.6.1/meson-1.6.1.tar.gz
 get https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-linux.zip
 get https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.xz
+get "https://downloads.sourceforge.net/project/motif/Motif%202.3.8%20Source%20Code/motif-2.3.8.tar.gz"
 get https://distfiles.ariadne.space/pkgconf/pkgconf-2.3.0.tar.xz
 get https://www.cairographics.org/releases/pixman-0.43.4.tar.gz
 get $X/xserver/xorg-server-21.1.15.tar.xz
 for f in proto/xorgproto-2024.1 proto/xcb-proto-1.17.0 lib/xtrans-1.5.2 lib/libXau-1.0.11 lib/libxcb-1.17.0 \
-         lib/libX11-1.8.10 lib/libxkbfile-1.1.3 lib/libfontenc-1.1.8 lib/libXfont2-2.0.7 app/xkbcomp-1.4.7; do
+         lib/libX11-1.8.10 lib/libxkbfile-1.1.3 lib/libfontenc-1.1.8 lib/libXfont2-2.0.7 app/xkbcomp-1.4.7 \
+         data/xbitmaps-1.1.3 lib/libXext-1.3.6 lib/libICE-1.1.1 lib/libSM-1.2.4 lib/libXt-1.3.0 lib/libXmu-1.2.1 lib/libXpm-3.5.17; do
   get "$X/$f.tar.xz"
 done
 tar xf meson-1.6.1.tar.gz -C ../tools
