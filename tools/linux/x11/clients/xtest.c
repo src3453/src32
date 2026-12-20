@@ -119,6 +119,50 @@ int main(int argc, char **argv)
         XFreePixmap(d, pm);
     }
 
+
+    /* Text: the same string drawn two ways must give the same pixels. GXcopy goes to the SGC
+     * (BLIT); GXxor is not accelerated and is drawn by fb: on a field of A, the color A^B
+     * gives B exactly where the glyph has bits. */
+    if (font) {
+        enum { TW = 90, TH = 20 };
+        XImage *fast, *ref;
+        int x, y, n = 0, bad = 0;
+        const char *str = "Hello, SGC! gjpqy";
+        unsigned long a = red, b = white;
+
+        XSetFont(d, gc, font->fid);
+        XSetForeground(d, gc, a);
+        XFillRectangle(d, root, gc, 300, 20, TW, TH);
+        XFillRectangle(d, root, gc, 300, 60, TW, TH);
+        XSetForeground(d, gc, b);
+        XDrawString(d, root, gc, 302, 36, str, 17);
+        XSetFunction(d, gc, GXxor);
+        XSetForeground(d, gc, a ^ b);
+        XDrawString(d, root, gc, 302, 76, str, 17);
+        XSetFunction(d, gc, GXcopy);
+        XSync(d, False);
+        fast = XGetImage(d, root, 300, 20, TW, TH, ~0UL, ZPixmap);
+        ref = XGetImage(d, root, 300, 60, TW, TH, ~0UL, ZPixmap);
+        for (y = 0; y < TH; y++)
+            for (x = 0; x < TW; x++) {
+                if (XGetPixel(ref, x, y) == b) n++;
+                if (XGetPixel(fast, x, y) != XGetPixel(ref, x, y)) bad++;
+            }
+        printf("xtest: text: %d glyph pixels, %d differ\n", n, bad);
+        CHECK(n > 40, "the reference text has pixels");
+        CHECK(bad == 0, "BLIT text equals fb text");
+        XDestroyImage(fast);
+        XDestroyImage(ref);
+
+        /* ImageString: background rectangle in the GC background, glyphs in the foreground */
+        XSetForeground(d, gc, yellow);
+        XSetBackground(d, gc, green);
+        XDrawImageString(d, root, gc, 300, 120, "ImageText", 9);
+        XSync(d, False);
+        CHECK(pixel(d, root, 301, 111) == green || pixel(d, root, 301, 111) == yellow, "image text cell");
+        CHECK(pixel(d, root, 353, 110) == green, "image text background");
+    }
+
     if (failures == 0) {
         printf("xtest: ok\n");
         fflush(stdout);

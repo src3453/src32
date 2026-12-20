@@ -1,6 +1,7 @@
 srcs = [
     'sgc.c',
     'sgcdraw.c',
+    'sgctext.c',
     'sgcinput.c',
 ]
 

@@ -16,7 +16,8 @@
 #include <linux/cpt32_sgc.h>
 
 #define SGC_DEVICE "/dev/sgc"
-#define SGC_CMD_WORDS 64        /* commands are queued here and sent in one write() */
+#define SGC_CMD_WORDS 64
+#define SGC_ATLAS_BYTES (192 * 1024)   /* glyph images, at the end of the pool */        /* commands are queued here and sent in one write() */
 
 /* SGC FIFO opcodes (doc/spec_SGC.md section 7) */
 #define SGC_OP_SET_COLOR  0x01
@@ -31,6 +32,7 @@ typedef struct {
     int fd;                     /* /dev/sgc */
     CARD8 *pool;                /* the mmap'ed window pool */
     unsigned long pool_size;
+    unsigned long atlas_off;    /* of the glyph atlas */
     unsigned long fb_offset;    /* of the screen surface, from the start of the pool */
     int width, height;
     CARD32 cmd[SGC_CMD_WORDS];
@@ -48,6 +50,11 @@ void sgcDrawFini(ScreenPtr pScreen);
 void sgcQueue(int nwords, const CARD32 *words);
 void sgcFlush(void);
 void sgcSync(void);
+Bool sgcSetTarget(PixmapPtr pPix);
+
+/* sgctext.c */
+void sgcTextInit(ScreenPtr pScreen);
+void sgcTextStats(void);
 
 /* sgcinput.c */
 extern KdKeyboardDriver SgcKeyboardDriver;

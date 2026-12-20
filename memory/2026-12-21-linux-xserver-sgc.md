@@ -24,5 +24,11 @@ metadata:
 - xkbcomp はゲストで走る（XKB データの部分集合 約 1 MB を同梱）。keysym の XF86 警告が出るが致命的ではない。
 - WSL のスクリプトは CRLF にしない（Windows の python で書くと CRLF になる。`sed -i 's/\r$//'`）。
 
+## 文字の BLIT（`ddx/sgc/sgctext.c`）
+- EXA の `exaOps` を複製して `PolyGlyphBlt`/`ImageGlyphBlt` を差し替え、`pScreen->CreateGC` を包んで `pGC->ops` を差す（EXA の CreateGC が `&exaOps` を入れた直後）。条件外（clip が文字列を横切る、alu≠copy、塗りが solid でない、VRAM 外の pixmap）は `ExaCheck*` で fb へ。
+- BLIT は 8bit alpha の面を現在色で描く（N=1 なら alpha>0 で色 C）。グリフの 1bpp を 0/255 のバイトへ一度だけ展開し、pool 末尾の atlas（192 KiB、EXA の `memorySize` から除く）に置く。キャッシュのキーは glyph bits のアドレスと FNV チェックサム（フォントを閉じて別のを同じアドレスに読んでも取り違えない）。atlas が満ちたら sync して全消去。
+- 検証: 同じ文字列を GXcopy（BLIT）と GXxor（fb）で描いて画素単位で一致（xtest）。ホストの testbench では BLIT は同期実行。実機（RTL）の SGC は BLIT 未実装（仕様 §7）なので、FPGA では使えるようになるまで fb へ落とすスイッチが要る。
+- **座標**: ウィンドウ描画は `pDraw->x/y` と `-pixmap->screen_x/y` を足す。clip は `RegionContainsRect(pCompositeClip, bbox) == rgnIN` のときだけ（BLIT は 1 矩形にしか clip できない）。
+
 ## 未実施・次
 README の一覧どおり: 文字（BLIT のアトラス）・線・多角形の SGC 化、DMAC BitBlt での CopyArea、MIT-SHM、libXt/Xmu/Xpm/ICE/SM、Motif（libXm、mwm）、CDE。実機（FPGA）では FIFO が非同期なので `WaitMarker` の待ちが効く経路を実機で確かめる。VT のキーを X が奪う（`KD_GRAPHICS`、`K_OFF`）のも未。

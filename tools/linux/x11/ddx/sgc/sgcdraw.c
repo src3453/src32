@@ -61,7 +61,7 @@ sgcSync(void)
 }
 
 /* Point the SGC at the surface of PIX (SET_TARGET needs an idle SGC). */
-static Bool
+Bool
 sgcSetTarget(PixmapPtr pPix)
 {
     static unsigned long cur_off = ~0UL, cur_pitch, cur_w, cur_h;
@@ -158,7 +158,8 @@ sgcDrawInit(ScreenPtr pScreen)
     exa->exa_major = EXA_VERSION_MAJOR;
     exa->exa_minor = EXA_VERSION_MINOR;
     exa->memoryBase = sgcCard.pool;
-    exa->memorySize = sgcCard.pool_size;
+    sgcCard.atlas_off = sgcCard.pool_size - SGC_ATLAS_BYTES;
+    exa->memorySize = sgcCard.atlas_off;     /* EXA keeps off the glyph atlas */
     /* The screen surface is at the start of the pool; the rest of it is for pixmaps. */
     exa->offScreenBase = (sgcCard.width * sgcCard.height + 63) & ~63UL;
     exa->pixmapOffsetAlign = 4;
@@ -180,6 +181,7 @@ sgcDrawInit(ScreenPtr pScreen)
         return FALSE;
     }
     sgcExa = exa;
+    sgcTextInit(pScreen);
     ErrorF("Xsgc: SGC solid fills through EXA\n");
     return TRUE;
 }
@@ -187,6 +189,7 @@ sgcDrawInit(ScreenPtr pScreen)
 void
 sgcDrawFini(ScreenPtr pScreen)
 {
+    sgcTextStats();
     ErrorF("Xsgc: %lu solid fills went to the SGC\n", sgcFills);
     if (sgcExa) {
         exaDriverFini(pScreen);

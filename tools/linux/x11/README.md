@@ -14,7 +14,11 @@ draws on `/dev/sgc`. Everything is static, built with the SRC32 clang against th
   a private black cell in every PseudoColor colormap, so no client gets it (black and white are 1 and 2).
 - **EXA** with `EXA_OFFSCREEN_PIXMAPS`: the pool after the screen holds pixmaps. Accelerated by the SGC:
   solid rectangles (`RECT`: PolyFillRect, solid spans, window backgrounds), into the screen or any pixmap in
-  the pool. Everything else is fb on the mapped memory; EXA waits for the FIFO (`WaitMarker`, which is
+  the pool, and **core-font text** (`sgctext.c`: PolyText/ImageText). Each glyph bitmap is expanded once into an
+  8-bit alpha image in a 192 KiB atlas at the end of the pool (cache keyed by the glyph bits' address and a
+  checksum) and drawn with one `BLIT` in the foreground color (one ramp step, so any alpha draws it); ImageText
+  adds a `RECT` for the background. Only strings wholly inside the clip region, GXcopy/solid/full plane mask on
+  an 8 bpp drawable in video memory are taken; the rest is fb. Everything else is fb on the mapped memory; EXA waits for the FIFO (`WaitMarker`, which is
   `SGC_IOC_WAIT_IDLE`) before the CPU touches it.
 - Cursor: drawn by mi (software, save-under). The SGC sprites sit *under* the FIFO plane, so they cannot
   be a cursor.
@@ -38,7 +42,7 @@ python ../run.py IMAGE -i          # then in the shell: startx.sh; xtest
 ## Tests
 
 `clients/xtest.c` (Xlib): depth, visual, black/white are not pixel 0, `XAllocColor`, window, fills, line,
-text (`fixed`), `XCopyArea`, a pixmap, all read back with `XGetImage`. `clients/xevents.c` prints key, button
+text (`fixed`; the same string drawn by BLIT and by fb with GXxor must match pixel for pixel), image text, `XCopyArea`, a pixmap, all read back with `XGetImage`. `clients/xevents.c` prints key, button
 and motion events. Boot the Image on the testbench:
 
 ```sh
@@ -63,8 +67,7 @@ Expect `xtest: ok`, then `KeyPress keycode 38 keysym a` and the pointer at 350,2
 
 ## Not done yet (the way to Motif / CDE)
 
-1. **Speed up what the SGC can do**: glyph/text through `BLIT` (an 8-bit alpha atlas in the pool, core
-   fonts converted once), lines and polygons (`LINE`, `TRIANGLE`; X's line rules differ from Bresenham, so
+1. **Speed up what the SGC can do**: text with a clip that cuts the string (one BLIT per clip box), lines and polygons (`LINE`, `TRIANGLE`; X's line rules differ from Bresenham, so
    only where they agree), `CopyArea`/scrolling by the DMAC BitBlt (`doc/spec_BMC_DMAC.md`; the SGC cannot
    copy) as a dmaengine interleaved transfer behind an ioctl.
 2. **More of the protocol the toolkits use**: MIT-SHM (needs `/dev/shm`; fb on the pool already is cheap),
