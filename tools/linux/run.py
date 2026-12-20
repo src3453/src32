@@ -8,6 +8,7 @@ IMAGE is arch/src32/boot/Image. --input types TEXT (with \\n for Enter) into
 the serial console at that frame and may be repeated.
 """
 import argparse
+import json
 import os
 import pathlib
 import shutil
@@ -25,10 +26,12 @@ def testbench():
     return str(REPO / "target" / "release" / name)
 
 
-def write_config(tmp, ram, disks=()):
+def write_config(tmp, ram, disks=(), bios=False):
     """config.yaml in TMP. Each disk image is copied to TMP (slot = its index, HDD),
-    so the original is never written."""
+    so the original is never written. BIOS: boot through assets/bios.rom."""
     text = f"memory:\n  ram_mib: {ram}\n"
+    if bios:
+        text += f"bios:\n  image: {json.dumps(str(REPO / 'assets' / 'bios.rom'))}\n"
     if disks:
         text += "disk:\n"
     for slot, path in enumerate(disks):
@@ -37,14 +40,24 @@ def write_config(tmp, ram, disks=()):
     (tmp / "config.yaml").write_text(text)
 
 
-def boot(image, ram=64, frames=1200, inputs=(), cpu="pipeline", timeout=1800, extra=(), disks=(), disk_out=None):
+def program_path(image, tmp, bios):
+    """The testbench program: IMAGE, or with BIOS a zero word (the BIOS skips the RAM boot
+    and boots slot 0 of the IDC; IMAGE is then not used)."""
+    if not bios:
+        return str(pathlib.Path(image).resolve())
+    (tmp / "zero.bin").write_bytes(bytes(4))
+    return "zero.bin"
+
+
+def boot(image, ram=64, frames=1200, inputs=(), cpu="pipeline", timeout=1800, extra=(), disks=(), disk_out=None,
+         bios=False):
     """Returns (serial output, the testbench's CompletedProcess). DISK_OUT: where to
     copy the first disk image after the run (to see what the guest wrote)."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
         # Without `bios`, the testbench starts the image itself at address 0.
-        write_config(tmp, ram, disks)
-        command = [testbench(), str(pathlib.Path(image).resolve()), "--cpu", cpu, "--frames", str(frames),
+        write_config(tmp, ram, disks, bios)
+        command = [testbench(), program_path(image, tmp, bios), "--cpu", cpu, "--frames", str(frames),
                    "--skip-render-checks", "--dump-uart", str(tmp / "uart.txt"), *extra]
         for n, (frame, text) in enumerate(inputs):
             path = tmp / f"input{n}"
@@ -57,7 +70,7 @@ def boot(image, ram=64, frames=1200, inputs=(), cpu="pipeline", timeout=1800, ex
         return (uart.read_bytes().decode("utf-8", "replace") if uart.exists() else ""), proc
 
 
-def interactive(image, ram=64, cpu="pipeline", extra=(), disks=()):
+def interactive(image, ram=64, cpu="pipeline", extra=(), disks=(), bios=False):
     """Boot IMAGE and bridge the guest's UART to this terminal (Ctrl-] quits).
 
     The testbench serves the UART on a loopback TCP port (--uart-tcp) and then
@@ -69,8 +82,8 @@ def interactive(image, ram=64, cpu="pipeline", extra=(), disks=()):
     import threading
 
     with tempfile.TemporaryDirectory() as tmp:
-        write_config(pathlib.Path(tmp), ram, disks)
-        command = [testbench(), str(pathlib.Path(image).resolve()), "--cpu", cpu, "--frames", str((1 << 32) - 1),
+        write_config(pathlib.Path(tmp), ram, disks, bios)
+        command = [testbench(), program_path(image, pathlib.Path(tmp), bios), "--cpu", cpu, "--frames", str((1 << 32) - 1),
                    "--skip-render-checks", "--uart-tcp", "127.0.0.1:0", *extra]
         proc = subprocess.Popen(command, cwd=tmp, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         port = None
@@ -150,17 +163,19 @@ def main():
     parser.add_argument("--cpu", default="pipeline")
     parser.add_argument("--disk", action="append", default=[],
                         help="a raw disk image for the next IDC slot (a copy is used)")
+    parser.add_argument("--bios", action="store_true",
+                        help="boot through the BIOS from the IDC disk in slot 0 (tools/linux/boot/mkdisk.py); IMAGE is ignored")
     parser.add_argument("--disk-out", help="copy the first disk here after the run")
     parser.add_argument("extra", nargs="*", help="more testbench options, after --")
     args = parser.parse_args()
     if args.interactive:
-        return interactive(args.image, args.ram, args.cpu, args.extra, args.disk)
+        return interactive(args.image, args.ram, args.cpu, args.extra, args.disk, args.bios)
     inputs = []
     for item in args.input:
         frame, text = item.split("=", 1)
         inputs.append((int(frame), text.replace("\\n", "\n")))
     output, proc = boot(args.image, args.ram, args.frames, inputs, args.cpu, extra=args.extra,
-                         disks=args.disk, disk_out=args.disk_out)
+                         disks=args.disk, disk_out=args.disk_out, bios=args.bios)
     sys.stdout.write(output.replace("\r", ""))
     sys.stderr.write(proc.stdout[-2000:] + proc.stderr[-2000:])
     return proc.returncode

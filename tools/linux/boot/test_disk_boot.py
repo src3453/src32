@@ -1,0 +1,59 @@
+"""Boot Linux from an IDC disk through the BIOS and the boot sector (tools/linux/boot).
+
+Needs SRC32_LINUX_IMAGE (arch/src32/boot/Image) and src32_testbench; skips otherwise.
+Skipped is not passed.
+"""
+import os
+import pathlib
+import sys
+import tempfile
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent))
+import mkdisk
+import run
+
+IMAGE = os.environ.get("SRC32_LINUX_IMAGE")
+BENCH = pathlib.Path(run.testbench())
+FRAMES = 1500  # 120 frames of POST, the HDD read (~1 s) and the boot
+
+
+class AssembleTests(unittest.TestCase):
+    def test_boot_sector_has_signature_and_header_layout(self):
+        disk = mkdisk.build(b"\x01" * 1000)
+        self.assertEqual(disk[510:512], b"\x55\xaa")
+        self.assertEqual(disk[512:520], b"LNXB\0\0\0\1")
+        self.assertEqual(int.from_bytes(disk[520:524], "big"), 1000)
+        self.assertEqual(len(disk), 1024 + 1024)
+
+    def test_rejects_an_image_the_loader_cannot_take(self):
+        with self.assertRaises(ValueError):
+            mkdisk.build(bytes(mkdisk.MAX_IMAGE + 1))
+
+
+@unittest.skipUnless(IMAGE and pathlib.Path(IMAGE).exists() and BENCH.exists(),
+                     "set SRC32_LINUX_IMAGE and build src32_testbench")
+class DiskBootTests(unittest.TestCase):
+    def boot(self, disk, cpu="pipeline", frames=FRAMES):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "linux.img"
+            path.write_bytes(disk)
+            return run.boot("unused", frames=frames, cpu=cpu, disks=[path], bios=True)[0]
+
+    def test_boots_from_disk_on_every_cpu(self):
+        disk = mkdisk.build(pathlib.Path(IMAGE).read_bytes())
+        for cpu in ("scalar", "cached", "pipeline"):
+            with self.subTest(cpu=cpu):
+                out = self.boot(disk, cpu)
+                self.assertIn("Run /init as init process", out)
+
+    def test_bad_header_halts_in_the_boot_sector(self):
+        disk = bytearray(mkdisk.build(pathlib.Path(IMAGE).read_bytes()))
+        disk[512] ^= 0xFF  # the magic
+        self.assertNotIn("Linux version", self.boot(bytes(disk), frames=300))
+
+
+if __name__ == "__main__":
+    unittest.main()
