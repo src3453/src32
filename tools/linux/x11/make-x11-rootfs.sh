@@ -30,7 +30,13 @@ for c in "$X11_ROOT"/clients/*; do case $c in *.o) ;; *) "$STRIP" -o "$OUT/$(bas
   done
   echo "file /bin/startx.sh $here_x11/rootfs/startx.sh 755 0 0"
   echo "file /bin/x11test.sh $here_x11/rootfs/x11test.sh 755 0 0"
+  echo "file /bin/cde.sh $here_x11/rootfs/cde.sh 755 0 0"
+  "$here_x11/stage-dt.sh"
   echo "file /etc/motd $here_x11/rootfs/motd 644 0 0"
+  echo "file /etc/netconfig $here_x11/rootfs/netconfig 644 0 0"
+  echo "file /etc/services $here_x11/rootfs/services 644 0 0"
+  echo "file /etc/rpc $here_x11/rootfs/rpc 644 0 0"
+  echo "slink /etc/mtab /proc/mounts 777 0 0"
 } > "$OUT/extra.list"
 EXTRA=$OUT/extra.list LIST=$OUT/rootfs.list SELFTEST=${SELFTEST:-} "$linux/musl/make-rootfs.sh" >/dev/null
 ROOTFS_LIST=$OUT/rootfs.list "$linux/build.sh" >/dev/null
