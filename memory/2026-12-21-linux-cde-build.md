@@ -21,3 +21,10 @@ generated files). The SRC32 backend now has libm libcalls for floor/ceil/round/f
 **Not built:** dtksh (host gcc 15 vs ksh93 sources), dtappbuilder (UIL), dtinfo, dtprintinfo, dtdocbook, dtlogin.
 **Next:** install dtwm+dtterm into the rootfs (strip; check the 64 MiB limit), CDE config/app-defaults under
 `/usr/dt`, fonts (CDE uses bdf fonts; host bdftopcf is still a dummy), a shell for dtsession's scripts.
+
+## Running (2026-12-21, later)
+`dtwm` + `dtterm -e /bin/sh` run in the guest on Xsgc (128 MiB RAM; stripped binaries are ~6 MB each, put them into
+`~/xsrc32/clients` and run `make-x11-rootfs.sh`): the CDE window frame, menu bar and scrollbar are drawn, the shell
+prompt shows. dtterm needed a mounted devpts (`/dev/pts` in `musl/rootfs/etc/inittab`; "posix_openpt: No such file").
+Untested: keyboard input into dtterm (the `--type` did not show), dtsession/dtfile/dtstyle, fonts (misc fallback),
+64 MiB RAM, dtwm's `/usr/dt` configuration (it ran on built-in defaults).
