@@ -5,7 +5,7 @@ metadata:
   type: project
 ---
 
-**状態: 設計のみ（コードなし）。** 調査した事実と推奨案を残す。
+**状態: VPU の `/dev/vpu`（手順 1・2 の大半）は実装済み、SGC と libgl は設計のみ。** 実装メモは末尾の「実装した VPU ドライバ」。
 
 ## 事実
 - VPU は MMIO 0x80030000（ID/STATUS/CONTROL/FIFO_DATA 0x2C、IRQ_ENABLE あり）、SGC は 0x80010000（FIFO_DATA 0x20、FIFO 256 語、IRQ なし）。どちらも VRAM（VDP と共有）を直接指す。**VPU の頂点・テクスチャは CPU がヒープへ書いた VRAM 上のデータ**で、VRAM は VDP の ioremap 領域（fb ドライバとレジスタ／VRAM の領域を分けて持っている。[[linux-vdp-fb]]）。
@@ -34,3 +34,13 @@ metadata:
 
 ## 未確認
 - 実機のコヒーレンシ（CPU がヒープへ書いた後に VPU が読む順序。L1 は write-through か）、fb/VPU/SGC の GP 競合の実機挙動、Linux 側の VRAM 領域を `ioremap_wc` 相当にできるか。
+
+## 実装した VPU ドライバ（`drivers/misc/cpt32-vpu.c`、カーネルツリー ~/linux-src32 の src32 ブランチ）
+- 構成: misc デバイス `/dev/vpu`（単一 open）、uapi `cpt32_vpu.h`（`VPU_IOC_INFO/STATUS/RESET/WAIT_IDLE/SET_OUTPUT/SET_RESOLUTION/SET_DOUBLE_BUFFER/FLIP/SET_RECT`）、`mmap` でクライアントヒープ（`pgprot_noncached`）、DT は `vpu@80030000` と `vram-size`（既定 8 MiB。ヒープの位置と目標面の検査に使う。BMC からは読まない）。
+- Foundation の `vpu.c` の検査（`command_length`、`relocate`、`texture_bytes`、`layout_check`）をそのまま移した。**Foundation の `VPU_WRITE_PART` は不要**: write が上限 1024 語の kernel バッファ（CHUNK）で処理し、アップロード系（0x17/0x1A/0x20/0x22）だけは write をまたげる（`part_left`）。それ以外のコマンドが write の途中で切れると EINVAL。
+- 検証（`tools/linux/init/vputest.c`、testbench pipeline、PASSED）: 情報、二重 open が EBUSY、ヒープ mmap の書き戻し、`SET_TARGET` と `DRAW_V2`（属性配置なし）の拒否、奇数長の拒否、分割アップロード、clear＋v1 三角形、二重バッファで裏面に描いて flip、STATUS にエラーなし。`--dump-framebuffer` で flip 後の背景（緑）と三角形（マゼンタ）の画素が一致。
+- **落とし穴**: ① musl の `<sys/ioctl.h>` と kernel の `_IOC` が衝突警告を出す（値の並びは同じで害なし）。② `src32-cc` は `.c` を直接渡すとリンク時に無視するので、`-c` でオブジェクトにしてからリンクする。③ ヘッダは `make headers_install INSTALL_HDR_PATH=~/linux-src32-build/usr` で入れ直す。④ VDP のモードは fb と同じ方式で奪うので、fb と同時に open しない（復元順が壊れる）。
+- 未実施: v2（`DRAW_V2`、シェーダ、`SET_TEXTURE`）の実描画、640x480、`SET_RECT`、IRQ 化、DMA、scalar/cached CPU、複数プロセス。
+
+## Mesa（調査結果）
+この環境に Mesa を載せる前提が揃っていない: musl の sysroot に C++ 標準ライブラリがない（GLSL/NIR と llvmpipe は C++）、meson・ninja・mako がない、musl は静的のみで `dlopen` がない（Mesa の EGL/GBM/ドライバ読み込みは動的前提）。ソフトウェアラスタライザの Mesa は VPU を使わないので、VPU ドライバの検証にもならない。VPU の検証は libgl（Linux 版 `libgl.a`）が適切。
