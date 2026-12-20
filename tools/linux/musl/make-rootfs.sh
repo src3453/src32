@@ -5,6 +5,7 @@
 #   BB_OUT     OUT of build-busybox.sh                 (default ~/busybox-src32-build)
 #   SELFTEST   a shell script to run at boot, then power off (optional)
 #   LIST       the list to write                       (default $BB_OUT/rootfs.list)
+#   EXTRA      a file of more gen_init_cpio lines (programs, files) to append (optional)
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 BB_OUT=${BB_OUT:-$HOME/busybox-src32-build}
@@ -29,5 +30,6 @@ LIST=${LIST:-$BB_OUT/rootfs.list}
   if [ -n "${SELFTEST:-}" ]; then
     echo "file /etc/selftest $SELFTEST 755 0 0"
   fi
+  if [ -n "${EXTRA:-}" ]; then cat "$EXTRA"; fi
 } > "$LIST"
 echo "$LIST"

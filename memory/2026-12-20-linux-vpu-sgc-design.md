@@ -57,3 +57,8 @@ metadata:
 - **検証**: `tools/linux/sgc/sgctest.c`（pipeline、PASSED）。raw 部（二重 open EBUSY、status の ID、pool mmap と POOL_WRITE の書き戻し、pool 外の書き込み拒否、4 の倍数でない write 拒否、RGBA 面での SET_TARGET 拒否）と libsgc 部（CLUT、スプライト、矩形・線・三角形・塗り楕円・グリフ、flush、デバイスエラーなし）。`--dump-framebuffer` の画素が `sgc/check_picture.py` と一致。VPU の共有ヘルパー化後も `gldemo -t` が通る。
 - **落とし穴**: ① FIFO 描画は **スプライトより手前**（仕様 §5）。SCREEN_FILL でスプライトが隠れる。② `tools/linux/build.sh` は `.config` があれば defconfig を再実行しない。defconfig に CONFIG を足したら `make cpt32_defconfig` を手で。③ Windows の Python でテキストを書くと CRLF になり、WSL のシェルスクリプトが壊れる（`newline=''` で読み書きするか sed で直す）。
 - **未実施**: INDEX8 面・オフスクリーン target・BLIT・flip・640x480 の実描画、DMAC BitBlt、IRQ、scalar/cached CPU。
+
+## 対話用の BusyBox システム
+- `tools/linux/musl/make-demo-rootfs.sh`: BusyBox 1.36.1（ash が `/bin/sh`、`/init` は busybox）に、`vputest`・`sgctest`・`gldemo`（libgl／libsgc を静的リンク）と `/etc/motd` を載せ、initramfs 付きの Image を作る（`make-rootfs.sh` に `EXTRA` で追加の cpio 行を渡せるようにした）。`build-busybox.sh` は作り直してある。
+- 確認: UART のシェルで `echo $0`（`-/bin/sh`）、`ls /dev`、`sgctest | tail -2`、`vputest | tail -1`、`gldemo -s` を続けて入力し、すべて通った。起動ログに vpu・sgc・fb・idc・input・rtc・ALSA が揃って出る。
+- 気づき: `/dev` に BSD 形式の `pty*`／`tty*` が 400 近く並ぶ（`CONFIG_LEGACY_PTYS`）。不要なら切る。`gldemo` は終了しない（`-t`/`-s` は絵を出したまま待つ）ので、続けて入力するコマンドはその後に実行されない。`/dev/idc0` はディスクを渡したときだけ出る。
