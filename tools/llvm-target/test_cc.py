@@ -283,6 +283,162 @@ int main(void) {
             with self.subTest(opt=opt):
                 self.check(src, opt=opt)
 
+    def test_variadic_functions(self):
+        src = r"""
+#include <stdarg.h>
+typedef unsigned int u32;
+volatile u32 status = 0xDEADBEEF;
+struct S3 { char c[3]; };
+struct S8 { int a, b; };
+struct Big { int v[6]; };
+static int sum(int n, ...) {
+  va_list ap; va_start(ap, n);
+  int t = 0;
+  for (int i = 0; i < n; i++) t += va_arg(ap, int);
+  va_end(ap);
+  return t;
+}
+static int vsum(int n, va_list ap) { int t = 0; for (int i = 0; i < n; i++) t += va_arg(ap, int); return t; }
+static int wrap(int n, ...) { va_list ap, bp; va_start(ap, n); va_copy(bp, ap); int a = vsum(n, ap); int b = vsum(n, bp); va_end(ap); return a * 1000 + b; }
+/* kinds: i int, l long long, s S3, e S8, b Big, c char */
+static long long mix(const char *k, ...) {
+  va_list ap; va_start(ap, k);
+  long long t = 0;
+  for (; *k; k++) {
+    switch (*k) {
+    case 'i': t = t * 3 + va_arg(ap, int); break;
+    case 'l': t = t * 3 + va_arg(ap, long long); break;
+    case 's': { struct S3 s = va_arg(ap, struct S3); t = t * 3 + s.c[0] + s.c[1] * 2 + s.c[2] * 4; break; }
+    case 'e': { struct S8 s = va_arg(ap, struct S8); t = t * 3 + s.a + s.b; break; }
+    case 'b': { struct Big s = va_arg(ap, struct Big); t = t * 3 + s.v[0] + s.v[5]; break; }
+    case 'c': t = t * 3 + va_arg(ap, int); break;
+    }
+  }
+  va_end(ap);
+  return t;
+}
+static long long named8(int a, int b, int c, int d, int e, int f, int g, int h, ...) {
+  va_list ap; va_start(ap, h);
+  long long t = a + b + c + d + e + f + g + h;
+  t = t * 7 + va_arg(ap, int);
+  t = t * 7 + va_arg(ap, long long);
+  return t;
+}
+int main(void) {
+  int step = 0;
+#define CHECK(c) do { step++; if (!(c)) { status = step; return 1; } } while (0)
+  CHECK(sum(0) == 0);
+  CHECK(sum(3, 1, 2, 3) == 6);
+  CHECK(sum(7, 1, 2, 3, 4, 5, 6, 7) == 28);
+  CHECK(sum(12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) == 78);
+  CHECK(wrap(3, 4, 5, 6) == 15015);
+  CHECK(wrap(9, 1, 2, 3, 4, 5, 6, 7, 8, 9) == 45045);
+  {
+    struct S3 s = {{1, 2, 3}};
+    struct S8 e = {10, 20};
+    struct Big b = {{100, 0, 0, 0, 0, 5}};
+    long long r = 0;
+    r = 0; r = r * 3 + 4; r = r * 3 + 0x100000005LL; r = r * 3 + (1 + 4 + 12); r = r * 3 + 30; r = r * 3 + 105; r = r * 3 + 65;
+    CHECK(mix("ilsebc", 4, 0x100000005LL, s, e, b, 'A') == r);
+  }
+  CHECK(named8(1, 2, 3, 4, 5, 6, 7, 8, 9, 0x200000003LL) == (36 * 7 + 9) * 7 + 0x200000003LL);
+  status = 0;
+  return 0;
+}
+"""
+        for opt in ("-O0", "-O1", "-O2"):
+            with self.subTest(opt=opt):
+                self.check(src, opt=opt)
+
+    def test_inline_assembly(self):
+        src = r"""
+typedef unsigned int u32;
+volatile u32 status = 0xDEADBEEF;
+int main(void) {
+  int step = 0;
+#define CHECK(c) do { step++; if (!(c)) { status = step; return 1; } } while (0)
+  volatile int va = 40, vb = 2;
+  int a = va, b = vb, r;
+  __asm__ volatile("ADD %0, %1, %2" : "=r"(r) : "r"(a), "r"(b));
+  CHECK(r == 42);
+  __asm__ volatile("ADDI %0, %1, %2" : "=r"(r) : "r"(a), "I"(-5));
+  CHECK(r == 35);
+  int mem[2] = {7, 9};
+  __asm__ volatile("LD %0, %1" : "=r"(r) : "m"(mem[1]));
+  CHECK(r == 9);
+  __asm__ volatile("ST %1, %0" : "=m"(mem[0]) : "r"(a));
+  CHECK(mem[0] == 40);
+  register int x __asm__("r5") = 11;
+  __asm__ volatile("ADD %0, %0, %0" : "+r"(x));
+  CHECK(x == 22);
+  /* a clobber makes the compiler keep a live value elsewhere */
+  int keep = va + 1;
+  __asm__ volatile("ADDI R9, R0, 123" ::: "r9", "memory");
+  CHECK(keep == 41);
+  int t;
+  __asm__("MOV_ME_NOT:\n\tADDI %0, R0, 77" : "=r"(t));
+  CHECK(t == 77);
+  status = 0;
+  return 0;
+}
+"""
+        for opt in ("-O0", "-O1", "-O2"):
+            with self.subTest(opt=opt):
+                self.check(src, opt=opt)
+
+    def test_atomics(self):
+        src = r"""
+typedef unsigned int u32;
+volatile u32 status = 0xDEADBEEF;
+static u32 w;
+static unsigned char bytes[8] __attribute__((aligned(4)));
+static unsigned short halves[4] __attribute__((aligned(4)));
+int main(void) {
+  int step = 0;
+#define CHECK(c) do { step++; if (!(c)) { status = step; return 1; } } while (0)
+  w = 10;
+  CHECK(__atomic_fetch_add(&w, 5, __ATOMIC_SEQ_CST) == 10 && w == 15);
+  CHECK(__atomic_fetch_sub(&w, 3, __ATOMIC_RELAXED) == 15 && w == 12);
+  CHECK(__atomic_exchange_n(&w, 99, __ATOMIC_ACQ_REL) == 12 && w == 99);
+  CHECK(__atomic_fetch_and(&w, 0xF, __ATOMIC_SEQ_CST) == 99 && w == 3);
+  CHECK(__atomic_fetch_or(&w, 0x30, __ATOMIC_SEQ_CST) == 3 && w == 0x33);
+  CHECK(__atomic_fetch_xor(&w, 0xFF, __ATOMIC_SEQ_CST) == 0x33 && w == 0xCC);
+  CHECK(__atomic_fetch_nand(&w, 0x0F, __ATOMIC_SEQ_CST) == 0xCC && w == ~0x0Cu);
+  CHECK(__atomic_add_fetch(&w, 1, __ATOMIC_SEQ_CST) == ~0x0Cu + 1);
+  {
+    u32 e = ~0x0Cu + 1, d = 5;
+    CHECK(__atomic_compare_exchange_n(&w, &e, d, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) && w == 5);
+    e = 1;
+    CHECK(!__atomic_compare_exchange_n(&w, &e, 9, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) && e == 5 && w == 5);
+  }
+  __atomic_store_n(&w, 123, __ATOMIC_SEQ_CST);
+  CHECK(__atomic_load_n(&w, __ATOMIC_SEQ_CST) == 123);
+  __atomic_store_n(&w, 124, __ATOMIC_RELEASE);
+  CHECK(__atomic_load_n(&w, __ATOMIC_ACQUIRE) == 124);
+  /* partword operations touch only their own bytes (the CPU is big-endian) */
+  for (int i = 0; i < 8; i++) bytes[i] = 0x10 + i;
+  CHECK(__atomic_fetch_add(&bytes[1], 0xF5, __ATOMIC_SEQ_CST) == 0x11 && bytes[1] == 0x06);
+  CHECK(__atomic_exchange_n(&bytes[3], 0xAA, __ATOMIC_SEQ_CST) == 0x13 && bytes[3] == 0xAA);
+  CHECK(bytes[0] == 0x10 && bytes[2] == 0x12 && bytes[4] == 0x14);
+  __atomic_store_n(&bytes[6], 0x77, __ATOMIC_SEQ_CST);
+  CHECK(bytes[5] == 0x15 && bytes[6] == 0x77 && bytes[7] == 0x17);
+  for (int i = 0; i < 4; i++) halves[i] = 0x1000 + i;
+  CHECK(__atomic_fetch_or(&halves[1], 0x8000, __ATOMIC_SEQ_CST) == 0x1001 && halves[1] == 0x9001);
+  CHECK(halves[0] == 0x1000 && halves[2] == 0x1002);
+  {
+    unsigned char e = 0x14, d = 0x55;
+    CHECK(__atomic_compare_exchange_n(&bytes[4], &e, d, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) && bytes[4] == 0x55 && bytes[5] == 0x15);
+  }
+  __sync_synchronize();
+  CHECK(__sync_fetch_and_add(&w, 1) == 124 && w == 125);
+  status = 0;
+  return 0;
+}
+"""
+        for opt in ("-O0", "-O1", "-O2"):
+            with self.subTest(opt=opt):
+                self.check(src, opt=opt)
+
     def test_hello_return(self):
         self.check("volatile unsigned status = 5; int main(void) { status = 0; return 0; }", opt="-O0")
 

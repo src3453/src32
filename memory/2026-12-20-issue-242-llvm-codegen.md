@@ -19,3 +19,12 @@ llvm-project の `src32` ブランチ。整数コード生成、呼び出し規�
 可変長引数（`LowerFormalArguments` が `report_fatal_error`）、atomics、PIC、TLS、浮動小数点、条件分岐の範囲拡張（±32 KiB を超えるとエラー）、FP／RA チェーンの配置（§4.6）、末尾呼び出し、`-fno-builtin` なしの組み込み関数の最適化の確認。
 
 検証: `SRC32_CLANG=…/clang.exe SRC32_LLD=…/ld.lld.exe python -m unittest discover -s tools/llvm-target`（32 件）。Issue は作っていない（#242 の作業の一部）。
+
+## 段階 4: 可変長引数、インラインアセンブリ、アトミック
+- **可変長引数**: 退避領域は `MFI.CreateFixedObject(4, -32 + 4*i)`（入口の SP からの負のオフセット）。PEI が自動でフレームを広げる。名前付き引数が 8 語を超える関数は、`va_list` を `CCInfo.getStackSize()` の固定オブジェクトにする。`VASTART` だけ Custom で、`VAARG`／`VACOPY` は Expand。
+- **アトミックのストアは `(val, ptr)` の順**（LLVM 22 の `atomic_store_*` PatFrag）。逆に書くと値とアドレスが入れ替わった `ST` が出て、しかも通ってしまう。
+- `FENCE` に `mayLoad`／`mayStore` を付けると `atomic_fence` のパターンが "doesn't match mayStore" で通らない。`hasSideEffects` だけにする。
+- 拡張 a が単独で seq_cst なので、`AtomicExpand` の fence は plain な load／store の前後だけ（`emitLeadingFence`／`emitTrailingFence` を上書き）。`shouldExpandAtomicRMWInIR` は 4 byte の xchg／add／sub 以外を `CmpXChg` にする。1・2 byte は `setMinCmpXchgSizeInBits(32)` で語単位の CAS ループになり、ビッグエンディアンのシフト量は AtomicExpand が正しく出す（`~addr & 3` を 8 倍）。
+- Clang 側は `MaxAtomicInlineWidth` を `+a` のときだけ 32 にする。0 のままだと `-Watomic-alignment` の警告が出て libcall になる。
+- インラインアセンブリは `PrintAsmOperand`／`PrintAsmMemoryOperand`（`[Rn + off]`）が要る。Clang 側の `validateAsmConstraint` に `m`、`I`、`K` を足さないと "invalid input constraint" になる。
+- 浮動小数点がまだないので、可変長引数のテストに `double` は入れていない（`(long long)double` が libcall で落ちる）。

@@ -60,4 +60,5 @@ llvm-project（`src32` ブランチ）の `llvm/lib/Target/SRC32` のバック�
 - ビルド（Windows、MSVC）: `-DLLVM_ENABLE_PROJECTS="lld;clang"`、`-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=SRC32`、`-DLLVM_TARGETS_TO_BUILD=`。日本語ロケール（コードページ 932）では `CL=/utf-8` が要ります（clang の `UnicodeCharSets.h`）。
 - 検証内容: 整数演算 4750 通りを `-O0`／`-O1`／`-O2`、64 bit 演算 900 通り、符号拡張ロード・ビットフィールド・switch（ジャンプテーブル）・構造体コピー・除算、そして `rt/abi_stubs.s`（手書きアセンブリ）と `rt/abi.c` による ABI の突き合わせ（doc/spec_ABI.md §4 のとおりに R1〜R8・スタックを設定／検査する）。すべて testbench で実行します。
 - 実行時: `rt/crt0.s`（`_start`、SP = 0x00800000）、`rt/rt.c`（memcpy などと 64 bit 除算）、`rt/link.ld`。
-- 未実装（段階 4 以降）: 可変長引数、インラインアセンブリの制約、atomics、PIC、TLS、浮動小数点（ソフトフロートの libcall も未整備）、条件分岐の範囲拡張、FP／RA チェーンの規約どおりの配置、末尾呼び出し。
+- 段階 4: 可変長引数（入口の SP の直下 32 byte に R1〜R8 を退避。`va_list` は次の語を指す）、インラインアセンブリ（制約 `r`、`m`、`I`（符号付き 16 bit）、`K`（符号なし 16 bit）、`{r5}` 形式のレジスタ指定、clobber）、アトミック（拡張 a がある `-mcpu` で 4 byte まで。`CAS`／`ASWAP`／`AADD`、他の演算と 1・2 byte は `CAS` ループ、`FENCE` は plain な load/store の前後だけ）。拡張 a のない `generic` では `__atomic_*` の libcall になる（ランタイムは未提供）。
+- 未実装（段階 5 以降）: PIC、TLS、浮動小数点（`float`／`double` はソフトフロートの libcall も未整備）、条件分岐の範囲拡張、FP／RA チェーンの規約どおりの配置、末尾呼び出し、`byval`、64 bit のアトミック（`libatomic`）。
