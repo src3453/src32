@@ -1,0 +1,21 @@
+# LLVM の SRC32 ターゲット: コード生成と Clang（段階 3）
+
+llvm-project の `src32` ブランチ。整数コード生成、呼び出し規約（doc/spec_ABI.md §4）、Clang のターゲット。`tools/llvm-target/test_cc.py` が整数・64 bit・ABI を testbench で実行して確かめる。段階 1・2 は [2026-12-20-issue-242-llvm-mc-layer.md](2026-12-20-issue-242-llvm-mc-layer.md)。
+
+## 落とし穴
+- **`.td` の include や置換は CRLF で外れる**。Python の `str.replace` は黙って何もしない。置換後に `assert a in s` を入れる。`SRC32CallingConv.td` を include し忘れると `CSR_SaveList` などが未定義になる。
+- **MC 層の `.td` を変えたら AsmParser／Disassembler／MCTargetDesc の `.cpp` も再コンパイルが要る**（命令番号が変わる）。ninja が気づかず、`llvm-mc` が "Cannot print this instruction" で落ちたことがある。`touch` してから build。
+- **MSVC のコードページ 932 では clang が UTF-8 のソースで落ちる**。`CL=/utf-8`。
+- **戻りアドレスは仮想レジスタで運ぶ**。`PseudoRET` が R31 を使うだけだと、プロローグ前の検証で "Using an undefined physical register"。`LowerFormalArguments` で R31 を live-in の仮想レジスタに写し、`LowerReturn` で戻す。R31 は CSR に入れない（呼び出しで壊れる）。
+- **Clang の ABIInfo は void を先に弾く**。弾かないと `isPromotableIntegerTypeForABI(void)` が真になり、`ret void` が `i8` を返す関数になる。
+- **`MULHU` は命令がない**。`MULH` と符号の補正（`a<0 ? b : 0`、`b<0 ? a : 0`）で `Pat` を書く。これで 64 bit 乗算は libcall なしでインライン展開される。
+- **64 bit 除算とメモリ関数は `setLibcallImpl` で名前を与える**（LLVM 22 は triple ごとの表を使うので、未知の arch は何も持たない）。実体は `rt/rt.c`。
+- **`SHL_PARTS`／`SRL_PARTS`／`SRA_PARTS` は Expand**。`BR_JT` は `MVT::Other` でも Expand にしないと選択できない。
+- 負のオフセットの定数は `getSignedTargetConstant`。`getTargetConstant` は `APInt` の assertion で落ちる。
+- 構造体は 8 byte 以下ならワードで渡す（メモリの内容を LD で読む形。3 byte なら上位 3 byte に入る）。8-byte 整列の引数は偶数番目のワードから始まる（`CC_SRC32` を C++ で書いてある）。sret は R1 で渡し、呼ばれた側が R1 に返す。
+- クライアント側の既定: char は unsigned、フレームポインタは既定で使わない（`CommonArgs.cpp`）。
+
+## 未実装
+可変長引数（`LowerFormalArguments` が `report_fatal_error`）、atomics、PIC、TLS、浮動小数点、条件分岐の範囲拡張（±32 KiB を超えるとエラー）、FP／RA チェーンの配置（§4.6）、末尾呼び出し、`-fno-builtin` なしの組み込み関数の最適化の確認。
+
+検証: `SRC32_CLANG=…/clang.exe SRC32_LLD=…/ld.lld.exe python -m unittest discover -s tools/llvm-target`（32 件）。Issue は作っていない（#242 の作業の一部）。

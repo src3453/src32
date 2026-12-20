@@ -52,3 +52,12 @@ asm.py のソースをそのまま受けます（大文字の命令、`R0`〜`R3
 - JAL の呼び出しが ±32 KiB を超えるとサンクを置きます（`LDIH`／`LDIL`／`JR R12`、PIC は 7 命令）。サンクは R11、R12 だけを壊し、R31 は保ちます。条件分岐（`BR16`）にはサンクがなく、範囲外はエラーです。
 - PLT は遅延束縛なしで、スロットを読んで `JR R12` します（非 PIC は 16 byte、PIC は 32 byte）。`.got.plt` に先頭の予約項目はありません。
 - 共有ライブラリは `GLOB_DAT`／`JUMP_SLOT` を出すところまで確かめました。**動的ローダ（実行時の解決）、TLS の緩和、`--relax` は未実装・未検証**です。
+
+## コード生成と Clang（`--target=src32`）
+
+llvm-project（`src32` ブランチ）の `llvm/lib/Target/SRC32` のバックエンドと、`clang/lib/Basic/Targets/SRC32.*`、`clang/lib/CodeGen/Targets/SRC32.cpp`（ABIInfo）。`test_cc.py` が確かめます（`SRC32_CLANG`、`SRC32_LLD`、`SRC32_TESTBENCH` を指定。なければ skip）。
+
+- ビルド（Windows、MSVC）: `-DLLVM_ENABLE_PROJECTS="lld;clang"`、`-DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=SRC32`、`-DLLVM_TARGETS_TO_BUILD=`。日本語ロケール（コードページ 932）では `CL=/utf-8` が要ります（clang の `UnicodeCharSets.h`）。
+- 検証内容: 整数演算 4750 通りを `-O0`／`-O1`／`-O2`、64 bit 演算 900 通り、符号拡張ロード・ビットフィールド・switch（ジャンプテーブル）・構造体コピー・除算、そして `rt/abi_stubs.s`（手書きアセンブリ）と `rt/abi.c` による ABI の突き合わせ（doc/spec_ABI.md §4 のとおりに R1〜R8・スタックを設定／検査する）。すべて testbench で実行します。
+- 実行時: `rt/crt0.s`（`_start`、SP = 0x00800000）、`rt/rt.c`（memcpy などと 64 bit 除算）、`rt/link.ld`。
+- 未実装（段階 4 以降）: 可変長引数、インラインアセンブリの制約、atomics、PIC、TLS、浮動小数点（ソフトフロートの libcall も未整備）、条件分岐の範囲拡張、FP／RA チェーンの規約どおりの配置、末尾呼び出し。
