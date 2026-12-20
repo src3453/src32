@@ -21,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 RT = HERE / "rt"
 CLANG = os.environ.get("SRC32_CLANG") or shutil.which("clang")
+OBJCOPY = os.environ.get("SRC32_OBJCOPY") or shutil.which("llvm-objcopy") or str(Path(CLANG or "clang").with_name("llvm-objcopy" + (".exe" if os.name == "nt" else "")))
 LLD = os.environ.get("SRC32_LLD") or shutil.which("ld.lld")
 TESTBENCH = os.environ.get("SRC32_TESTBENCH") or str(ROOT / "target" / "release" / "src32_testbench.exe")
 if not Path(TESTBENCH).exists():
@@ -49,10 +50,22 @@ def trunc_mod(a, b):
     return a - trunc_div(a, b) * b
 
 
+def compiler_rt():
+    """(sources, cflags) of the compiler-rt soft-float routines, or None."""
+    root = os.environ.get("SRC32_COMPILER_RT") or str(Path(__file__).resolve().parents[3] / "llvm-project" / "compiler-rt" / "lib" / "builtins")
+    root = Path(root)
+    names = ("fp_mode adddf3 subdf3 muldf3 divdf3 comparedf2 fixdfsi fixunsdfsi floatsidf floatunsidf extendsfdf2 truncdfsf2 "
+             "fixdfdi floatdidf fixunsdfdi floatundidf negdf2").split()
+    files = [root / f"{n}.c" for n in names]
+    if not all(f.exists() for f in files):
+        return None
+    return files, ["-I", str(root)]
+
+
 class Program:
     """Compile, link and run one C program."""
 
-    def __init__(self, test, source, extra_sources=(), opt="-O1", cflags=()):
+    def __init__(self, test, source, extra_sources=(), opt="-O1", cflags=(), script=None):
         self.dir = Path(test.tmp.name)
         self.test = test
         (self.dir / "prog.c").write_text(source)
@@ -60,7 +73,7 @@ class Program:
         for name, src in [("prog.c", self.dir / "prog.c"), ("rt.c", RT / "rt.c"),
                           ("crt0.s", RT / "crt0.s")] + [(Path(e).name, Path(e)) for e in extra_sources]:
             obj = self.dir / (Path(name).stem + ".o")
-            args = [CLANG, "--target=src32", "-mcpu=cpt32", "-ffreestanding", "-fno-builtin", opt, "-c",
+            args = [CLANG, "--target=src32", "-mcpu=cpt32", "-ffreestanding", "-fno-builtin", "-fno-math-errno", opt, "-c",
                     str(src), "-o", str(obj), *cflags]
             if name == "rt.c":
                 args.append("-fno-builtin")
@@ -69,10 +82,13 @@ class Program:
             objs.append(str(obj))
         self.elf = self.dir / "prog.elf"
         self.bin = self.dir / "prog.bin"
-        for out, extra in ((self.elf, []), (self.bin, ["--oformat=binary"])):
-            proc = subprocess.run([LLD, "-m", "elf32src32", "-T", str(RT / "link.ld"), "-z", "noseparate-code",
-                                   *extra, *objs, "-o", str(out)], capture_output=True, text=True)
-            test.assertEqual(proc.returncode, 0, proc.stderr)
+        proc = subprocess.run([LLD, "-m", "elf32src32", "-T", str(script or RT / "link.ld"), "-z", "noseparate-code",
+                               *objs, "-o", str(self.elf)], capture_output=True, text=True)
+        test.assertEqual(proc.returncode, 0, proc.stderr)
+        # the flat image comes from the linked ELF: lld's own --oformat=binary
+        # drops .tbss and so lays out thread-local offsets differently
+        proc = subprocess.run([OBJCOPY, "-O", "binary", str(self.elf), str(self.bin)], capture_output=True, text=True)
+        test.assertEqual(proc.returncode, 0, proc.stderr)
 
     def symbol(self, name):
         from elfutil import Elf32BE
@@ -438,6 +454,265 @@ int main(void) {
         for opt in ("-O0", "-O1", "-O2"):
             with self.subTest(opt=opt):
                 self.check(src, opt=opt)
+
+    def test_float_hardware(self):
+        src = r"""
+typedef unsigned int u32;
+volatile u32 status = 0xDEADBEEF;
+static u32 bits(float f) { union { float f; u32 u; } x; x.f = f; return x.u; }
+volatile float vf1 = 1.5f, vf2 = -2.25f, vzero = 0.0f;
+volatile int vi = -7;
+volatile unsigned vu = 3000000000u;
+float arr[3] = {1.0f, 2.5f, -4.0f};
+static float poly(float x) { return x * x * 3.0f + x - 1.0f; }
+int main(void) {
+  int step = 0;
+#define CHECK(c) do { step++; if (!(c)) { status = step; return 1; } } while (0)
+  float a = vf1, b = vf2;
+  CHECK(bits(a + b) == bits(-0.75f));
+  CHECK(bits(a - b) == bits(3.75f));
+  CHECK(bits(a * b) == bits(-3.375f));
+  CHECK(bits(a / b) == 0xBF2AAAABu);
+  CHECK(bits(-a) == bits(-1.5f) && bits(__builtin_fabsf(b)) == bits(2.25f));
+  CHECK(bits(__builtin_sqrtf(vf1 * vf1 * 4.0f)) == bits(3.0f));
+  CHECK(a < 2.0f && !(a < b) && a > b && a >= a && b <= a && a != b && a == 1.5f);
+  float nan = vzero / vzero;
+  CHECK(!(nan == nan) && nan != nan && !(nan < a) && !(nan > a) && !(nan <= a) && !(nan >= a));
+  CHECK(__builtin_isnan(nan) && !__builtin_isnan(a));
+  CHECK((int)b == -2 && (int)(a * 100.0f) == 150);
+  CHECK((float)vi == -7.0f && bits((float)vi) == bits(-7.0f));
+  CHECK((float)vu == 3000000000.0f && (unsigned)(float)vu == 3000000000u);
+  CHECK(bits(poly(2.0f)) == bits(13.0f));
+  CHECK(arr[0] + arr[1] + arr[2] == -0.5f);
+  CHECK(bits(__builtin_fmaxf(a, b)) == bits(1.5f) && bits(__builtin_fminf(a, b)) == bits(-2.25f));
+  CHECK(bits(__builtin_copysignf(a, b)) == bits(-1.5f));
+  float sel = a > b ? a : b;
+  CHECK(bits(sel) == bits(1.5f));
+  CHECK(1.0f / vzero > 3.0e38f);
+  status = 0;
+  return 0;
+}
+"""
+        for opt in ("-O0", "-O1", "-O2"):
+            with self.subTest(opt=opt):
+                self.check(src, opt=opt)
+
+    def test_float_arguments_and_return(self):
+        src = r"""
+typedef unsigned int u32;
+volatile u32 status = 0xDEADBEEF;
+__attribute__((noinline)) float addmul(float a, int n, float b, float c) { return a * (float)n + b * c; }
+__attribute__((noinline)) float many(float a, float b, float c, float d, float e, float f, float g, float h, float i, float j) {
+  return a + b + c + d + e + f + g + h + i * 10.0f + j * 100.0f;
+}
+struct V { float x, y; };
+__attribute__((noinline)) struct V mkv(float x, float y) { struct V v = {x, y}; return v; }
+__attribute__((noinline)) float dot(struct V a, struct V b) { return a.x * b.x + a.y * b.y; }
+volatile float vf = 2.0f;
+int main(void) {
+  int step = 0;
+#define CHECK(c) do { step++; if (!(c)) { status = step; return 1; } } while (0)
+  CHECK(addmul(vf, 3, 0.5f, 4.0f) == 8.0f);
+  CHECK(many(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) == 36.0f + 90.0f + 1000.0f);
+  struct V v = mkv(vf, 3.0f), w = mkv(4.0f, 5.0f);
+  CHECK(dot(v, w) == 23.0f);
+  status = 0;
+  return 0;
+}
+"""
+        for opt in ("-O0", "-O2"):
+            with self.subTest(opt=opt):
+                self.check(src, opt=opt)
+
+    def test_double_soft_float(self):
+        rt = compiler_rt()
+        if rt is None:
+            self.skipTest("compiler-rt is not available (SRC32_COMPILER_RT)")
+        src = r"""
+typedef unsigned int u32;
+typedef unsigned long long u64;
+volatile u32 status = 0xDEADBEEF;
+static u64 bits(double d) { union { double d; u64 u; } x; x.d = d; return x.u; }
+volatile double vd1 = 1.5, vd2 = -2.25, vzero = 0.0;
+volatile int vi = -7;
+volatile float vf = 0.1f;
+__attribute__((noinline)) double mix(int a, double b, int c, double d) { return a * b + c * d; }
+int main(void) {
+  int step = 0;
+#define CHECK(c) do { step++; if (!(c)) { status = step; return 1; } } while (0)
+  double a = vd1, b = vd2;
+  CHECK(bits(a + b) == 0xBFE8000000000000ull);
+  CHECK(bits(a * b) == bits(-3.375) && bits(a - b) == bits(3.75));
+  CHECK(bits(a / b) == 0xBFE5555555555555ull);
+  CHECK(bits(-a) == 0xBFF8000000000000ull);
+  CHECK(a > b && a >= b && b < a && a != b && a == 1.5 && !(a < b));
+  CHECK((int)b == -2 && (double)vi == -7.0);
+  CHECK(bits((double)vf) == 0x3FB99999A0000000ull);
+  CHECK((float)a == 1.5f);
+  CHECK(bits(mix(2, 1.5, 3, 0.25)) == bits(3.75));
+  CHECK(bits((double)(long long)-5) == bits(-5.0) && (long long)(a * 1000.0) == 1500);
+  status = 0;
+  return 0;
+}
+"""
+        for opt in ("-O1", "-O2"):
+            with self.subTest(opt=opt):
+                self.check(src, opt=opt, extra_sources=rt[0], cflags=rt[1])
+
+    def test_debug_info_and_unwind_tables(self):
+        tool = lambda n: str(Path(CLANG).with_name(n + (".exe" if CLANG.endswith(".exe") else "")))
+        dump, sym = tool("llvm-dwarfdump"), tool("llvm-symbolizer")
+        if not (os.path.exists(dump) and os.path.exists(sym)):
+            self.skipTest("llvm-dwarfdump and llvm-symbolizer are not built")
+        src = """typedef unsigned int u32;
+volatile u32 status = 0xDEADBEEF;
+__attribute__((noinline)) int callee(int x) { return x * 3; }
+__attribute__((noinline)) int caller(int a) {
+  int b = callee(a) + 1;
+  return b * a;
+}
+int main(void) {
+  status = caller(2) == 14 ? 0 : 1;
+  return 0;
+}
+"""
+        prog = self.check(src, opt="-O1", cflags=["-g", "-funwind-tables"])
+        addr = prog.symbol("caller")
+        out = subprocess.run([dump, "--eh-frame", str(prog.elf)], capture_output=True, text=True).stdout
+        # the CIE: code alignment 2, data alignment -4, return address column 31
+        self.assertIn("Code alignment factor: 2", out)
+        self.assertIn("Data alignment factor: -4", out)
+        self.assertIn("Return address column: 31", out)
+        self.assertIn("DW_CFA_def_cfa_offset: +8", out)
+        self.assertIn("DW_CFA_offset: R31 -8", out)
+        # the FDE of caller covers its address
+        self.assertRegex(out, r"pc=%08x\.\.\." % addr)
+        # a line table reaches the source lines
+        for i in (2, 4, 5):
+            res = subprocess.run([sym, "--obj=" + str(prog.elf), f"{addr + (0 if i == 4 else 8):#x}"],
+                                 capture_output=True, text=True).stdout
+            self.assertIn("prog.c:", res)
+        res = subprocess.run([sym, "--obj=" + str(prog.elf), f"{addr:#x}"], capture_output=True, text=True).stdout
+        self.assertIn("caller", res)
+        self.assertRegex(res, r"prog\.c:[45]")
+        verify = subprocess.run([dump, "--verify", str(prog.elf)], capture_output=True, text=True)
+        self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
+
+    def test_position_independent_code(self):
+        other = RT / "pic_other.c"
+        src = r"""
+typedef unsigned int u32;
+volatile u32 status = 0xDEADBEEF;
+extern int ext_counter;            /* defined in another unit */
+extern int ext_add(int a, int b);
+extern int (*ext_fn)(int, int);
+extern const char ext_text[];
+int pub_value = 100;
+static int loc_value = 7;
+static int loc_table[4] = {10, 20, 30, 40};
+static int *loc_ptr = &loc_value;  /* an address in data: filled in by the linker here */
+__attribute__((noinline)) static int local_fn(int x) { return x + loc_value; }
+__attribute__((noinline)) int pub_fn(int x) { return x * 2; }
+int main(void) {
+  int step = 0;
+#define CHECK(c) do { step++; if (!(c)) { status = step; return 1; } } while (0)
+  CHECK(ext_counter == 41);
+  ext_counter++;
+  CHECK(ext_counter == 42);
+  CHECK(ext_add(3, 4) == 7);
+  CHECK(ext_fn(5, 6) == 30);
+  CHECK(ext_text[0] == 'p' && ext_text[2] == 'c');
+  CHECK(pub_value == 100 && loc_value == 7);
+  pub_value += loc_table[2];
+  CHECK(pub_value == 130);
+  CHECK(local_fn(1) == 8 && pub_fn(21) == 42);
+  CHECK(*loc_ptr == 7);
+  int (*fp)(int) = local_fn;
+  CHECK(fp(3) == 10);
+  const char *msg = "string literal";
+  CHECK(msg[0] == 's' && msg[7] == 'l');
+  /* a switch over more cases than a jump table needs */
+  int r = 0;
+  for (int i = 0; i < 8; i++) {
+    switch (i) { case 0: r += 1; break; case 1: r += 2; break; case 2: r += 4; break; case 3: r += 8; break;
+                 case 4: r += 16; break; case 5: r += 32; break; case 6: r += 64; break; default: r += 128; }
+  }
+  CHECK(r == 255);
+  status = 0;
+  return 0;
+}
+"""
+        other.write_text(r"""
+int ext_counter = 41;
+int ext_add(int a, int b) { return a + b; }
+static int mul(int a, int b) { return a * b; }
+int (*ext_fn)(int, int) = mul;
+const char ext_text[] = "pic";
+""")
+        script = Path(self.tmp.name) / "far_got.ld"
+        # the GOT is 36 KiB away from the code, so only PC-relative addressing works
+        script.write_text(
+            "SECTIONS {\n  . = 0;\n  .text : { *(.text.start) *(.text .text.*) }\n"
+            "  .rodata : { *(.rodata .rodata.*) }\n  .eh_frame : { *(.eh_frame) }\n"
+            "  . = 0x9000;\n  .got : { *(.got) *(.got.plt) }\n"
+            "  .data : { *(.data .data.*) }\n  .bss : { *(.bss .bss.*) *(COMMON) }\n}\n")
+        for opt in ("-O0", "-O2"):
+            with self.subTest(opt=opt):
+                self.check(src, opt=opt, cflags=["-fPIC"], extra_sources=[other], script=script)
+
+    def test_thread_local_storage(self):
+        src = r"""
+typedef unsigned int u32;
+volatile u32 status = 0xDEADBEEF;
+__thread int tv = 5;
+__thread char tarr[16];
+__thread int tz;
+__thread short ts = -3;
+static __thread unsigned tstatic = 0x01020304;
+__attribute__((noinline)) int *addr_of_tz(void) { return &tz; }
+int main(void) {
+  int step = 0;
+#define CHECK(c) do { step++; if (!(c)) { status = step; return 1; } } while (0)
+  CHECK(tv == 5 && ts == -3 && tz == 0 && tstatic == 0x01020304u);
+  tv = 6; tz = 77; tarr[15] = 9; tstatic++;
+  CHECK(tv == 6 && tz == 77 && tarr[15] == 9 && tarr[0] == 0 && tstatic == 0x01020305u);
+  CHECK(addr_of_tz() == &tz && (char *)&tz != (char *)&tv);
+  CHECK((char *)&tarr[1] - (char *)&tarr[0] == 1);
+  status = 0;
+  return 0;
+}
+"""
+        script = Path(self.tmp.name) / "tls.ld"
+        script.write_text(
+            "SECTIONS {\n  . = 0;\n  .text : { *(.text.start) *(.text .text.*) }\n"
+            "  .rodata : { *(.rodata .rodata.*) }\n  .data : { *(.data .data.*) }\n"
+            "  .bss : { *(.bss .bss.*) *(COMMON) }\n  . = ALIGN(16);\n"
+            "  .tdata : { __tls_base = .; *(.tdata .tdata.*) }\n  .tbss : { *(.tbss .tbss.*) }\n}\n")
+        for opt in ("-O0", "-O2"):
+            with self.subTest(opt=opt):
+                self.check(src, opt=opt, script=script)
+
+    def test_thread_local_models_assemble(self):
+        # initial exec and general dynamic need a dynamic linker to run; here
+        # the code and the relocations they ask for are checked
+        src = "__thread int x; extern __thread int y;\nint *fx(void) { return &x; }\nint fy(void) { return y; }\n"
+        for model, reloc, shape in (("initial-exec", "R_SRC32_GOT_TPREL16", ["LD ", "ADD "]),
+                                    ("global-dynamic", "R_SRC32_GOT_TLSGD16", ["ADDI ", "__tls_get_addr"]),
+                                    ("local-exec", "R_SRC32_TPREL_HI16", ["LDIH ", "R30"])):
+            with self.subTest(model=model):
+                (Path(self.tmp.name) / "t.c").write_text(src)
+                asm = subprocess.run([CLANG, "--target=src32", "-mcpu=cpt32", "-fPIC", f"-ftls-model={model}", "-O1",
+                                      "-S", "-o", "-", str(Path(self.tmp.name) / "t.c")], capture_output=True, text=True)
+                self.assertEqual(asm.returncode, 0, asm.stderr)
+                for s in shape:
+                    self.assertIn(s, asm.stdout)
+                obj = subprocess.run([CLANG, "--target=src32", "-mcpu=cpt32", "-fPIC", f"-ftls-model={model}", "-O1",
+                                      "-c", "-o", str(Path(self.tmp.name) / "t.o"), str(Path(self.tmp.name) / "t.c")],
+                                     capture_output=True, text=True)
+                self.assertEqual(obj.returncode, 0, obj.stderr)
+                rel = subprocess.run([str(Path(CLANG).with_name("llvm-readelf" + (".exe" if CLANG.endswith(".exe") else ""))),
+                                      "-r", str(Path(self.tmp.name) / "t.o")], capture_output=True, text=True).stdout
+                self.assertIn(reloc, rel)
 
     def test_hello_return(self):
         self.check("volatile unsigned status = 5; int main(void) { status = 0; return 0; }", opt="-O0")

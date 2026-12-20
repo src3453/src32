@@ -61,4 +61,10 @@ llvm-project（`src32` ブランチ）の `llvm/lib/Target/SRC32` のバック�
 - 検証内容: 整数演算 4750 通りを `-O0`／`-O1`／`-O2`、64 bit 演算 900 通り、符号拡張ロード・ビットフィールド・switch（ジャンプテーブル）・構造体コピー・除算、そして `rt/abi_stubs.s`（手書きアセンブリ）と `rt/abi.c` による ABI の突き合わせ（doc/spec_ABI.md §4 のとおりに R1〜R8・スタックを設定／検査する）。すべて testbench で実行します。
 - 実行時: `rt/crt0.s`（`_start`、SP = 0x00800000）、`rt/rt.c`（memcpy などと 64 bit 除算）、`rt/link.ld`。
 - 段階 4: 可変長引数（入口の SP の直下 32 byte に R1〜R8 を退避。`va_list` は次の語を指す）、インラインアセンブリ（制約 `r`、`m`、`I`（符号付き 16 bit）、`K`（符号なし 16 bit）、`{r5}` 形式のレジスタ指定、clobber）、アトミック（拡張 a がある `-mcpu` で 4 byte まで。`CAS`／`ASWAP`／`AADD`、他の演算と 1・2 byte は `CAS` ループ、`FENCE` は plain な load/store の前後だけ）。拡張 a のない `generic` では `__atomic_*` の libcall になる（ランタイムは未提供）。
-- 未実装（段階 5 以降）: PIC、TLS、浮動小数点（`float`／`double` はソフトフロートの libcall も未整備）、条件分岐の範囲拡張、FP／RA チェーンの規約どおりの配置、末尾呼び出し、`byval`、64 bit のアトミック（`libatomic`）。
+- 段階 5:
+  - 浮動小数点: `float` は拡張 F の命令（GPR に載る。FEQ/FLT/FLE、FFTS/FFTU/FSTF/FUTF、FMAD、FMAX/FMIN）。`double` と拡張 F のない `-mcpu=generic` の `float` は、compiler-rt のソフトフロートを呼ぶ（`test_cc.py` が `compiler-rt/lib/builtins` の `adddf3` などを同じ場所からコンパイルして使う。`SRC32_COMPILER_RT` で場所を変えられる）。`-fno-math-errno` を付けないと `sqrtf` などは libm 呼び出しになる。
+  - DWARF: `-g` と `-funwind-tables`。プロローグに `.cfi_def_cfa_offset`／`.cfi_offset`（R31 を含む）を出す。`llvm-dwarfdump`、`llvm-symbolizer` が SRC32 の再配置を解決できる。
+  - PIC: `-fPIC`／`-fpic`。関数の先頭で `JAL .+4` と `%pcrel_hi/lo(_GLOBAL_OFFSET_TABLE_)` で GOT のアドレスを作る（§5.2。R31 を壊すので保存される）。外部のシンボルは `LD [Rg + %got(sym)]`、モジュール内のシンボルは `%gotoff_hi/lo` + `ADD`。`%got` は 16 bit 形だけ（GOT が 32 KiB を超えるときの `%got_hi/lo` 形は未実装）。ジャンプテーブルは使わない。テストは GOT をコードの 36 KiB 先に置いて PC 相対を確かめる。
+  - TLS: local exec（`%tprel_hi/lo` + `ADD R30`）、initial exec（PIC のとき）、general dynamic（`__tls_get_addr`）。実行して確かめたのは local exec だけで、他の 2 つは命令列と再配置の種類だけ。
+  - フラットなバイナリは `llvm-objcopy -O binary` で ELF から作る（`ld.lld --oformat=binary` は `.tbss` を落とし、TLS のオフセットが変わる）。
+- 未実装: データの絶対アドレスの動的再配置（`R_SRC32_RELATIVE` を使う実行ファイル・共有ライブラリの実行）、動的リンカ、`%got_hi/lo`、条件分岐の範囲拡張、FP／RA チェーンの規約どおりの配置（今は FP を使うと R29 を保存するだけ）、末尾呼び出し、`byval`、64 bit のアトミック（`libatomic`）、`long double`、`_Complex`。

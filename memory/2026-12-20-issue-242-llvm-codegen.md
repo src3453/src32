@@ -28,3 +28,12 @@ llvm-project の `src32` ブランチ。整数コード生成、呼び出し規�
 - Clang 側は `MaxAtomicInlineWidth` を `+a` のときだけ 32 にする。0 のままだと `-Watomic-alignment` の警告が出て libcall になる。
 - インラインアセンブリは `PrintAsmOperand`／`PrintAsmMemoryOperand`（`[Rn + off]`）が要る。Clang 側の `validateAsmConstraint` に `m`、`I`、`K` を足さないと "invalid input constraint" になる。
 - 浮動小数点がまだないので、可変長引数のテストに `double` は入れていない（`(long long)double` が libcall で落ちる）。
+
+## 段階 5: 浮動小数点、DWARF、PIC、TLS
+- **GPR に `f32` を足すと、整数の `Pat` が全部あいまいになる**（"Could not infer all types"）。`(i32 GPR:$a)` と `(i32 R0)` を書く。入れ子の出力 dag は `(i32 (ADDI ...))` と型を付ける。`PseudoSelect` は `PseudoSelectF` を別に作る。
+- 呼び出し規約では `f32` は `BCvt` で `i32` として運ぶ。`double` は型の分割と `i64` と同じ経路（上位語が先、先頭の語だけ 8 byte 整列）に乗るので、追加の規則は要らなかった。
+- ソフトフロートの libcall は `setLibcallImpl` で名前を全部与える。比較の述語は名前から決まる。
+- **戻りアドレスは R31 を CSR に戻し、`PseudoRET` は R31 を使うと宣言しない**。仮想レジスタで運ぶ方法は呼び出しのある関数で二重に保存する。CFI の `.cfi_offset R31` も CSR の退避位置が要る。
+- DWARF は CIE（`code_alignment_factor` 2、戻り番地の列 31）が元からあり、足りなかったのはプロローグの `.cfi_def_cfa_offset`／`.cfi_offset` と、`object::resolveRelocation` への SRC32 の登録（`llvm-dwarfdump` が "failed to compute relocation" を出す）。リンカスクリプトに `.eh_frame` を書かないと、孤児セクションが 0 番地に置かれ、フラットなバイナリの先頭が `_start` でなくなる。
+- PIC: `PseudoLAGOTOFF` は `rd` を GOT のレジスタと別にしないと壊れる（`@earlyclobber $rd`）。GOT のレジスタは `LowerFormalArguments` で入口ブロックの先頭に疑似命令を置いて作る。ジャンプテーブルは絶対アドレスなので PIC では無効にする。動的な再配置（`R_SRC32_RELATIVE`）がないので、静的リンクした PIC しか実行できない。
+- TLS: `getTargetGlobalAddress` は TLS の変数には `TargetGlobalTLSAddress` を作るので、`Pat` は `tglobaltlsaddr`。**`ld.lld --oformat=binary` は `.tbss` を落として TLS のオフセットを変える**。`ld.lld` で作った ELF から `llvm-objcopy -O binary` で平らにする（テストは最初これで 1 時間はまった）。
