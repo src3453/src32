@@ -40,15 +40,101 @@ def boot(image, ram=64, frames=1200, inputs=(), cpu="pipeline", timeout=1800, ex
         return (uart.read_bytes().decode("utf-8", "replace") if uart.exists() else ""), proc
 
 
+def interactive(image, ram=64, cpu="pipeline", extra=()):
+    """Boot IMAGE and bridge the guest's UART to this terminal (Ctrl-] quits).
+
+    The testbench serves the UART on a loopback TCP port (--uart-tcp) and then
+    follows the host's clock, so the shell sees real time. Keys go to the guest
+    as typed bytes (Enter is CR, which the tty layer turns into NL).
+    """
+    import re
+    import socket
+    import threading
+
+    with tempfile.TemporaryDirectory() as tmp:
+        (pathlib.Path(tmp) / "config.yaml").write_text(f"memory:\n  ram_mib: {ram}\n")
+        command = [testbench(), str(pathlib.Path(image).resolve()), "--cpu", cpu, "--frames", str((1 << 32) - 1),
+                   "--skip-render-checks", "--uart-tcp", "127.0.0.1:0", *extra]
+        proc = subprocess.Popen(command, cwd=tmp, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        port = None
+        for line in proc.stderr:
+            found = re.search(r"UART TCP listening on \S+:(\d+)", line)
+            if found:
+                port = int(found.group(1))
+                break
+        if port is None:
+            proc.wait()
+            sys.stderr.write("the testbench did not serve the UART\n")
+            return proc.returncode or 1
+        threading.Thread(target=lambda: [None for _ in proc.stderr], daemon=True).start()
+        sock = socket.create_connection(("127.0.0.1", port))
+        out = sys.stdout.buffer
+
+        def pump_output():
+            while True:
+                data = sock.recv(4096)
+                if not data:
+                    break
+                out.write(data)
+                out.flush()
+            os_exit_event.set()
+
+        os_exit_event = threading.Event()
+        threading.Thread(target=pump_output, daemon=True).start()
+        sys.stderr.write("[connected; Ctrl-] quits]\n")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                import time
+                while not os_exit_event.is_set():
+                    if not msvcrt.kbhit():
+                        time.sleep(0.01)
+                        continue
+                    ch = msvcrt.getwch()
+                    if ch in ("\x00", "\xe0"):  # arrow and function keys: skip the second code
+                        msvcrt.getwch()
+                        continue
+                    if ch == "\x1d":
+                        break
+                    sock.sendall(ch.encode())
+            else:
+                import select
+                import termios
+                import tty
+                fd = sys.stdin.fileno()
+                saved = termios.tcgetattr(fd)
+                tty.setraw(fd)
+                try:
+                    while not os_exit_event.is_set():
+                        if not select.select([fd], [], [], 0.1)[0]:
+                            continue
+                        data = os.read(fd, 256)
+                        if not data or b"\x1d" in data:
+                            break
+                        sock.sendall(data)
+                finally:
+                    termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+        finally:
+            sock.close()
+            proc.terminate()
+            proc.wait()
+    sys.stderr.write("\n")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("image")
+    parser.add_argument("-i", "--interactive", action="store_true",
+                        help="talk to the guest's serial console from this terminal (Ctrl-] quits)")
     parser.add_argument("--ram", type=int, default=64)
     parser.add_argument("--frames", type=int, default=1200)
     parser.add_argument("--input", action="append", default=[])
     parser.add_argument("--cpu", default="pipeline")
     parser.add_argument("extra", nargs="*", help="more testbench options, after --")
     args = parser.parse_args()
+    if args.interactive:
+        return interactive(args.image, args.ram, args.cpu, args.extra)
     inputs = []
     for item in args.input:
         frame, text = item.split("=", 1)
