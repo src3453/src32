@@ -28,4 +28,6 @@ Disk: `drivers/block/cpt32_idc.c` drives the PeC IDC by programmed I/O (`disk-co
 
 Frame buffer: `drivers/video/fbdev/cpt32fb.c` is `/dev/fb0` (320x240 RGB555, `framebuffer@10100000`). While it is open the VDP is in graphics mode without the PCG overlay, so the bitmap is visible; the last close brings the text console back. Keep the fd open (`exec 3>/dev/fb0`) while drawing. `run.py ... -- --dump-framebuffer out.ppm` saves the final frame.
 
+Sound: `sound/drivers/cpt32_sgu.c` is an ALSA playback card on the SGU's FIFO DAC (`sound@80020000`): S16_BE, 1 or 2 channels, 48000/n Hz for n = 1..6, no interrupt (a 4 ms timer refills the FIFOs). `init/sndtest.c` drives it with raw ioctls (`sndtest RATE CHANNELS SECONDS`); build it with `musl/src32-cc` against headers from `make headers_install` and add it to the rootfs list; `run.py ... -- --dump-audio out.raw` records the output. The wavetable, PCM RAM and modulation parts of the SGU are not used.
+
 Status: boots to the shell and passes the self test on the scalar, cached and pipeline CPUs. Not yet tried: the JIT, other RAM sizes, modules.
