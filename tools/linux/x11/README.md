@@ -91,3 +91,12 @@ ToggleButton. Start the server, then `mwm &` and `motiftest 1000 &`; mwm frames 
 Motif's host tools (`makestrs`) are built with `gcc -std=gnu89`; the target is compiled with
 `-include string.h -include stdlib.h` because Motif 2.3.8 omits those includes.
 Not done yet: mwm's `system.mwmrc` (it runs on built-in defaults and warns), UIL, Xft/fonts beyond `misc`, CDE.
+
+## CDE (work in progress)
+
+`build-tcl.sh` and `build-cde.sh` get as far as a configured CDE 2.5.2 tree (host autotools are built into
+`$X11_ROOT/host`; jpeg, Xrender, Xinerama, Xdmcp, Xfixes and Tcl are built for the target). `make` in `lib/`
+stops at **ToolTalk (`lib/tt`, C++ with ONC RPC) and DtMmdb (C++)**: DtSvc, DtHelp, dtwm and everything else
+link against them. What is missing is a C++ runtime for src32 (libc++/libc++abi, exceptions) and libtirpc.
+Also missing: ksh93 (the session and login scripts), a host `bdftopcf`/`mkfontdir`/`sessreg`, and PAM
+(`dtlogin`). See `memory/2026-12-21-linux-cde.md`.

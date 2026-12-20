@@ -20,7 +20,7 @@ if [ $link = 0 ]; then
   # The SRC32 backend has no libcall for these (it dies with "unsupported library
   # call operation"): call musl's libm instead of letting clang make them nodes.
   nb=()
-  for f in floor ceil rint nearbyint round trunc fmax fmin; do nb+=("-fno-builtin-$f" "-fno-builtin-${f}f"); done
+  for f in floor ceil rint nearbyint round trunc fmax fmin fmod modf frexp ldexp; do nb+=("-fno-builtin-$f" "-fno-builtin-${f}f"); done
   exec "$LLVM_BIN/clang" --target=src32 -mcpu=cpt32 -fno-pic -fno-pie -nostdinc "${nb[@]}" \
     -D__linux__=1 -D__linux=1 -D__gnu_linux__=1 -D__unix__=1 -D__unix=1 \
     -isystem "$SYSROOT/include" -Wno-unused-command-line-argument "$@"

@@ -41,7 +41,7 @@ mes() { # name [meson args...]
   ninja -C "$X11_ROOT/build/$n" install >"$X11_ROOT/build/$n.log" 2>&1 || { tail -40 "$X11_ROOT/build/$n.log"; exit 1; }
 }
 
-pkgs=("$@"); [ ${#pkgs[@]} = 0 ] && pkgs=(xorgproto xtrans libXau xcb-proto libxcb libX11 libxkbfile zlib libfontenc libXfont2 pixman libsha1 xkbcomp xbitmaps libXext libICE libSM libXt libXmu libXpm)
+pkgs=("$@"); [ ${#pkgs[@]} = 0 ] && pkgs=(xorgproto xtrans libXau xcb-proto libxcb libX11 libxkbfile zlib libfontenc libXfont2 pixman libsha1 xkbcomp jpeg libXfixes libXrender libXinerama libXdmcp xbitmaps libXext libICE libSM libXt libXmu libXpm)
 for p in "${pkgs[@]}"; do
   echo "== $p"
   case $p in
@@ -59,6 +59,11 @@ for p in "${pkgs[@]}"; do
       make -j4 libz.a >/dev/null && make install >/dev/null; cd "$X11_ROOT/src" ;;
     libXfont2) at libXfont2-2.0.7 --disable-freetype --without-bzip2 ;;
     xkbcomp)   at xkbcomp-1.4.7 LIBS="-lxcb -lXau" ;;
+    libXrender) at libXrender-0.9.11 ;;
+    libXinerama) at libXinerama-1.1.5 ;;
+    libXdmcp)  at libXdmcp-1.1.5 ;;
+    libXfixes) at libXfixes-6.0.1 ;;
+    jpeg)      at jpeg-9f ;;
     xbitmaps)  at xbitmaps-1.1.3 ;;
     libXext)   at libXext-1.3.6 ;;
     libICE)    at libICE-1.1.1 ;;
