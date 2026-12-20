@@ -13,12 +13,12 @@ KHDR=${KHDR:-$HOME/linux-src32-build/usr/include}
 CC=$here/../musl/src32-cc
 LLVM_BIN=${LLVM_BIN:-$HOME/llvm-src32-build/bin}
 mkdir -p "$OUT/obj"
-flags=(-O2 -w -I "$here/shim" -I "$repo/foundation/include" -I "$KHDR" -I "$repo/foundation/lib/gl")
+flags=(-O2 -w -I "$here/shim" -I "$here/../fnd/shim" -I "$repo/foundation/include" -I "$KHDR" -I "$repo/foundation/lib/gl")
 objs=()
 for f in gl draw tex vsi fndgl shader glsl_parse glsl_gen glsl_link; do
   "$CC" -c "${flags[@]}" "$repo/foundation/lib/gl/$f.c" -o "$OUT/obj/$f.o"; objs+=("$OUT/obj/$f.o")
 done
-"$CC" -c "${flags[@]}" "$here/fnd_linux.c" -o "$OUT/obj/fnd_linux.o"; objs+=("$OUT/obj/fnd_linux.o")
+"$CC" -c "${flags[@]}" "$here/../fnd/fnd_linux.c" -o "$OUT/obj/fnd_linux.o"; objs+=("$OUT/obj/fnd_linux.o")
 rm -f "$OUT/libgl.a"
 "$LLVM_BIN/llvm-ar" rcs "$OUT/libgl.a" "${objs[@]}"
 # gldemo.c includes "cmd.h" from its own directory: build a copy elsewhere so the shim wins.
