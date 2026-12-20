@@ -70,4 +70,4 @@ if [ $reloc = 1 ]; then   # BusyBox's LD is "$CC -nostdlib": a partial link
 fi
 "$LLVM_BIN/ld.lld" -m elf32src32 -static --eh-frame-hdr -e _start -o "$out" \
   "$SYSROOT/lib/crt1.o" "$SYSROOT/lib/crti.o" "${args[@]}" -L"$SYSROOT/lib" \
-  --start-group $([ $cxx = 1 ] && echo "-L$CXXROOT/lib -lc++ -lc++abi -lunwind") -lc "$SYSROOT/lib/libclang_rt.builtins.a" --end-group "$SYSROOT/lib/crtn.o"
+  --start-group $([ $cxx = 1 -o "${LINK_CXX:-}" = 1 ] && echo "-L$CXXROOT/lib -lc++ -lc++abi -lunwind") -lc "$SYSROOT/lib/libclang_rt.builtins.a" --end-group "$SYSROOT/lib/crtn.o"

@@ -41,7 +41,7 @@ mes() { # name [meson args...]
   ninja -C "$X11_ROOT/build/$n" install >"$X11_ROOT/build/$n.log" 2>&1 || { tail -40 "$X11_ROOT/build/$n.log"; exit 1; }
 }
 
-pkgs=("$@"); [ ${#pkgs[@]} = 0 ] && pkgs=(xorgproto xtrans libXau xcb-proto libxcb libX11 libxkbfile zlib libfontenc libXfont2 pixman libsha1 xkbcomp jpeg libXfixes libXrender libXinerama libXdmcp xbitmaps libXext libICE libSM libXt libXmu libXpm)
+pkgs=("$@"); [ ${#pkgs[@]} = 0 ] && pkgs=(xorgproto xtrans libXau xcb-proto libxcb libX11 libxkbfile zlib libfontenc libXfont2 pixman libsha1 xkbcomp libXScrnSaver jpeg libXfixes libXrender libXinerama libXdmcp xbitmaps libXext libICE libSM libXt libXmu libXpm)
 for p in "${pkgs[@]}"; do
   echo "== $p"
   case $p in
@@ -64,6 +64,7 @@ for p in "${pkgs[@]}"; do
     libXdmcp)  at libXdmcp-1.1.5 ;;
     libXfixes) at libXfixes-6.0.1 ;;
     jpeg)      at jpeg-9f ;;
+    libXScrnSaver) at libXScrnSaver-1.2.4 ;;
     xbitmaps)  at xbitmaps-1.1.3 ;;
     libXext)   at libXext-1.3.6 ;;
     libICE)    at libICE-1.1.1 ;;

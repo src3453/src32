@@ -100,3 +100,11 @@ stops at **ToolTalk (`lib/tt`, C++ with ONC RPC) and DtMmdb (C++)**: DtSvc, DtHe
 link against them. What is missing is a C++ runtime for src32 (libc++/libc++abi, exceptions) and libtirpc.
 Also missing: ksh93 (the session and login scripts), a host `bdftopcf`/`mkfontdir`/`sessreg`, and PAM
 (`dtlogin`). See `memory/2026-12-21-linux-cde.md`.
+
+### CDE status (update)
+
+`build-tirpc.sh` (libtirpc; `fetch.sh` also fetches the BSD `sys/queue.h`), `build-cde.sh` (configures and copies the
+tree: CDE needs an in-tree build) and `make-cde.sh [-C dir]` build ToolTalk, DtSvc, DtWidget, DtHelp, DtTerm... and
+`dtwm`, `dtsession`, `dtterm`, `dtfile`, `dtstyle`, `dtpad`, `dtcm`, `dtmail`, `dtcalc`, `dtaction` for src32. Not built:
+dtksh (ksh93 does not build with the host gcc), dtappbuilder (needs UIL), dtinfo, dtprintinfo, dtdocbook, dtlogin.
+Nothing of CDE has run in the guest yet.
