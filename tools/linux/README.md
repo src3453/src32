@@ -4,7 +4,7 @@ Linux 6.18 with `arch/src32` (MMU, big-endian, UP). The kernel tree is not in th
 
 - Needs an LLVM with the SRC32 target (branch `src32` of llvm-project) built on Linux/WSL, plus a `bin/clang.cfg` containing `--target=src32` (Kconfig probes clang without a target).
 - `build.sh` builds `init/` (a freestanding self test and shell) as the initramfs and the kernel `Image`.
-- `run.py IMAGE [--ram MIB] [--cpu scalar|cached|pipeline] [--input FRAME=TEXT]` boots it on `src32_testbench`; the serial output is printed.
+- `run.py IMAGE [--disk IMG ...] [--disk-out PATH] [--ram MIB] [--cpu scalar|cached|pipeline] [--input FRAME=TEXT]` boots it on `src32_testbench`; the serial output is printed.
 - `run.py IMAGE -i` talks to the shell over the PeC UART from your terminal (the testbench serves the UART with `--uart-tcp`, running at real time; Ctrl-] quits).
 - `test_boot.py` runs the self test (set `SRC32_LINUX_IMAGE`; skipped otherwise).
 
@@ -24,4 +24,6 @@ python run.py -i ~/linux-src32-build/arch/src32/boot/Image
 
 `test_busybox.py` boots the self-test image (`SRC32_LINUX_BB_IMAGE`). The musl port is static only (no `ldso` for src32, no `dlopen`), long double is 8 bytes, and the C library has no `fenv` or hardware-float math yet.
 
-Status: boots to the shell and passes the self test on the scalar, cached and pipeline CPUs. Not yet tried: the JIT, other RAM sizes, modules, a disk.
+Disk: `drivers/block/cpt32_idc.c` drives the PeC IDC by programmed I/O (`disk-controller@80041000`), one disk `idc<slot>` per present slot; ext2 mounts and writes back cleanly. `run.py --disk IMG` puts a copy of a raw image in IDC slot 0, 1, ... (HDD); `--disk-out` copies slot 0 back after the run. DMA and the completion interrupt are not used yet.
+
+Status: boots to the shell and passes the self test on the scalar, cached and pipeline CPUs. Not yet tried: the JIT, other RAM sizes, modules.
