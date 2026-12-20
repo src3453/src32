@@ -46,7 +46,7 @@ def main():
     parser.add_argument("--ram", type=int, default=64)
     parser.add_argument("--frames", type=int, default=1200)
     parser.add_argument("--input", action="append", default=[])
-    parser.add_argument("--cpu", default="jit-relaxed")
+    parser.add_argument("--cpu", default="pipeline")
     parser.add_argument("extra", nargs="*", help="more testbench options, after --")
     args = parser.parse_args()
     inputs = []

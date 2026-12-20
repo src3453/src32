@@ -35,7 +35,7 @@ typedef long long s64;
 #define SYS_execve 221
 #define SYS_mmap2 222
 #define SYS_mprotect 226
-#define SYS_wait4 260
+#define SYS_waitid 95
 #define SYS_clock_gettime64 403
 #define SYS_clock_nanosleep_time64 407
 

@@ -13,10 +13,23 @@ static void num(long v) { char b[12]; int i = 11; unsigned long u = v < 0 ? -(un
 static __attribute__((noreturn)) void exit_now(int code) { flush(); for (;;) sc1(SYS_exit_group, code); }
 
 static long fork_(void) { return sc5(SYS_clone, SIGCHLD, 0, 0, 0, 0); }
-static long wait_(long pid, int *status) { return sc4(SYS_wait4, pid, status, 0, 0); }
+/* wait4 does not exist here (32-bit time_t only), so use waitid and rebuild the wait4 status. */
+static long wait_(long pid, int *status) {
+  u32 si[32] = {0};
+  long r = sc5(SYS_waitid, pid < 0 ? 0 : 1, pid < 0 ? 0 : pid, si, 4 /* WEXITED */, 0);
+  if (r < 0) return r;
+  if (status) *status = si[2] == 1 ? (int)(si[5] << 8) : (int)si[5];
+  return si[3];
+}
 
 /* ---- self test ---- */
 static int failed;
+static void dbg(const char *tag, long v) {
+  char b[16]; int i = 15; unsigned long u = v < 0 ? -v : v; b[i] = 0;
+  do { b[--i] = '0' + u % 10; u /= 10; } while (u);
+  if (v < 0) b[--i] = '-';
+  put("  "); put(tag); put("="); put(b + i); put("\n");
+}
 static void check(const char *name, int ok) { put(ok ? "ok   " : "FAIL "); put(name); put("\n"); flush(); failed |= !ok; }
 
 static volatile int got_sig, got_code; static void *volatile got_addr;
@@ -55,6 +68,7 @@ static void test_fork(void) {
   int status = 0; long pid = fork_();
   if (pid == 0) { shared = 2; exit_now(shared == 2 ? 7 : 1); }
   long r = wait_(pid, &status);
+  dbg("r", r); dbg("pid", pid); dbg("status", status); dbg("shared", shared);
   check("fork, copy on write, wait", r == pid && status == 7 << 8 && shared == 1);
 }
 
@@ -135,6 +149,7 @@ static void test_preempt(void) {
   if (pid == 0) for (;;) __asm__ volatile("" : : : "memory");
   struct timespec64 t = {0, 30000000}; sc4(SYS_clock_nanosleep_time64, 1, 0, &t, 0);
   sc2(SYS_kill, pid, 9); wait_(pid, &status);
+  dbg("status", status);
   check("preemption of a busy process", status == 9);
 }
 
@@ -148,6 +163,7 @@ static void test_thread(void) {
   __asm__ volatile("SYSCALL 0\nBNE R1, R0, 1f\nST [%2], R30\nADDI R1, R0, 3\nADDI R8, R0, 93\nSYSCALL 0\n1:"
                    : "+r"(r1), "+r"(r8) : "r"(&clone_value), "r"(r2), "r"(r3), "r"(r4), "r"(r5) : "memory");
   wait_(r1, &status);
+  dbg("val", clone_value); dbg("status", status);
   check("clone with shared memory and TLS", clone_value == 0x1234 && status == 3 << 8);
 }
 
@@ -156,6 +172,7 @@ static void test_exec(void) {
   int status; long pid = fork_();
   if (pid == 0) { sc3(SYS_execve, "/init", self_argv, self_envp); exit_now(99); }
   wait_(pid, &status);
+  dbg("status", status);
   check("execve with arguments and environment", status == 42 << 8);
 }
 

@@ -4,9 +4,10 @@
 - 領域: Linux カーネル移植、tools/linux、LLVM SRC32 ターゲット
 
 ## 状態
-- Linux 6.18.69 を WSL `~/linux-src32`（branch src32、未コミットだった arch/src32 一式）に置いた。MMU あり（VCTL.SEN で S モードも仮想記憶）。
-- WSL ネイティブの LLVM（`~/llvm-src32`、branch src32 の `07340ca9f` 以降）で `cpt32_defconfig` → `vmlinux` → `Image` まで通った。
-- testbench（`--cpu pipeline`、RAM 64 MiB）で起動し、`Linux version ...` を出した。その直後 `mm/ioremap.c:23` の WARNING（`generic_ioremap_prot`）で、PC 0xC025C204 から先に進まず `program did not halt`。**/init の実行までは未到達**。tools/linux/init は未実行。
+- Linux 6.18.69 を WSL `~/linux-src32`（branch src32）に置いた。MMU あり（VCTL.SEN で S モードも仮想記憶）。
+- WSL ネイティブの LLVM で `cpt32_defconfig` → `Image`（initramfs 付き）まで通る。
+- testbench（RAM 64 MiB、scalar／cached／pipeline）で `/init` まで起動し、自己テスト（fork/COW、pipe、signal、mprotect、clone、execve など）が `SELF TEST PASSED`、シェルも動く。
+- 未確認: JIT の CPU、他の RAM サイズ、モジュール、ディスク。earlycon は ioremap が使えず WARNING になるので bootargs から外した。
 
 ## 落とし穴
 - Kconfig の compiler 検出は `clang --version` と `clang -E` を `--target` なしで呼ぶ。`<llvm>/bin/clang.cfg` に `--target=src32` を 1 行置くと通る。
@@ -15,6 +16,7 @@
 - generic entry には `asm/entry-common.h`、`on_thread_stack()`（asm/stacktrace.h）、`arch_syscall_is_vdso_sigreturn`、`HAVE_SYSCALL_TRACEPOINTS`、`PTRACE_SYSEMU*` が要る。mm には `asm-generic/mm_hooks.h`。
 - tools/linux/run.py の既定 CPU は非 JIT の `pipeline`（testbench が jit ビルドでないと `--cpu jit*` は panic する）。
 
+- `wait4` は 32-bit time のみの ABI には無い。init は `waitid`（95）で状態を組み立てる。ENOSYS（-38）を見たらまず syscall 表を疑う。
+
 ## 次にやること
-- ioremap WARNING の原因（`ioremap` の呼び出し元と `PCI_IOBASE`/`IOMEM` 範囲）を調べ、/init 到達まで進める。
-- init の SELF TEST を通し、tools/linux のテストと README を足す。
+- JIT での起動確認、earlycon 用の early ioremap、モジュール、ディスク、/proc と /sys の確認。
