@@ -1,6 +1,6 @@
 # SRC32 ELF psABI の草案（ネイティブ Linux 移植の前提）
 
-仕様は `doc/spec_ABI.md`（Revision 0.1、草案、未実装）。未決事項は §13。LLVM ターゲットで確かめるまで `e_flags` の版は 0。
+仕様は `doc/spec_ABI.md`（Revision 0.2、草案、未実装）。§13 の 8 項目は 2026-12-20 に利用者が草案の選択のまま進めると決めた（無印の `char` は符号なし、など）。LLVM ターゲットで確かめるまで `e_flags` の版は 0。
 
 - **既存の call ABI 1／2 とは別物**で、Foundation は変えない。64-bit の戻り値は psABI が R1 = 上位、call ABI 1／2 が R1 = 下位。アセンブリを移すときに間違えやすい。
 - `LDIH` は下位 16 bit を、`LDIL` は上位 16 bit を保つ。`%ha` の補正は要らないが、`LDIH` + `LD` のオフセットという 2 命令の形は使えない。

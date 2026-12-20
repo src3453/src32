@@ -1,6 +1,6 @@
 # SRC32 ELF psABI（草案）
 
-Revision 0.1 (2026-12-20)。状態: **草案、未実装**（[#242](https://github.com/src3453/src32/issues/242)）。番号と規約は、LLVM ターゲットで確かめて版を 1 にするまで変わりえます。未決事項は §13 にあります。
+Revision 0.2 (2026-12-20)。状態: **草案、未実装**（[#242](https://github.com/src3453/src32/issues/242)）。番号と規約は、LLVM ターゲットで確かめて版を 1 にするまで変わりえます。設計の選択と理由は §13 にあります。
 
 この文書は、SRC32 の **ELF** オブジェクト、実行ファイル、共有ライブラリの規約（processor-specific ABI）を定めます。LLVM／lld、libc、ネイティブの Linux カーネルが、これに従います。命令は [CPU 仕様](spec_CPU.md)、特権とトラップは [拡張 P](spec_CPU_priv.md)、ページは [拡張 V](spec_CPU_vm.md) が正です。
 
@@ -19,7 +19,7 @@ SRC32 には既に 2 つの call ABI があり、どちらも Foundation が使�
 - 64-bit の戻り値は、call ABI 1／2 では R1 = 下位、R2 = 上位です。psABI では **R1 = 上位、R2 = 下位**です（§4.4）。
 - call ABI 1／2 では R1–R27 がすべて caller-saved です。psABI では R21–R27 と R29 が callee-saved です。
 
-0.1 の範囲外: FDPIC、遅延束縛、IFUNC、TLS descriptor、リンカによる命令の短縮（relaxation）、[SRC32u](spec_CPU_u.md)（レジスタが 16 本）、[SRC64](spec_CPU_64.md)。
+0.2 の範囲外: FDPIC、遅延束縛、IFUNC、TLS descriptor、リンカによる命令の短縮（relaxation）、[SRC32u](spec_CPU_u.md)（レジスタが 16 本）、[SRC64](spec_CPU_64.md)。
 
 ### 1.1 必要な CPU
 
@@ -399,9 +399,11 @@ SYSCALL 0
 
 シグナルハンドラは R1 = 番号、R2 = `siginfo_t *`、R3 = `ucontext_t *`、R31 = `rt_sigreturn` を呼ぶ中継コードで始まります。モードは Normal、SP は 8 byte 整列です。中継コードは `SA_RESTORER` か vDSO が持ちます。
 
-## 13. 未決事項
+## 13. 設計の選択
 
-| # | 項目 | 草案の選択 | 理由と、別案 |
+0.2 で次のとおり決めました。「見直す条件」に当たるものは、版を 1 にする前に限って変えられます。
+
+| # | 項目 | 決定 | 理由と、見直す条件 |
 |---:|---|---|---|
 | 1 | 無印の `char` | 符号なし | `LDB` はゼロ拡張だけで、符号拡張には余分なシフトが要る。ただし `tools/llvm-src32` は符号ありなので、既存の C を共有すると挙動が変わりうる |
 | 2 | callee-saved の数 | 7 本 + FP | 既存の規約と同じ。RISC-V は 12 本。LLVM ターゲットができたら、コードサイズを測って決める |
