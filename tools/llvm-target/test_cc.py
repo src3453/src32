@@ -97,9 +97,9 @@ class Program:
                 return value
         raise KeyError(name)
 
-    def run(self, cpu="pipeline"):
+    def run(self, cpu="pipeline", frames=3):
         status = self.symbol("status")
-        args = [TESTBENCH, str(self.bin), "--cpu", cpu, "--frames", "3", "--skip-render-checks"]
+        args = [TESTBENCH, str(self.bin), "--cpu", cpu, "--frames", str(frames), "--skip-render-checks"]
         for i in range(4):
             args += ["--expect-final-mem-u8", f"{status + i}=0"]
         proc = subprocess.run(args, capture_output=True, text=True, cwd=self.dir)
@@ -233,9 +233,9 @@ class Compiler(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
 
-    def check(self, source, opt="-O1", cpu="pipeline", **kw):
+    def check(self, source, opt="-O1", cpu="pipeline", frames=3, **kw):
         prog = Program(self, source, opt=opt, **kw)
-        fail = prog.run(cpu)
+        fail = prog.run(cpu, frames)
         self.assertIsNone(fail, fail)
         return prog
 

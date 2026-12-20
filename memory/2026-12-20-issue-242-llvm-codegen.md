@@ -37,3 +37,8 @@ llvm-project の `src32` ブランチ。整数コード生成、呼び出し規�
 - DWARF は CIE（`code_alignment_factor` 2、戻り番地の列 31）が元からあり、足りなかったのはプロローグの `.cfi_def_cfa_offset`／`.cfi_offset` と、`object::resolveRelocation` への SRC32 の登録（`llvm-dwarfdump` が "failed to compute relocation" を出す）。リンカスクリプトに `.eh_frame` を書かないと、孤児セクションが 0 番地に置かれ、フラットなバイナリの先頭が `_start` でなくなる。
 - PIC: `PseudoLAGOTOFF` は `rd` を GOT のレジスタと別にしないと壊れる（`@earlyclobber $rd`）。GOT のレジスタは `LowerFormalArguments` で入口ブロックの先頭に疑似命令を置いて作る。ジャンプテーブルは絶対アドレスなので PIC では無効にする。動的な再配置（`R_SRC32_RELATIVE`）がないので、静的リンクした PIC しか実行できない。
 - TLS: `getTargetGlobalAddress` は TLS の変数には `TargetGlobalTLSAddress` を作るので、`Pat` は `tglobaltlsaddr`。**`ld.lld --oformat=binary` は `.tbss` を落として TLS のオフセットを変える**。`ld.lld` で作った ELF から `llvm-objcopy -O binary` で平らにする（テストは最初これで 1 時間はまった）。
+
+## 実コード検証（`test_realcode.py`）
+- `foundation/lib/crypt`（SHA-256、HMAC、HKDF、ChaCha20-Poly1305、X25519）、`rle`、`lzma`（SDK のデコーダとエンコーダ）を -O0/-O1/-O2/-O3/-Os でビルドし、ホストの Python（hashlib、hmac、cryptography、lzma）が作った答えと実行結果を突き合わせた。コンパイラの不具合は見つからなかった（X25519 は 64 bit 乗算・桁上げを大量に使う）。
+- `foundation/lib/{cc/libc,gl,stb,...}` と chibicc、PikaPython は -O0〜-O3 でクラッシュなくコンパイルできる（stb などは math.h の宣言がないだけ）。
+- 落とし穴はテスト側にあった: `cpt_lzma_*` の `work` は 8 byte 整列が必要（`__attribute__((aligned(8)))`）、エンコーダは辞書 4 KiB でも作業領域が約 900 KB 要る。実行に数百フレームかかるので `Program.run(frames=)` を足した。
