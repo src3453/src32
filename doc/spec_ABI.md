@@ -1,6 +1,6 @@
 # SRC32 ELF psABI（草案）
 
-Revision 0.2 (2026-12-20)。状態: **草案、未実装**（[#242](https://github.com/src3453/src32/issues/242)）。番号と規約は、LLVM ターゲットで確かめて版を 1 にするまで変わりえます。設計の選択と理由は §13 にあります。
+Revision 0.2 (2026-12-20)。状態: **草案。アセンブラ・逆アセンブラ・ELF 出力は LLVM で実装済み、コード生成とリンカは未実装**（[#242](https://github.com/src3453/src32/issues/242)）。番号と規約は、LLVM ターゲットで確かめて版を 1 にするまで変わりえます。設計の選択と理由は §13 にあります。
 
 この文書は、SRC32 の **ELF** オブジェクト、実行ファイル、共有ライブラリの規約（processor-specific ABI）を定めます。LLVM／lld、libc、ネイティブの Linux カーネルが、これに従います。命令は [CPU 仕様](spec_CPU.md)、特権とトラップは [拡張 P](spec_CPU_priv.md)、ページは [拡張 V](spec_CPU_vm.md) が正です。
 

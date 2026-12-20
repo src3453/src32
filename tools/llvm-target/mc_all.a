@@ -1,0 +1,95 @@
+; Every instruction form of doc/spec_CPU.md, assembled by both asm.py and
+; llvm-mc (the SRC32 target). The two outputs must be identical.
+start:
+    NOP
+    ADD R1, R2, R3
+    SUB R4, R5, R6
+    SLT R7, R8, R9
+    SLTU R10, R11, R12
+    AND R13, R14, R15
+    OR R16, R17, R18
+    XOR R19, R20, R21
+    SLL R22, R23, R24
+    SRL R25, R26, R27
+    SLA R28, R29, R30
+    SRA R31, R1, R2
+    MUL R3, R4, R5
+    DIV R6, R7, R8
+    MOD R9, R10, R11
+    MULH R12, R13, R14
+    DIVU R15, R16, R17
+    ADDI R1, R2, -4
+    ADDI R3, R4, 32767
+    ADDI R3, R4, -32768
+    LD R1, [R2 + 16]
+    LD R1, [R2 - 8]
+    LDB R3, [R4 + 0]
+    LDH R5, [R6 + 2]
+    ST [R4 + 8], R3
+    ST R3, [R4 - 8]
+    STB [R7 + 1], R8
+    STH [R9 + 2], R10
+    BEQ R1, R2, start
+    BNE R3, R4, fwd
+    JMP start
+    JAL fwd
+    JR R31
+    JALR R5
+    LDIH R5, 0x1234
+    LDIL R5, 0x5678
+    LDIL R6, 0xFFFF
+    LDIH R6, -1
+fwd:
+    CPUID
+    HALT
+    WAIT
+    IRET
+    SYSCALL 0
+    SYSCALL 5, 3
+    MFSR R1, STATUS
+    MFSR R2, EPC
+    MFSR R3, CAUSE
+    MTSR STATUS, R4
+    MTSR USP, R5
+    MFSR R6, PTBR
+    MTSR RGN3_FLAGS, R7
+    DIS 3
+    FADD R1, R2, R3
+    FSUB R1, R2, R3
+    FMUL R1, R2, R3
+    FDIV R1, R2, R3
+    FABS R1, R2
+    FNEG R1, R2
+    FSQRT R1, R2
+    FFTS R1, R2
+    FSTF R1, R2
+    FFTU R1, R2
+    FUTF R1, R2
+    FEQ R1, R2, R3
+    FLT R1, R2, R3
+    FLE R1, R2, R3
+    FMAD R1, R2, R3, R4
+    FMAX R1, R2, R3
+    FMIN R1, R2, R3
+    CAS R1, [R2], R3, R4
+    ASWAP R1, [R2], R3
+    AADD R1, [R2], R3
+    FENCE
+    JMPS shortcode
+    JALS shortcode
+    JRS R5
+    JALRS R6
+shortcode:
+    S.MOV R1, R2
+    S.ADD R1, R2, R3
+    S.ADDI R4, -5
+    S.ADDI R4, 100
+    S.LD R5, R6
+    S.ST R7, R8
+    S.BZ R1, shortcode
+    S.BNZ R14, shortcode
+    S.JR R31
+    S.JAL shortcode
+    S.LDI R9, 200
+    S.MOV R31, R0
+    S.RET
