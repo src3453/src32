@@ -5,7 +5,7 @@ metadata:
   type: project
 ---
 
-**状態: VPU の `/dev/vpu` と Linux 版 libgl は実装済み・検証済み、SGC は設計のみ。** 実装メモは末尾の「実装した VPU ドライバ」。
+**状態: VPU の `/dev/vpu` と Linux 版 libgl は実装済み・検証済み、SGC（`/dev/sgc`、libsgc）も実装・検証済み（末尾の「SGC」）。** 実装メモは末尾の「実装した VPU ドライバ」。
 
 ## 事実
 - VPU は MMIO 0x80030000（ID/STATUS/CONTROL/FIFO_DATA 0x2C、IRQ_ENABLE あり）、SGC は 0x80010000（FIFO_DATA 0x20、FIFO 256 語、IRQ なし）。どちらも VRAM（VDP と共有）を直接指す。**VPU の頂点・テクスチャは CPU がヒープへ書いた VRAM 上のデータ**で、VRAM は VDP の ioremap 領域（fb ドライバとレジスタ／VRAM の領域を分けて持っている。[[linux-vdp-fb]]）。
@@ -49,3 +49,11 @@ metadata:
 - **libgl のソースは 1 行も変えていない。** 設計メモの「libgl.a にして `fnd_vpu_*` を差し替える」より簡単な線があった: libgl が触る libfnd は `fnd_call`（`<foundation/vpu.h>` の inline はすべてこれ経由）、`fnd_file_open`/`fnd_close`、`fnd_mem_alloc/free`、`fnd_console` だけ。`shim/foundation/fnd.h` で本物の `fnd.h` を隠し（`api.h`・`ipc.h`・`errors.h` は定数だけなので本物を使う）、`fnd_linux.c` が `fnd_call` の op（`ST_WRITE`、`WRITE_PART`、`GET_STATUS`、`WAIT_IDLE`、`FLIP`、`SET_RECT`、`GET_INFO`、`HEAP_WRITE` ほか）を write／ioctl／ヒープ mmap へ写す。WAL の float ABI の inline 層（`fgl_*`）もそのまま静的リンクで通る。
 - **検証**: `gldemo`（`foundation/bin/gldemo.c` をビルド時にコピーして shim の `cmd.h` で本物の `cmd.h` より優先させる。`#include "cmd.h"` は同じディレクトリを先に探すため、コピーしないと shim が効かない）の `-t`（固定機能: 表示リスト、深度、ブレンド、アルファテスト、頂点配列テクスチャ、線・点、ライト付き立方体）と `-s`（GLSL ES）が `gldemo: ok`（GL エラー 0、デバイスエラー 0）で、`--dump-framebuffer` の画素が `foundation/tests/gl/test_gl.py` と同じ検査（`check_picture.py`）を通った。RAM 64 MiB、pipeline CPU、VRAM 8 MiB。
 - **まだ**: VSync 待ち（`/dev/fb0` を開くと VDP のモードを奪うので `fnd_file_open` は NOT_FOUND を返す。fb ドライバに VSync の ioctl か割り込み待ちを足す）、`FNDGL_HIGH`（640x480）、`FNDGL_DITHER`、回転する立方体のループ（対話モード）の実機確認、scalar／cached CPU、`FND_E_WOULD_BLOCK` の意味（Linux の write は FIFO が満ちるとブロックして待つので、Foundation の `fnd_vpu_submit` の再試行は起きない）。
+
+## SGC（`drivers/misc/cpt32-sgc.c`）と共有の土台
+- **ドライバ**: Foundation の `kernel/sgc.c` をほぼ 1 対 1 で移した。`/dev/sgc`（misc、単一 open）。write は FIFO の空きを待つ（O_NONBLOCK なら EAGAIN／部分書き込み）。ioctl はスプライト（`SPRITE_INIT`/`SAT_WRITE`/`PATTERN_WRITE`、SAT のパターン番地は範囲検査してパターン領域の基点を足す）、解像度、二重バッファ、flip、INDEX8、オフスクリーン target（ウィンドウ pool 0x240000〜0x3FFFFF だけ）、clip、pool 書き込み、**CLUT 書き込み（`SET_CLUT`、VRAM 0x12C00）**。Foundation では fb 側の仕事だった CLUT を、Linux では SGC に持たせた。
+- **X サーバー向け**: `mmap` でウィンドウ pool を直接マップできる（INDEX8 の面やグリフアトラスを CPU で書き、FIFO の BLIT/矩形/線/三角形/楕円/グリフと、`SET_TARGET` でウィンドウごとの面へ描く）。DMAC の BitBlt（BMC）は未接続。X の 2D アクセラレーションはこの `/dev/sgc` が土台（fbdev 系 DDX から SGC コマンドへ写す設計は未着手）。3D は Mesa が載らないので libgl 直結で、標準の DRI/GLX にはつながらない。
+- **共有**: `cpt32-vdp.c` が VDP のグラフィックスモード切り替えを参照カウントで管理（`cpt32_vdp_acquire/release`）。VPU と SGC を同時に open しても復元順が壊れない。fb ドライバはまだ自前（fb との同時 open は不可のまま）。`tools/linux/fnd/`（`fnd_linux.c` と `shim/foundation/{fnd,sys}.h`）を libgl と libsgc で共有。`/dev/fb0` は read 専用 open が NOT_FOUND（libgl が VSync を待たない）、write open は libsgc の `cpt_sgc_display_init` 用の代役（320x240 INDEX8 と報告し、CLUT を `/dev/sgc` に書く）。
+- **検証**: `tools/linux/sgc/sgctest.c`（pipeline、PASSED）。raw 部（二重 open EBUSY、status の ID、pool mmap と POOL_WRITE の書き戻し、pool 外の書き込み拒否、4 の倍数でない write 拒否、RGBA 面での SET_TARGET 拒否）と libsgc 部（CLUT、スプライト、矩形・線・三角形・塗り楕円・グリフ、flush、デバイスエラーなし）。`--dump-framebuffer` の画素が `sgc/check_picture.py` と一致。VPU の共有ヘルパー化後も `gldemo -t` が通る。
+- **落とし穴**: ① FIFO 描画は **スプライトより手前**（仕様 §5）。SCREEN_FILL でスプライトが隠れる。② `tools/linux/build.sh` は `.config` があれば defconfig を再実行しない。defconfig に CONFIG を足したら `make cpt32_defconfig` を手で。③ Windows の Python でテキストを書くと CRLF になり、WSL のシェルスクリプトが壊れる（`newline=''` で読み書きするか sed で直す）。
+- **未実施**: INDEX8 面・オフスクリーン target・BLIT・flip・640x480 の実描画、DMAC BitBlt、IRQ、scalar/cached CPU。
