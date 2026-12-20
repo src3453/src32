@@ -1,0 +1,36 @@
+---
+name: linux-vpu-sgc-design
+description: SRC32 Linux の VPU/SGC ドライバ方針（DRM か専用 misc か）と、Foundation の libgl を Linux で再利用する案。未実装の設計メモ
+metadata:
+  type: project
+---
+
+**状態: 設計のみ（コードなし）。** 調査した事実と推奨案を残す。
+
+## 事実
+- VPU は MMIO 0x80030000（ID/STATUS/CONTROL/FIFO_DATA 0x2C、IRQ_ENABLE あり）、SGC は 0x80010000（FIFO_DATA 0x20、FIFO 256 語、IRQ なし）。どちらも VRAM（VDP と共有）を直接指す。**VPU の頂点・テクスチャは CPU がヒープへ書いた VRAM 上のデータ**で、VRAM は VDP の ioremap 領域（fb ドライバとレジスタ／VRAM の領域を分けて持っている。[[linux-vdp-fb]]）。
+- Foundation の `/dev/vpu` はカーネルが検査してから FIFO へ流す（番地を VRAM offset に直す、ヒープ範囲チェック、OUTPUT_GP/RESOLUTION/ターゲットはドライバ専有）。**libgl はデバイスに `fnd_vpu_*` の約 9 関数でしか触れない**（`submit` `upload` `wait_idle` `heap_write` `set_rect` `set_resolution` `set_double_buffer` `flip` `get_info` `get_status`）。GL の状態・行列・VSI 生成・GLSL コンパイラ（`glsl*.c` は libc/OS 非依存でホスト C コンパイラでもテスト済み）は純 C。
+- libsgc（`foundation/lib/sgc`）は `/dev/sgc` と `/dev/fb0` に `fnd_sgc_submit`／`fnd_fb_clut_write` で書く 229 行の FIFO フィーダ。
+
+## 方針（推奨）
+1. **ドライバは DRM ではなく、まず 1 つの misc/char デバイス群**（`/dev/vpu`、`/dev/sgc`）にし、Foundation の `/dev/vpu`／`/dev/sgc` の ioctl と検査規則（spec_Foundation_API §9.9）をほぼそのまま移す。DRM/KMS＋Mesa は VSIv1/2 のシェーダ ISA へ NIR バックエンドを書く話になり、コストが桁違い。libgl が既にあるので不要。
+2. 検査はカーネルに残す（ユーザーから FIFO へ素通しにしない）。ヒープは VDP の VRAM 領域のうち Foundation と同じ `[0xA00000, 末尾)`／`[0x180000,0x200000)` を `reserved-memory` 相当で VDP fb/PCG と衝突しないよう DT に書く。VRAM は `mmap` できるようにし、`VPU_HEAP_WRITE` の代わりにユーザー空間が直接ヒープへ書ける形も検討（テクスチャの転送が速くなる。ただしバス待ちがあるのでワード単位）。
+3. **表示面の所有者は 1 つに決める**: fb（320x240 RGB555 ビットマップ）と VPU（RGBA8888、DISPLAY_BASE）と SGC（面）は VDP の GP を取り合う。fb と同じく「open 中だけ GP とモードを借り、最後の close で戻す」を踏襲し、VPU/SGC は GP を `OUTPUT_GP` で分ける（PCG コンソールは GP の下に残る）。
+4. **IRQ**: VPU は IRQ_ENABLE があるので DONE で wait_idle を割り込み化（`wait_event`）。SGC は IRQ なし（実行は FIFO の最後の語で即完了）なので busy は見ない。VSync は IRQ0 を `FB_WAIT_VSYNC`／flip 待ちに使う（fb 側に未実装）。
+5. FIFO への書き込みは DMAC に任せられる（VPU 仕様 §6.2、DMAC は固定宛先。[[linux-dmac-dmaengine]] の slave 経路を VPU FIFO_DATA 宛先に拡張）。ただし 4096 語の FIFO を PIO で埋めるのと DMA の割り込みオーバーヘッドは、IDC の経験（bounce は逆効果）から**測ってから**決める。最初は PIO。
+
+## libgl の再利用（推奨: 移植層を差し込む）
+- libgl を WAL ではなく **musl 向けの静的ライブラリ `libgl.a`** として `--wax4`/`--import-wal` なしで再ビルドし、`fnd_vpu_*` を実装する薄い `fnd_vpu_linux.c`（ioctl/mmap/poll）に差し替える。musl は静的のみなので WAL の動的リンクは不要。
+- 先に直す必要がある点: ① `fgl_context` が `fnd_handle`、`FND_FOREVER`、`fnd_call(fnd_console())` に依存（`fndgl.c` のコンソール画面モード切り替えは Linux では fb/VT の仕事なので除く）。② `<GL/gl.h>` の float を bit 列で渡す inline 層は WAL ABI の制約なので、静的ライブラリなら通常の `float` 引数に戻せる（`fgl_*` export の二重化をやめられる）。③ big-endian の確認（VPU の頂点は F32、コマンド語は big-endian で SRC32 そのまま。ホストで通るテストは保証にならない）。
+- ビルドは `tools/linux/musl/src32-cc` に libgl のソース一覧を足すだけ。GLSL コンパイラはスタック 32 KiB と最大約 2.25 MiB のヒープ（malloc）を使うので、Linux では素直に malloc に置き換える。
+- 検証: `foundation/tests/gl` を Linux 用に写すのではなく、`gldemo` 相当の小さな C を `init/` に足し、`--dump-framebuffer`（VPU 面）で画素比較する。Foundation で同じ画像が出ることを期待値にする。
+
+## 順序
+1. DT に vpu/sgc ノードと VRAM ヒープ、`cpt32-vpu.c` で `STATUS` 読み取り＋`SOFT_RESET`＋ ioctl の `SUBMIT`／`WAIT_IDLE`／`INFO`。
+2. ヒープ `mmap` と v2 コマンドの検査（Foundation の検査コードを移植）。
+3. `fnd_vpu_linux.c` ＋ libgl.a、`gldemo`。
+4. SGC は fb と同じ get/put の `/dev/sgc`（FIFO write のみ）＋ libsgc を同様に静的ライブラリ化。SGC 単体は 229 行なので最初でも良い。
+5. IRQ と DMA は計測後。
+
+## 未確認
+- 実機のコヒーレンシ（CPU がヒープへ書いた後に VPU が読む順序。L1 は write-through か）、fb/VPU/SGC の GP 競合の実機挙動、Linux 側の VRAM 領域を `ioremap_wc` 相当にできるか。
