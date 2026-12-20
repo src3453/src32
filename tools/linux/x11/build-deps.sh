@@ -13,7 +13,7 @@ cd "$X11_ROOT/src"
 at() { # name [configure args...]
   local n=$1; shift
   rm -rf "$X11_ROOT/build/$n"; mkdir -p "$X11_ROOT/build/$n"; cd "$X11_ROOT/build/$n"
-  CC="$SRC32_CC" AR="$LLVM_BIN/llvm-ar" RANLIB="$LLVM_BIN/llvm-ranlib" STRIP="$LLVM_BIN/llvm-strip" \
+  CC="$SRC32_CC" AR="$LLVM_BIN/llvm-ar" RANLIB="$here_x11/ranlib" STRIP="$LLVM_BIN/llvm-strip" \
   CFLAGS="-O2 -w -I$PREFIX/include -I$KHDR" LDFLAGS="-L$PREFIX/lib" \
   CC_FOR_BUILD=gcc CFLAGS_FOR_BUILD=-O1 \
   "$X11_ROOT/src/$n/configure" --build=x86_64-pc-linux-gnu --host=armeb-unknown-linux-musl \
@@ -32,7 +32,7 @@ mes() { # name [meson args...]
   ninja -C "$X11_ROOT/build/$n" install >"$X11_ROOT/build/$n.log" 2>&1 || { tail -40 "$X11_ROOT/build/$n.log"; exit 1; }
 }
 
-pkgs=("$@"); [ ${#pkgs[@]} = 0 ] && pkgs=(xorgproto xtrans libXau xcb-proto libxcb libX11 libxkbfile libfontenc zlib libXfont2 pixman)
+pkgs=("$@"); [ ${#pkgs[@]} = 0 ] && pkgs=(xorgproto xtrans libXau xcb-proto libxcb libX11 libxkbfile zlib libfontenc libXfont2 pixman libsha1 xkbcomp)
 for p in "${pkgs[@]}"; do
   echo "== $p"
   case $p in
@@ -41,17 +41,24 @@ for p in "${pkgs[@]}"; do
     libXau)    at libXau-1.0.11 ;;
     xcb-proto) at xcb-proto-1.17.0 ;;
     libxcb)    at libxcb-1.17.0 --disable-devel-docs --without-doxygen ;;
-    libX11)    at libX11-1.8.10 --disable-xf86bigfont --disable-malloc0returnsnull --disable-loadable-i18n --disable-xkb ;;
+    libX11)    at libX11-1.8.10 --disable-xf86bigfont --disable-malloc0returnsnull --disable-loadable-i18n ;;
     libxkbfile) at libxkbfile-1.1.3 ;;
     libfontenc) at libfontenc-1.1.8 ;;
     zlib)      # not autotools: its own configure
       rm -rf "$X11_ROOT/build/zlib"; cp -r "$X11_ROOT/src/zlib-1.3.1" "$X11_ROOT/build/zlib"; cd "$X11_ROOT/build/zlib"
-      CC="$SRC32_CC" AR="$LLVM_BIN/llvm-ar" RANLIB="$LLVM_BIN/llvm-ranlib" CFLAGS="-O2 -w" ./configure --prefix="$PREFIX" --static >/dev/null
+      CC="$SRC32_CC" AR="$LLVM_BIN/llvm-ar" RANLIB="$here_x11/ranlib" CFLAGS="-O2 -w" ./configure --prefix="$PREFIX" --static >/dev/null
       make -j4 libz.a >/dev/null && make install >/dev/null; cd "$X11_ROOT/src" ;;
-    libXfont2) at libXfont2-2.0.7 --disable-freetype --disable-bzip2 --disable-fc --disable-builtins --disable-pcfformat-bdf 2>/dev/null || at libXfont2-2.0.7 --disable-freetype ;;
+    libXfont2) at libXfont2-2.0.7 --disable-freetype --without-bzip2 ;;
+    xkbcomp)   at xkbcomp-1.4.7 LIBS="-lxcb -lXau" ;;
+    libsha1)   # a tiny SHA-1 for xorg-server (os/xsha1.c); there is none in musl
+      mkdir -p "$PREFIX/include" "$PREFIX/lib/pkgconfig"
+      "$SRC32_CC" -O2 -c "$here_x11/libsha1/sha1.c" -o "$X11_ROOT/build/sha1.o"
+      "$LLVM_BIN/llvm-ar" rcs "$PREFIX/lib/libsha1.a" "$X11_ROOT/build/sha1.o"
+      cp "$here_x11/libsha1/libsha1.h" "$PREFIX/include/"
+      printf 'Name: libsha1\nDescription: SHA-1\nVersion: 1.0\nLibs: -L%s/lib -lsha1\nCflags: -I%s/include\n' "$PREFIX" "$PREFIX" > "$PREFIX/lib/pkgconfig/libsha1.pc" ;;
     pixman)    mes pixman-0.43.4 -Dtests=disabled -Ddemos=disabled -Dgtk=disabled -Dlibpng=disabled -Dopenmp=disabled \
                  -Dmmx=disabled -Dsse2=disabled -Dssse3=disabled -Dvmx=disabled -Darm-simd=disabled -Dneon=disabled \
-                 -Da64-neon=disabled -Dmips-dspr2=disabled -Dloongson-mmi=disabled -Drvv=disabled -Dgnu-inline-asm=disabled \
+                 -Da64-neon=disabled -Dmips-dspr2=disabled -Dloongson-mmi=disabled -Dgnu-inline-asm=disabled \
                  -Dtimers=false -Dgnuplot=false ;;
     *) echo "unknown package $p" >&2; exit 1 ;;
   esac

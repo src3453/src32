@@ -7,6 +7,7 @@ export PREFIX=$X11_ROOT/prefix
 export LLVM_BIN=${LLVM_BIN:-$HOME/llvm-src32-build/bin}
 export SYSROOT=${SYSROOT:-$HOME/musl-src32-build/sysroot}
 export KHDR=${KHDR:-$HOME/linux-src32-build/usr/include}
+export RANLIB_BIN=$here_x11/ranlib
 export SRC32_CC=$here_x11/../musl/src32-cc
 export PATH=$X11_ROOT/tools:$X11_ROOT/host/bin:$PATH
 export MESON="python3 $X11_ROOT/tools/meson-1.6.1/meson.py"
@@ -23,7 +24,7 @@ write_cross_file() {
 c = ['$SRC32_CC']
 ar = '$LLVM_BIN/llvm-ar'
 strip = '$LLVM_BIN/llvm-strip'
-ranlib = '$LLVM_BIN/llvm-ranlib'
+ranlib = '$here_x11/ranlib'
 pkg-config = '$PKG_CONFIG'
 
 [host_machine]
@@ -37,6 +38,7 @@ c_args = ['-O2', '-w', '-I$PREFIX/include', '-I$KHDR']
 c_link_args = ['-L$PREFIX/lib']
 default_library = 'static'
 prefer_static = true
+b_staticpic = false
 
 [properties]
 needs_exe_wrapper = true

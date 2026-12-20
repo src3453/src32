@@ -17,7 +17,11 @@ done
 
 if [ $link = 0 ]; then
   # This clang does not know the OS: define what <linux> programs test for.
-  exec "$LLVM_BIN/clang" --target=src32 -mcpu=cpt32 -fno-pic -fno-pie -nostdinc \
+  # The SRC32 backend has no libcall for these (it dies with "unsupported library
+  # call operation"): call musl's libm instead of letting clang make them nodes.
+  nb=()
+  for f in floor ceil rint nearbyint round trunc fmax fmin; do nb+=("-fno-builtin-$f" "-fno-builtin-${f}f"); done
+  exec "$LLVM_BIN/clang" --target=src32 -mcpu=cpt32 -fno-pic -fno-pie -nostdinc "${nb[@]}" \
     -D__linux__=1 -D__linux=1 -D__gnu_linux__=1 -D__unix__=1 -D__unix=1 \
     -isystem "$SYSROOT/include" -Wno-unused-command-line-argument "$@"
 fi
@@ -53,7 +57,8 @@ if [ ${#srcs[@]} -gt 0 ]; then
 fi
 if [ $reloc = 1 ]; then   # BusyBox's LD is "$CC -nostdlib": a partial link
   "$LLVM_BIN/ld.lld" -m elf32src32 -r -o "$out" "${args[@]}"
+  exit $?
 fi
-exec "$LLVM_BIN/ld.lld" -m elf32src32 -static -e _start -o "$out" \
+"$LLVM_BIN/ld.lld" -m elf32src32 -static -e _start -o "$out" \
   "$SYSROOT/lib/crt1.o" "$SYSROOT/lib/crti.o" "${args[@]}" -L"$SYSROOT/lib" \
   --start-group -lc "$SYSROOT/lib/libclang_rt.builtins.a" --end-group "$SYSROOT/lib/crtn.o"
