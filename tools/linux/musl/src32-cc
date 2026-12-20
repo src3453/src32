@@ -1,0 +1,43 @@
+#!/bin/bash
+# A cc for SRC32 Linux with the musl built by build-musl.sh: compiles with the
+# SRC32 clang and links with ld.lld (the clang driver would call gcc to link).
+#   SYSROOT   $OUT/sysroot of build-musl.sh              (default ~/musl-src32-build/sysroot)
+#   LLVM_BIN  directory of clang and ld.lld              (default ~/llvm-src32-build/bin)
+SYSROOT=${SYSROOT:-$HOME/musl-src32-build/sysroot}
+LLVM_BIN=${LLVM_BIN:-$HOME/llvm-src32-build/bin}
+
+link=1
+reloc=0
+for a in "$@"; do
+  case $a in
+    -c|-S|-E|-M|-MM|-dM|-v|--version|-print-*|-dumpmachine) link=0 ;;
+    -r|-Wl,-r) reloc=1 ;;
+  esac
+done
+
+if [ $link = 0 ]; then
+  # This clang does not know the OS: define what <linux> programs test for.
+  exec "$LLVM_BIN/clang" --target=src32 -mcpu=cpt32 -fno-pic -fno-pie -nostdinc \
+    -D__linux__=1 -D__linux=1 -D__gnu_linux__=1 -D__unix__=1 -D__unix=1 \
+    -isystem "$SYSROOT/include" -Wno-unused-command-line-argument "$@"
+fi
+
+out=a.out
+args=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    -o) out=$2; shift ;;
+    -Wl,*) IFS=, read -ra w <<<"${1#-Wl,}"; args+=("${w[@]}") ;;
+    -r) ;;
+    -l*|-L*|*.o|*.a|*.lo) args+=("$1") ;;
+    -isystem|-include|-I|-D|-x|-MF|-MT|-MQ) shift ;;
+    *) ;;   # compiler options that make no sense to the linker
+  esac
+  shift
+done
+if [ $reloc = 1 ]; then   # BusyBox's LD is "$CC -nostdlib": a partial link
+  exec "$LLVM_BIN/ld.lld" -m elf32src32 -r -o "$out" "${args[@]}"
+fi
+exec "$LLVM_BIN/ld.lld" -m elf32src32 -static -e _start -o "$out" \
+  "$SYSROOT/lib/crt1.o" "$SYSROOT/lib/crti.o" "${args[@]}" -L"$SYSROOT/lib" \
+  --start-group -lc "$SYSROOT/lib/libclang_rt.builtins.a" --end-group "$SYSROOT/lib/crtn.o"

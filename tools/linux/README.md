@@ -12,4 +12,16 @@ Layout: RAM at physical 0 mapped at 0xC0000000, user space below 0x80000000, ABI
 
 Terminal on the PCG and the PeC keyboard: `drivers/video/console/cpt32con.c` (a VT console on PCG SCREEN_MODE 1, 80x30, built-in 8x8 font, the RGB222 CLUT as it is; `display@80000000` in the DTS) and `drivers/input/keyboard/cpt32_keys.c` (the PeC event FIFO, USB HID usage to key code; `input@80040030`). The UART no longer discards the FIFO's events when `KEYBOARD_CPT32` is built in. The self-test init answers on both the serial console and `/dev/tty0` (the PCG; keys go to tty1). The kernel log is on both; `/dev/console` stays the UART.
 
+BusyBox (musl libc): `musl/` holds the musl port (`overlay/arch/src32`, the asm in `overlay/src/*/src32`), the scripts that build musl and a static BusyBox 1.36.1 with this clang, and a root file system with BusyBox as init.
+
+```sh
+MUSL_SRC=~/musl-1.2.6 musl/build-musl.sh                  # $OUT/sysroot: libc.a, crt*.o, headers, libclang_rt.builtins.a
+BUSYBOX_SRC=~/busybox-1.36.1 musl/build-busybox.sh        # ~/busybox-src32-build/busybox
+musl/make-rootfs.sh                                       # + SELFTEST=musl/selftest.sh to run it at boot
+ROOTFS_LIST=~/busybox-src32-build/rootfs.list ./build.sh  # kernel Image with that initramfs
+python run.py -i ~/linux-src32-build/arch/src32/boot/Image
+```
+
+`test_busybox.py` boots the self-test image (`SRC32_LINUX_BB_IMAGE`). The musl port is static only (no `ldso` for src32, no `dlopen`), long double is 8 bytes, and the C library has no `fenv` or hardware-float math yet.
+
 Status: boots to the shell and passes the self test on the scalar, cached and pipeline CPUs. Not yet tried: the JIT, other RAM sizes, modules, a disk.

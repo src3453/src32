@@ -1,0 +1,30 @@
+#!/bin/sh
+# Run by /etc/rc.sh; every line it prints starts with BBTEST so that
+# test_busybox.py can pick it out of the kernel log.
+t() { echo "BBTEST $*"; }
+t version: $(busybox | head -1)
+t echo: $(echo hello world)
+t expr: $(expr 6 \* 7)
+t arith: $((1234567 * 89 % 1000))
+t printf: $(printf '%05d|%x|%s|%5.2f' 42 255 str 3.14159)
+t pipe: $(echo abc | tr a-z A-Z)
+t sed: $(echo foo | sed 's/o/0/g')
+t awk: $(echo 3 4 | awk '{ print $1 * $2, $1 / $2 }')
+t sort: $(printf 'b\nc\na\n' | sort | tr '\n' ' ')
+t wc: $(printf 'a b\nc\n' | wc -l -w | tr -s ' ')
+t grep: $(printf 'x1\ny2\nx3\n' | grep -c x)
+t md5: $(echo -n abc | md5sum)
+t sha256: $(echo -n abc | sha256sum)
+t basename: $(basename /a/b/c.txt .txt) $(dirname /a/b/c.txt)
+t seq: $(seq 1 5 | tr '\n' ' ')
+t loop: $(i=0; s=0; while [ $i -lt 100 ]; do s=$((s + i)); i=$((i + 1)); done; echo $s)
+t file: $(echo data > /tmp/f && cat /tmp/f && rm /tmp/f)
+t tar: $(mkdir /tmp/d && echo x > /tmp/d/a && tar -cf /tmp/t.tar -C /tmp d && rm -r /tmp/d && tar -xf /tmp/t.tar -C /tmp && cat /tmp/d/a)
+t gzip: $(echo compress me | gzip | gunzip)
+t ls: $(ls /bin | wc -l | tr -d ' ') applets
+t proc: $(cat /proc/version | cut -c1-5)
+t uname: $(uname -m) $(uname -s)
+t date: $(date -u -d @86400 +%Y-%m-%d)
+t sleep: $(sleep 1; echo slept)
+t fork: $( (echo sub; exit 3); echo rc=$?)
+t vi-version: $(vi --help 2>&1 | head -1 | cut -c1-20)

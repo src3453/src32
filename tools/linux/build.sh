@@ -5,6 +5,8 @@
 #   LLVM_BIN  directory of the SRC32 clang, ld.lld, llvm-* (default ~/llvm-src32-build/bin)
 #   KERNEL    the Linux tree with arch/src32               (default ~/linux-src32)
 #   OUT       build directory                             (default $KERNEL-build)
+#   ROOTFS_LIST  a gen_init_cpio list to use as the initramfs instead of the
+#                self test (see musl/build-busybox.sh)
 # Arguments go to make; without any, the target is Image.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -28,6 +30,6 @@ EOF
 
 mk() { make -C "$KERNEL" O="$OUT" ARCH=src32 LLVM="$LLVM_BIN/" HOSTCC=gcc HOSTCXX=g++ "$@"; }
 [ -e "$OUT/.config" ] || mk cpt32_defconfig
-"$KERNEL/scripts/config" --file "$OUT/.config" --set-str INITRAMFS_SOURCE "$OUT/initramfs/list"
+"$KERNEL/scripts/config" --file "$OUT/.config" --set-str INITRAMFS_SOURCE "${ROOTFS_LIST:-$OUT/initramfs/list}"
 mk olddefconfig
 mk -j"$(nproc)" "${@:-Image}"

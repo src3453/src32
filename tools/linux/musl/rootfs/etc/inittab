@@ -1,0 +1,8 @@
+# BusyBox init on the PeC UART console (ttyCPT0).
+::sysinit:/bin/mount -t proc proc /proc
+::sysinit:/bin/mount -t sysfs sysfs /sys
+::sysinit:/bin/mount -t devtmpfs devtmpfs /dev
+::sysinit:/etc/rc.sh
+::respawn:-/bin/sh
+::ctrlaltdel:/bin/poweroff
+::shutdown:/bin/umount -a -r
