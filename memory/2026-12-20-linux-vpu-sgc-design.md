@@ -5,7 +5,7 @@ metadata:
   type: project
 ---
 
-**状態: VPU の `/dev/vpu`（手順 1・2 の大半）は実装済み、SGC と libgl は設計のみ。** 実装メモは末尾の「実装した VPU ドライバ」。
+**状態: VPU の `/dev/vpu` と Linux 版 libgl は実装済み・検証済み、SGC は設計のみ。** 実装メモは末尾の「実装した VPU ドライバ」。
 
 ## 事実
 - VPU は MMIO 0x80030000（ID/STATUS/CONTROL/FIFO_DATA 0x2C、IRQ_ENABLE あり）、SGC は 0x80010000（FIFO_DATA 0x20、FIFO 256 語、IRQ なし）。どちらも VRAM（VDP と共有）を直接指す。**VPU の頂点・テクスチャは CPU がヒープへ書いた VRAM 上のデータ**で、VRAM は VDP の ioremap 領域（fb ドライバとレジスタ／VRAM の領域を分けて持っている。[[linux-vdp-fb]]）。
@@ -44,3 +44,8 @@ metadata:
 
 ## Mesa（調査結果）
 この環境に Mesa を載せる前提が揃っていない: musl の sysroot に C++ 標準ライブラリがない（GLSL/NIR と llvmpipe は C++）、meson・ninja・mako がない、musl は静的のみで `dlopen` がない（Mesa の EGL/GBM/ドライバ読み込みは動的前提）。ソフトウェアラスタライザの Mesa は VPU を使わないので、VPU ドライバの検証にもならない。VPU の検証は libgl（Linux 版 `libgl.a`）が適切。
+
+## Linux 版 libgl（`tools/linux/gl/`）
+- **libgl のソースは 1 行も変えていない。** 設計メモの「libgl.a にして `fnd_vpu_*` を差し替える」より簡単な線があった: libgl が触る libfnd は `fnd_call`（`<foundation/vpu.h>` の inline はすべてこれ経由）、`fnd_file_open`/`fnd_close`、`fnd_mem_alloc/free`、`fnd_console` だけ。`shim/foundation/fnd.h` で本物の `fnd.h` を隠し（`api.h`・`ipc.h`・`errors.h` は定数だけなので本物を使う）、`fnd_linux.c` が `fnd_call` の op（`ST_WRITE`、`WRITE_PART`、`GET_STATUS`、`WAIT_IDLE`、`FLIP`、`SET_RECT`、`GET_INFO`、`HEAP_WRITE` ほか）を write／ioctl／ヒープ mmap へ写す。WAL の float ABI の inline 層（`fgl_*`）もそのまま静的リンクで通る。
+- **検証**: `gldemo`（`foundation/bin/gldemo.c` をビルド時にコピーして shim の `cmd.h` で本物の `cmd.h` より優先させる。`#include "cmd.h"` は同じディレクトリを先に探すため、コピーしないと shim が効かない）の `-t`（固定機能: 表示リスト、深度、ブレンド、アルファテスト、頂点配列テクスチャ、線・点、ライト付き立方体）と `-s`（GLSL ES）が `gldemo: ok`（GL エラー 0、デバイスエラー 0）で、`--dump-framebuffer` の画素が `foundation/tests/gl/test_gl.py` と同じ検査（`check_picture.py`）を通った。RAM 64 MiB、pipeline CPU、VRAM 8 MiB。
+- **まだ**: VSync 待ち（`/dev/fb0` を開くと VDP のモードを奪うので `fnd_file_open` は NOT_FOUND を返す。fb ドライバに VSync の ioctl か割り込み待ちを足す）、`FNDGL_HIGH`（640x480）、`FNDGL_DITHER`、回転する立方体のループ（対話モード）の実機確認、scalar／cached CPU、`FND_E_WOULD_BLOCK` の意味（Linux の write は FIFO が満ちるとブロックして待つので、Foundation の `fnd_vpu_submit` の再試行は起きない）。
