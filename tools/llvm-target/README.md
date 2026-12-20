@@ -1,8 +1,8 @@
-# SRC32 の LLVM ターゲット（MC 層）
+# SRC32 の LLVM ターゲット（MC 層と lld）
 
 LLVM に SRC32 ターゲットを足す作業のうち、アセンブラ・逆アセンブラ・ELF オブジェクトの出力を検証するテストです。ターゲットの実体はこのリポジトリではなく、隣のチェックアウト `llvm-project`（LLVM 22.1.8、ブランチ `src32`）にあります。規約は [doc/spec_ABI.md](../../doc/spec_ABI.md)、命令は [doc/spec_CPU.md](../../doc/spec_CPU.md) が正です。
 
-現状は **MC 層だけ**です。コード生成（`llc`、Clang）、lld、`-march` の選択はまだありません。`LLVMInitializeSRC32Target` は空の置き場です。
+現状は **MC 層と lld** です。コード生成（`llc`、Clang）はまだありません。`LLVMInitializeSRC32Target` は空の置き場です。
 
 ## ビルド
 
@@ -12,13 +12,15 @@ LLVM は実験的ターゲットとして足してあります。Windows（MSVC�
 cmake -G Ninja -S llvm-project/llvm -B llvm-build -DCMAKE_BUILD_TYPE=Release ^
   -DLLVM_ENABLE_ASSERTIONS=ON -DLLVM_TARGETS_TO_BUILD= ^
   -DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=SRC32 -DLLVM_ENABLE_PROJECTS=
-ninja -C llvm-build llvm-mc llvm-objdump llvm-readobj
+ninja -C llvm-build llvm-mc llvm-objdump llvm-readobj lld
 ```
+
+`-DLLVM_ENABLE_PROJECTS=lld` を付けます。
 
 ## テスト
 
 ```
-SRC32_LLVM_MC=<llvm-mc> SRC32_LLVM_OBJDUMP=<llvm-objdump> python -m unittest discover -s tools/llvm-target
+SRC32_LLVM_MC=<llvm-mc> SRC32_LLVM_OBJDUMP=<llvm-objdump> SRC32_LLD=<ld.lld> python -m unittest discover -s tools/llvm-target
 ```
 
 指定がなければ skip します（skip を通過と報告しないこと）。
@@ -41,3 +43,12 @@ asm.py のソースをそのまま受けます（大文字の命令、`R0`〜`R3
 - 命令語は big-endian なので、`imm16` はバイト 2〜3 にあります。fixup は `SRC32AsmBackend::applyFixup` が自前で書き込みます。
 - PC 相対の fixup は MCFixup の生成時に PCRel を立てます（LLVM 22 では FixupKindInfo の flags では決まりません）。立てないと同じセクション内の分岐が解決されず、再配置が残ります。
 - 分岐の変位は 4 の倍数（Short は 2 の倍数）でなければエラーです（psABI §7.1）。Short の命令の後に Normal の命令を置くときは `.p2align 2` を入れてください。
+
+## lld（`ld.lld -m elf32src32`）
+
+実装は `lld/ELF/Arch/SRC32.cpp` と `Thunks.cpp` の `SRC32Thunk`。`test_ld.py` が確かめます。
+
+- 既定のイメージベースは 0x10000、ページは 4096。`.text` を 0 に置くフラットなバイナリは、リンカスクリプトと `--oformat=binary` で作ります（`test_ld.py` の `SCRIPT`）。
+- JAL の呼び出しが ±32 KiB を超えるとサンクを置きます（`LDIH`／`LDIL`／`JR R12`、PIC は 7 命令）。サンクは R11、R12 だけを壊し、R31 は保ちます。条件分岐（`BR16`）にはサンクがなく、範囲外はエラーです。
+- PLT は遅延束縛なしで、スロットを読んで `JR R12` します（非 PIC は 16 byte、PIC は 32 byte）。`.got.plt` に先頭の予約項目はありません。
+- 共有ライブラリは `GLOB_DAT`／`JUMP_SLOT` を出すところまで確かめました。**動的ローダ（実行時の解決）、TLS の緩和、`--relax` は未実装・未検証**です。
