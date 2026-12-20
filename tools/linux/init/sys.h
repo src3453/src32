@@ -35,6 +35,7 @@ typedef long long s64;
 #define SYS_execve 221
 #define SYS_mmap2 222
 #define SYS_mprotect 226
+#define SYS_ppoll_time64 414
 #define SYS_waitid 95
 #define SYS_clock_gettime64 403
 #define SYS_clock_nanosleep_time64 407
@@ -61,6 +62,7 @@ static inline long syscall6(long n, long a, long b, long c, long d, long e, long
 
 #define AT_FDCWD (-100)
 #define O_RDWR 2
+#define O_NOCTTY 0400
 #define O_CREAT 0100
 #define O_DIRECTORY 0200000
 #define SIGCHLD 17

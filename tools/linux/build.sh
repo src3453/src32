@@ -21,6 +21,7 @@ flags="--target=src32 -mcpu=cpt32 -O2 -Wall -ffreestanding -fno-builtin"
 cat > "$OUT/initramfs/list" <<EOF
 dir /dev 755 0 0
 nod /dev/console 600 0 0 c 5 1
+nod /dev/tty0 600 0 0 c 4 0
 file /init $OUT/initramfs/init 755 0 0
 file /hello.txt $here/init/hello.txt 644 0 0
 EOF

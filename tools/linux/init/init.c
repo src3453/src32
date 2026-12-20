@@ -6,8 +6,8 @@ void *memset(void *d, int c, size_t n) { char *p = d; while (n--) *p++ = c; retu
 void *memcpy(void *d, const void *s, size_t n) { char *p = d; const char *q = s; while (n--) *p++ = *q++; return d; }
 static int eq(const char *a, const char *b) { while (*a && *a == *b) a++, b++; return *a == *b; }
 
-static char out[512]; static size_t used;
-static void flush(void) { size_t done = 0; while (done < used) { long r = sc3(SYS_write, 1, out + done, used - done); if (r <= 0) break; done += r; } used = 0; }
+static char out[512]; static size_t used; static long ofd = 1; /* where output goes */
+static void flush(void) { size_t done = 0; while (done < used) { long r = sc3(SYS_write, ofd, out + done, used - done); if (r <= 0) break; done += r; } used = 0; }
 static void put(const char *s) { while (*s) { if (used == sizeof out) flush(); out[used++] = *s++; } }
 static void num(long v) { char b[12]; int i = 11; unsigned long u = v < 0 ? -(unsigned long)v : (unsigned long)v; b[i] = 0; do b[--i] = '0' + u % 10; while (u /= 10); if (v < 0) b[--i] = '-'; put(b + i); }
 static __attribute__((noreturn)) void exit_now(int code) { flush(); for (;;) sc1(SYS_exit_group, code); }
@@ -180,7 +180,7 @@ static void test_exec(void) {
 static void cat(const char *path) {
   static char buf[1024]; long fd = sc4(SYS_openat, AT_FDCWD, path, 0, 0), n;
   if (fd < 0) { put(path); put(": error "); num(-fd); put("\n"); return; }
-  flush(); while ((n = sc3(SYS_read, fd, buf, sizeof buf)) > 0) sc3(SYS_write, 1, buf, n);
+  flush(); while ((n = sc3(SYS_read, fd, buf, sizeof buf)) > 0) sc3(SYS_write, ofd, buf, n);
   sc1(SYS_close, fd);
 }
 static void ls(const char *path) {
@@ -194,11 +194,23 @@ static void uname_(void) {
   static char u[6][65]; sc1(SYS_uname, u);
   for (int i = 0; i < 5; i++) { put(u[i]); put(" "); } put("\n");
 }
+/* The shell answers on the serial console, and also on the PCG and keyboard
+ * (/dev/tty0) when the kernel has them: whichever gets a line is answered. */
 static void shell(void) {
   static char line[256]; char *argv[16];
+  long tty = sc4(SYS_openat, AT_FDCWD, "/dev/tty0", O_RDWR | O_NOCTTY, 0);
+  if (tty < 0) { put("no /dev/tty0: error "); num(-tty); put("\n"); }
   for (;;) {
-    put("# "); flush();
-    long n = sc3(SYS_read, 0, line, sizeof line - 1);
+    long in = 0;
+    flush(); ofd = 1; put("# "); flush();
+    if (tty >= 0) {
+      struct { int fd; short events, revents; } fds[2] = {{0, 1, 0}, {(int)tty, 1, 0}};
+      ofd = tty; put("# "); flush();
+      while (sc5(SYS_ppoll_time64, fds, 2, 0, 0, 0) <= 0) {}
+      in = fds[0].revents ? 0 : tty;
+    }
+    ofd = in ? in : 1;
+    long n = sc3(SYS_read, in, line, sizeof line - 1);
     if (n <= 0) return;
     line[n] = 0; int argc = 0; char *p = line;
     while (argc < 15) { while (*p == ' ' || *p == '\n') *p++ = 0; if (!*p) break; argv[argc++] = p; while (*p && *p != ' ' && *p != '\n') p++; }
