@@ -128,5 +128,15 @@ int main(void) {
                            , frames=int(os.environ.get("FRAMES", "600")))
 
 
+def load_tests(loader, tests, pattern):
+    """Compiler's own tests live in test_cc.py: run only the ones defined here."""
+    suite = unittest.TestSuite()
+    for cls in (Crypt, Compress):
+        for name in cls.__dict__:
+            if name.startswith("test_"):
+                suite.addTest(cls(name))
+    return suite
+
+
 if __name__ == "__main__":
     unittest.main()
