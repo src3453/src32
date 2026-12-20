@@ -10,5 +10,7 @@ foundation/lib/lzma/vendor/lzma-sdk.txt -text whitespace=-blank-at-eol,-blank-at
 # Run under Linux/WSL: CRLF breaks the shell scripts and the assembler files.
 tools/linux/**/*.sh text eol=lf
 tools/linux/musl/src32-cc text eol=lf
+tools/linux/x11/ranlib text eol=lf
+tools/linux/x11/rootfs/** text eol=lf
 tools/linux/musl/overlay/** text eol=lf
 tools/linux/musl/rootfs/** text eol=lf
