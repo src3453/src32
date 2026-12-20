@@ -30,4 +30,6 @@ Frame buffer: `drivers/video/fbdev/cpt32fb.c` is `/dev/fb0` (320x240 RGB555, `fr
 
 Sound: `sound/drivers/cpt32_sgu.c` is an ALSA playback card on the SGU's FIFO DAC (`sound@80020000`): S16_BE, 1 or 2 channels, 48000/n Hz for n = 1..6, no interrupt (a 4 ms timer refills the FIFOs). `init/sndtest.c` drives it with raw ioctls (`sndtest RATE CHANNELS SECONDS`); build it with `musl/src32-cc` against headers from `make headers_install` and add it to the rootfs list; `run.py ... -- --dump-audio out.raw` records the output. The wavetable, PCM RAM and modulation parts of the SGU are not used.
 
+DMA: `drivers/dma/cpt32-dmac.c` (`dma-controller@80050000`) is a dmaengine provider for memcpy and for single-entry slave transfers to the IDC; the IDC driver uses channel 0 through a 128 KiB bounce buffer when the device tree has `dmas` (and falls back to programmed I/O). Test memcpy with `dmatest` (`/sys/module/dmatest/parameters`). In the testbench's virtual time DMA is not faster than PIO yet (see memory/2026-12-20-linux-dmac-dmaengine.md).
+
 Status: boots to the shell and passes the self test on the scalar, cached and pipeline CPUs. Not yet tried: the JIT, other RAM sizes, modules.
