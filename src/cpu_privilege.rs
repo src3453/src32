@@ -34,7 +34,10 @@ pub const SR_PTBR: u16 = 0x41;
 pub const SR_VFAULT: u16 = 0x42;
 pub const SR_TLBFLUSH: u16 = 0x43;
 pub const SR_TLBINV: u16 = 0x44;
+/// `VCTL`: translate U-mode accesses.
 pub const VCTL_EN: u32 = 1;
+/// `VCTL`: translate S-mode accesses below `CPU_RESERVED_BASE`.
+pub const VCTL_SEN: u32 = 2;
 
 /// Set in CAUSE for every exception; IRQs leave it clear (CAUSE = 0..15).
 pub const CAUSE_EXCEPTION: u32 = 0x8000_0000;
@@ -70,7 +73,10 @@ struct TlbEntry {
 /// Extension V state (doc/spec_CPU_vm.md): control registers and the TLB.
 #[derive(Debug, Clone, Copy)]
 pub struct Vm {
+    /// `VCTL.EN`: U-mode accesses are translated.
     pub enabled: bool,
+    /// `VCTL.SEN`: S-mode accesses are translated.
+    pub supervisor: bool,
     pub ptbr: u32,
     pub vfault: u32,
     tlb: [TlbEntry; TLB_ENTRIES],
@@ -79,15 +85,17 @@ pub struct Vm {
     /// slower, because `lookup` checks the entry it names (and a VPN has at
     /// most one valid entry: the TLB is filled only after a miss).
     hint: [u8; HINT_BUCKETS],
-    /// Not architectural: bumped whenever a user-mode translation may change
-    /// (TLB fill/flush/invalidate, any SR write). The relaxed JIT drops its
-    /// user-mode fast-page table when it moves.
+    /// Not architectural: bumped whenever a translation or a user permission
+    /// may change (TLB fill/flush/invalidate, a write to VCTL, PTBR or a
+    /// region). The relaxed JIT drops the tables of a translated mode when it
+    /// moves.
     epoch: u64,
 }
 
 impl PartialEq for Vm {
     fn eq(&self, other: &Self) -> bool {
         self.enabled == other.enabled
+            && self.supervisor == other.supervisor
             && self.ptbr == other.ptbr
             && self.vfault == other.vfault
             && self.tlb == other.tlb
@@ -101,6 +109,7 @@ impl Default for Vm {
     fn default() -> Self {
         Self {
             enabled: false,
+            supervisor: false,
             ptbr: 0,
             vfault: 0,
             tlb: [TlbEntry::default(); TLB_ENTRIES],
@@ -112,6 +121,11 @@ impl Default for Vm {
 }
 
 impl Vm {
+    /// The `VCTL` register.
+    pub fn control(&self) -> u32 {
+        (if self.enabled { VCTL_EN } else { 0 }) | (if self.supervisor { VCTL_SEN } else { 0 })
+    }
+
     pub fn flush(&mut self) {
         self.tlb = [TlbEntry::default(); TLB_ENTRIES];
         self.next_victim = 0;
@@ -214,8 +228,11 @@ impl TlbFlags {
 /// Extension V state for the debugger.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MmuSnapshot {
+    /// `VCTL.EN` (U mode).
     pub enabled: bool,
-    /// Translation is applied right now (enabled and in U mode).
+    /// `VCTL.SEN` (S mode).
+    pub supervisor: bool,
+    /// Translation is applied right now (enabled for the current mode).
     pub translating: bool,
     pub ptbr: u32,
     pub vfault: u32,
@@ -489,7 +506,7 @@ impl SystemState {
                     self.other_bank[index]
                 })
             }
-            SR_VCTL => Some(u32::from(self.vm.enabled)),
+            SR_VCTL => Some(self.vm.control()),
             SR_PTBR => Some(self.vm.ptbr),
             SR_VFAULT => Some(self.vm.vfault),
             SR_TLBFLUSH | SR_TLBINV => Some(0),
@@ -503,8 +520,9 @@ impl SystemState {
 
     /// `MTSR`; false for an unknown SR number.
     pub fn write_sr(&mut self, sr: u16, value: u32, reg: &mut [u32; 32]) -> bool {
-        // VCTL, PTBR and the regions change user translations.
-        self.vm.epoch = self.vm.epoch.wrapping_add(1);
+        if matches!(sr, SR_VCTL | SR_PTBR) || Self::region_field(sr).is_some() {
+            self.vm.epoch = self.vm.epoch.wrapping_add(1);
+        }
         match sr {
             SR_STATUS => self.set_status(value),
             SR_EPC => self.epc = value,
@@ -517,7 +535,10 @@ impl SystemState {
                     self.other_bank[index] = value;
                 }
             }
-            SR_VCTL => self.vm.enabled = value & VCTL_EN != 0,
+            SR_VCTL => {
+                self.vm.enabled = value & VCTL_EN != 0;
+                self.vm.supervisor = value & VCTL_SEN != 0;
+            }
             SR_PTBR => {
                 self.vm.ptbr = value & !(PAGE_SIZE - 1);
                 self.vm.flush();
@@ -571,6 +592,7 @@ impl SystemState {
     pub fn mmu_snapshot(&self) -> MmuSnapshot {
         MmuSnapshot {
             enabled: self.vm.enabled,
+            supervisor: self.vm.supervisor,
             translating: self.translating(),
             ptbr: self.vm.ptbr,
             vfault: self.vm.vfault,
@@ -613,9 +635,37 @@ impl SystemState {
         }
     }
 
-    /// Whether U-mode accesses are translated (Extension V).
+    /// Whether accesses of the current mode are translated (Extension V).
+    /// S-mode accesses to the CPU-reserved area are direct even then; see
+    /// `translates`.
+    #[inline]
     pub fn translating(&self) -> bool {
-        self.user && self.vm.enabled
+        if self.user {
+            self.vm.enabled
+        } else {
+            self.vm.supervisor
+        }
+    }
+
+    /// Whether the current mode's access to the byte at `va` goes through the
+    /// TLB.
+    #[inline]
+    fn translates(&self, va: u32) -> bool {
+        self.translating() && (self.user || va < CPU_RESERVED_BASE)
+    }
+
+    /// Whether a TLB entry lets the current mode perform this access. S mode
+    /// may load and store user pages but not execute them.
+    #[inline]
+    fn entry_grants(&self, entry: &TlbEntry, access: Access) -> bool {
+        let mode_ok = if self.user {
+            entry.flags & PTE_U != 0
+        } else {
+            entry.flags & PTE_U == 0 || access != Access::Fetch
+        };
+        mode_ok
+            && entry.flags & Self::pte_bit(access) != 0
+            && entry.ppn << PAGE_SHIFT < CPU_RESERVED_BASE
     }
 
     /// Whether the current mode may perform this access. With Extension V
@@ -650,7 +700,15 @@ impl SystemState {
                 addr: fault_addr,
             };
             if page << PAGE_SHIFT >= CPU_RESERVED_BASE {
-                return Err(fault(true));
+                if self.user {
+                    return Err(fault(true));
+                }
+                // S mode reaches vectors, IRQC and CPU state directly.
+                if page == last >> PAGE_SHIFT {
+                    return Ok(());
+                }
+                page = (page + 1) & (u32::MAX >> PAGE_SHIFT);
+                continue;
             }
             let entry = match self.vm.lookup(page) {
                 Some(entry) => entry,
@@ -663,13 +721,10 @@ impl SystemState {
                     }
                 },
             };
-            if entry.flags & PTE_U == 0
-                || entry.flags & Self::pte_bit(access) == 0
-                || entry.ppn << PAGE_SHIFT >= CPU_RESERVED_BASE
-            {
+            if !self.entry_grants(&entry, access) {
                 return Err(fault(true));
             }
-            if page == last >> PAGE_SHIFT || page.wrapping_add(1) == 0 {
+            if page == last >> PAGE_SHIFT {
                 return Ok(());
             }
             page += 1;
@@ -688,19 +743,16 @@ impl SystemState {
         len: u32,
         access: Access,
     ) -> Result<u32, Exception> {
-        if !self.user {
+        if !self.user && !self.translates(addr) {
             return Ok(addr);
         }
-        if self.vm.enabled {
+        if self.translating() {
             let page = addr >> PAGE_SHIFT;
             if addr.wrapping_add(len - 1) >> PAGE_SHIFT == page
                 && page << PAGE_SHIFT < CPU_RESERVED_BASE
             {
                 if let Some(entry) = self.vm.lookup(page) {
-                    if entry.flags & PTE_U != 0
-                        && entry.flags & Self::pte_bit(access) != 0
-                        && entry.ppn << PAGE_SHIFT < CPU_RESERVED_BASE
-                    {
+                    if self.entry_grants(&entry, access) {
                         return Ok((entry.ppn << PAGE_SHIFT) | (addr & (PAGE_SIZE - 1)));
                     }
                 }
@@ -725,8 +777,8 @@ impl SystemState {
         Ok(pa)
     }
 
-    /// Changes whenever a user-mode translation or permission may have
-    /// changed (see `Vm::epoch`). Not architectural.
+    /// Changes whenever a translation or a user permission may have changed
+    /// (see `Vm::epoch`). Not architectural.
     pub fn translation_epoch(&self) -> u64 {
         self.vm.epoch
     }
@@ -737,10 +789,10 @@ impl SystemState {
     /// interpreter, which walks or faults. Used by the relaxed JIT.
     #[inline]
     pub fn translate_without_walk(&self, addr: u32, len: u32, access: Access) -> Option<u32> {
-        if !self.user {
+        if !self.user && !self.translates(addr) {
             return Some(addr);
         }
-        if !self.vm.enabled {
+        if !self.translating() {
             return self.allows(addr, len, access).then_some(addr);
         }
         let page = addr >> PAGE_SHIFT;
@@ -750,9 +802,7 @@ impl SystemState {
             return None;
         }
         let entry = self.vm.lookup(page)?;
-        (entry.flags & PTE_U != 0
-            && entry.flags & Self::pte_bit(access) != 0
-            && entry.ppn << PAGE_SHIFT < CPU_RESERVED_BASE)
+        self.entry_grants(&entry, access)
             .then_some((entry.ppn << PAGE_SHIFT) | (addr & (PAGE_SIZE - 1)))
     }
 
@@ -801,7 +851,7 @@ impl SystemState {
 
     /// Physical address of a byte that `check_access` just validated.
     pub fn physical(&self, va: u32) -> u32 {
-        if !self.translating() {
+        if !self.translates(va) {
             return va;
         }
         let ppn = self
@@ -847,8 +897,8 @@ impl SystemState {
             })
     }
 
-    /// Whether the current mode may perform this access. S mode is never
-    /// checked; in U mode every byte needs a region granting `access`.
+    /// Extension P: whether the current mode may perform this access without
+    /// translation. S mode is never checked; in U mode every byte needs a region granting `access`.
     pub fn allows(&self, addr: u32, len: u32, access: Access) -> bool {
         !self.user
             || (0..len).all(|index| {

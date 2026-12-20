@@ -21,6 +21,7 @@ const SR_EPC: i16 = 0x01;
 const SR_CAUSE: i16 = 0x02;
 const SR_USP: i16 = 0x08;
 const SR_VCTL: i16 = 0x40;
+const VCTL_SEN: i16 = 2;
 const SR_PTBR: i16 = 0x41;
 const SR_VFAULT: i16 = 0x42;
 const SR_TLBFLUSH: i16 = 0x43;
@@ -621,6 +622,218 @@ fn atomic_accesses_are_translated_and_fault_as_writes() {
             assert_eq!(cpu.read_reg(12), 0x2008, "{kind:?} {va:X}");
             assert_eq!(cpu.read_reg(13), va as u32, "{kind:?} {va:X}");
             assert_eq!(cpu.read_reg(4), 0, "{kind:?} {va:X}");
+        }
+    }
+}
+
+/// VA 0 (kernel) -> PA 0 RWX, the tables identity mapped, and then the pages
+/// of `standard_map`.
+fn supervisor_map() -> Vec<(u32, u32, u32)> {
+    let mut map = standard_map();
+    map.push((L2_LOW, 0, pte(0, V | R | W | X)));
+    map
+}
+
+/// Runs `code` in S mode at 0x800 with `VCTL = vctl`.
+fn run_supervisor(kind: CpuKind, vctl: i16, code: &[u32], map: &[(u32, u32, u32)]) -> AnyCpu {
+    let mut cpu = boot(kind, &[], &[IRET], map);
+    let mut boot_code = vec![
+        addi(1, 0, L1 as i16),
+        mtsr(SR_PTBR, 1),
+        addi(1, 0, vctl),
+        mtsr(SR_VCTL, 1),
+        addi(28, 0, 0x0F00),
+    ];
+    boot_code.extend_from_slice(code);
+    cpu.load_program(0x800, &words(&boot_code));
+    cpu.set_pc(0x800);
+    cpu.run(8000);
+    assert!(!cpu.is_running(), "{kind:?} pc={:08X}", cpu.pc());
+    cpu
+}
+
+#[test]
+fn supervisor_accesses_are_translated_only_with_sen() {
+    for &kind in KINDS {
+        let code = [
+            addi(2, 0, 0x3000),
+            addi(3, 0, 0x55),
+            st(3, 2, 8),
+            ld(4, 2, 8),
+            mfsr(5, SR_VCTL),
+            HALT,
+        ];
+        let mut on = run_supervisor(kind, VCTL_SEN, &code, &supervisor_map());
+        assert_eq!(on.read_mem_u32_be(0x2008), 0x55, "{kind:?}");
+        assert_eq!(on.read_mem_u32_be(0x3008), 0, "{kind:?}");
+        assert_eq!((on.read_reg(4), on.read_reg(5)), (0x55, 2), "{kind:?}");
+        // EN alone leaves S mode untranslated.
+        let mut off = run_supervisor(kind, 1, &code, &supervisor_map());
+        assert_eq!(off.read_mem_u32_be(0x2008), 0, "{kind:?}");
+        assert_eq!(off.read_mem_u32_be(0x3008), 0x55, "{kind:?}");
+    }
+}
+
+#[test]
+fn supervisor_page_faults_are_precise_and_honour_the_pte() {
+    // (access, expected CAUSE, VFAULT)
+    let cases: [(u32, u32, u32); 3] = [
+        (ld(4, 2, 4), 0x8006_0001, 0x6004), // missing page
+        (st(4, 6, 4), 0x8006_000A, 0x5004), // read-only page
+        (st(4, 2, 4), 0x8006_0002, 0x6004),
+    ];
+    for &kind in KINDS {
+        for (access, cause, vfault) in cases {
+            let code = [
+                addi(2, 0, 0x6000),
+                addi(6, 0, 0x5000),
+                addi(4, 0, 0x77),
+                access,
+                addi(10, 0, 1),
+                HALT,
+            ];
+            let cpu = run_supervisor(kind, VCTL_SEN, &code, &supervisor_map());
+            let epc = 0x800 + 4 * (5 + 3);
+            assert_eq!(cpu.read_reg(11), cause, "{kind:?}");
+            assert_eq!(cpu.read_reg(12), epc, "{kind:?}");
+            assert_eq!(cpu.read_reg(13), vfault, "{kind:?}");
+            assert_eq!((cpu.read_reg(4), cpu.read_reg(10)), (0x77, 0), "{kind:?}");
+        }
+    }
+}
+
+#[test]
+fn supervisor_reads_user_pages_but_does_not_execute_them() {
+    for &kind in KINDS {
+        // VA 0x2000 is an executable user page, VA 0x7000 has no U bit.
+        let code = [
+            addi(2, 0, 0x2000),
+            ld(4, 2, 0),
+            addi(3, 0, 0x7000),
+            st(4, 3, 0),
+            r(0x0B, 2, 0, 0), // JR R2
+        ];
+        let mut cpu = boot(kind, &[HALT], &[IRET], &supervisor_map());
+        let mut program = vec![
+            addi(1, 0, L1 as i16),
+            mtsr(SR_PTBR, 1),
+            addi(1, 0, VCTL_SEN),
+            mtsr(SR_VCTL, 1),
+        ];
+        program.extend_from_slice(&code);
+        cpu.load_program(0x800, &words(&program));
+        cpu.set_pc(0x800);
+        cpu.run(8000);
+        assert!(!cpu.is_running(), "{kind:?}");
+        assert_eq!(cpu.read_reg(4), HALT, "{kind:?}");
+        assert_eq!(cpu.read_mem_u32_be(0x3000), HALT, "{kind:?}");
+        assert_eq!(cpu.read_reg(11), 0x8006_000C, "{kind:?}");
+        assert_eq!(cpu.read_reg(12), 0x2000, "{kind:?}");
+    }
+}
+
+#[test]
+fn supervisor_reaches_the_cpu_area_without_a_mapping() {
+    // The standard map sends VA 0xFFFFF000 to a RAM page; S mode must still
+    // get the vectors, and the SYSCALL must run its slot.
+    for &kind in KINDS {
+        let code = [
+            addi(2, 0, i16::MIN),
+            r(0x03, 2, 2, 2), // R2 = 0xFFFF0000
+            ld(4, 2, 0x0C),
+            syscall(3),
+            addi(5, 0, 9),
+            HALT,
+        ];
+        let cpu = run_supervisor(kind, VCTL_SEN, &code, &supervisor_map());
+        assert_eq!(cpu.read_reg(4), (0x0B << 26) | (25 << 21), "{kind:?}");
+        assert_eq!(cpu.read_reg(5), 9, "{kind:?}");
+    }
+}
+
+#[test]
+fn supervisor_translation_leaves_user_mode_to_the_regions() {
+    // EN = 0, SEN = 1: U uses physical addresses and the Extension P regions.
+    for &kind in KINDS {
+        let user = [addi(2, 0, 0x3000), ld(4, 2, 0), ld(5, 2, 0x100)];
+        let mut cpu = boot(kind, &[], &[IRET], &supervisor_map());
+        let program = [
+            addi(1, 0, 0x1000),
+            mtsr(0x10, 1),
+            addi(1, 0, 0x3100),
+            mtsr(0x11, 1),
+            addi(1, 0, 7),
+            mtsr(0x12, 1),
+            addi(1, 0, L1 as i16),
+            mtsr(SR_PTBR, 1),
+            addi(1, 0, VCTL_SEN),
+            mtsr(SR_VCTL, 1),
+            addi(1, 0, USER_CODE_PA as i16),
+            mtsr(SR_EPC, 1),
+            addi(1, 0, 0x08),
+            mtsr(SR_STATUS, 1),
+            IRET,
+        ];
+        cpu.load_program(USER_CODE_PA, &words(&user));
+        cpu.load_program(0x800, &words(&program));
+        cpu.write_mem_u32_be(0x3000, 0x1234);
+        cpu.write_mem_u32_be(0x2000, 0x9999);
+        cpu.set_pc(0x800);
+        cpu.run(8000);
+        assert!(!cpu.is_running(), "{kind:?}");
+        assert_eq!(cpu.read_reg(4), 0x1234, "{kind:?}");
+        assert_eq!(cpu.read_reg(11), 0x8005_0001, "{kind:?}");
+    }
+}
+
+/// A hot S-mode loop runs natively under translation, and a remap with
+/// TLBINV inside the same run reaches the native code's software TLB.
+#[test]
+fn supervisor_loops_follow_remapping() {
+    for &kind in KINDS {
+        let code = [
+            addi(2, 0, 0x3000),
+            addi(9, 0, 100),
+            addi(3, 0, 0),
+            // loop 1
+            ld(4, 2, 8),
+            r(0x03, 5, 5, 4),
+            addi(3, 3, 1),
+            i(0x08, 3, 9, -16),
+            addi(22, 0, 0x7000),
+            addi(23, 0, pte(0x4000, V | R | W | U) as i16),
+            st(23, 22, 4 * 3),
+            mtsr(SR_TLBINV, 2),
+            addi(3, 0, 0),
+            // loop 2
+            ld(4, 2, 8),
+            r(0x03, 6, 6, 4),
+            addi(3, 3, 1),
+            i(0x08, 3, 9, -16),
+            HALT,
+        ];
+        let mut map = supervisor_map();
+        // The tables themselves must be reachable: VA 0x7000 -> PA 0x7000.
+        map.push((L2_LOW, 7, pte(L2_LOW, V | R | W)));
+        let mut cpu = boot(kind, &[], &[IRET], &map);
+        let mut program = vec![
+            addi(1, 0, L1 as i16),
+            mtsr(SR_PTBR, 1),
+            addi(1, 0, VCTL_SEN),
+            mtsr(SR_VCTL, 1),
+        ];
+        program.extend_from_slice(&code);
+        cpu.load_program(0x800, &words(&program));
+        cpu.write_mem_u32_be(0x2008, 7);
+        cpu.write_mem_u32_be(0x4008, 11);
+        cpu.set_pc(0x800);
+        cpu.run(40_000);
+        assert!(!cpu.is_running(), "{kind:?} pc={:08X}", cpu.pc());
+        assert_eq!((cpu.read_reg(5), cpu.read_reg(6)), (700, 1100), "{kind:?}");
+        #[cfg(feature = "jit")]
+        if kind == CpuKind::JitRelaxed {
+            let stats = cpu.jit_stats().unwrap();
+            assert!(stats.native_instructions > 200, "{stats:?}");
         }
     }
 }

@@ -2387,9 +2387,10 @@ impl DebugUiState {
                     system.user_bank[0], system.user_bank[1], system.user_bank[2]
                 ));
                 ui.text(format!(
-                    "VCTL: 0x{:08X} (EN={})   PTBR: 0x{:08X}   VFAULT: 0x{:08X}",
-                    u32::from(system.mmu.enabled),
+                    "VCTL: 0x{:08X} (EN={} SEN={})   PTBR: 0x{:08X}   VFAULT: 0x{:08X}",
+                    u32::from(system.mmu.enabled) | u32::from(system.mmu.supervisor) << 1,
                     u8::from(system.mmu.enabled),
+                    u8::from(system.mmu.supervisor),
                     system.mmu.ptbr,
                     system.mmu.vfault
                 ));
@@ -2482,10 +2483,15 @@ impl DebugUiState {
         ui.window(DebugWindow::Mmu.label())
             .size([640.0, 560.0], Condition::FirstUseEver)
             .build(|| {
-                let state = match (snapshot.enabled, snapshot.translating) {
-                    (false, _) => "disabled (VCTL.EN = 0)",
-                    (true, true) => "enabled, translating (U mode)",
-                    (true, false) => "enabled, idle (S mode is untranslated)",
+                let state = match (
+                    snapshot.enabled,
+                    snapshot.supervisor,
+                    snapshot.translating,
+                ) {
+                    (false, false, _) => "disabled (VCTL.EN = SEN = 0)",
+                    (_, _, true) => "enabled, translating the current mode",
+                    (true, _, false) => "enabled for U mode, idle",
+                    (false, true, false) => "enabled for S mode, idle",
                 };
                 ui.text(format!("VCTL: {state}"));
                 ui.text(format!("PTBR: 0x{:08X}", snapshot.ptbr));

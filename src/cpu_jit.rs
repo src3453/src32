@@ -210,7 +210,9 @@ pub(super) struct JitEngine {
     /// Software TLBs for supervisor (physical = virtual) and user mode. The
     /// user one is dropped when `SystemState::translation_epoch` moves.
     fast: [Box<[FastPage]>; 2],
-    fast_epoch: u64,
+    /// Translation epoch the S-mode and U-mode tables were filled at;
+    /// `UNTRANSLATED_EPOCH` for untranslated S mode, which never goes stale.
+    fast_epoch: [u64; 2],
     dispatch: [Box<[DispatchSlot]>; 2],
     definitions: usize,
     max_instructions: usize,
@@ -245,7 +247,7 @@ impl JitEngine {
                 vec![FAST_EMPTY; FAST_SLOTS].into_boxed_slice(),
                 vec![FAST_EMPTY; FAST_SLOTS].into_boxed_slice(),
             ],
-            fast_epoch: 0,
+            fast_epoch: [UNTRANSLATED_EPOCH; 2],
             dispatch: [
                 vec![DISPATCH_EMPTY; DISPATCH_SLOTS].into_boxed_slice(),
                 vec![DISPATCH_EMPTY; DISPATCH_SLOTS].into_boxed_slice(),
@@ -887,6 +889,9 @@ struct BatchContext {
     panic: Option<Box<dyn Any + Send>>,
 }
 
+/// `Jit::fast_epoch` of a mode whose addresses are physical.
+const UNTRANSLATED_EPOCH: u64 = u64::MAX;
+
 struct Runtime {
     cpu: *mut Cpu,
     instructions: *const BlockInstruction,
@@ -930,14 +935,16 @@ impl Cpu {
             }
             let pc = self.pc;
             let user = self.sys.user;
-            if user {
-                let epoch = self.sys.translation_epoch();
-                let jit = self.jit.as_mut().unwrap();
-                if jit.fast_epoch != epoch {
-                    jit.fast[1].fill(FAST_EMPTY);
-                    jit.dispatch[1].fill(DISPATCH_EMPTY);
-                    jit.fast_epoch = epoch;
-                }
+            let epoch = if user || self.sys.translating() {
+                self.sys.translation_epoch()
+            } else {
+                UNTRANSLATED_EPOCH
+            };
+            let jit = self.jit.as_mut().unwrap();
+            if jit.fast_epoch[usize::from(user)] != epoch {
+                jit.fast[usize::from(user)].fill(FAST_EMPTY);
+                jit.dispatch[usize::from(user)].fill(DISPATCH_EMPTY);
+                jit.fast_epoch[usize::from(user)] = epoch;
             }
             let index = (pc >> 2) as usize % DISPATCH_SLOTS;
             let mut slot = self.jit.as_ref().unwrap().dispatch[usize::from(user)][index];
@@ -1089,11 +1096,13 @@ impl Cpu {
         // is synchronized once when the chain ends.
         let mut chained = false;
         loop {
-            // Native code skips user-mode protection checks: S mode only.
+            // Native code skips protection checks and translation:
+            // untranslated S mode only.
             if !self.running
                 || self.state != CpuState::Fetch
                 || self.instr_mode != InstructionMode::Normal
                 || self.sys.user
+                || self.sys.translating()
             {
                 break;
             }
