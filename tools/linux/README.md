@@ -26,4 +26,6 @@ python run.py -i ~/linux-src32-build/arch/src32/boot/Image
 
 Disk: `drivers/block/cpt32_idc.c` drives the PeC IDC by programmed I/O (`disk-controller@80041000`), one disk `idc<slot>` per present slot; ext2 mounts and writes back cleanly. `run.py --disk IMG` puts a copy of a raw image in IDC slot 0, 1, ... (HDD); `--disk-out` copies slot 0 back after the run. DMA and the completion interrupt are not used yet.
 
+Frame buffer: `drivers/video/fbdev/cpt32fb.c` is `/dev/fb0` (320x240 RGB555, `framebuffer@10100000`). While it is open the VDP is in graphics mode without the PCG overlay, so the bitmap is visible; the last close brings the text console back. Keep the fd open (`exec 3>/dev/fb0`) while drawing. `run.py ... -- --dump-framebuffer out.ppm` saves the final frame.
+
 Status: boots to the shell and passes the self test on the scalar, cached and pipeline CPUs. Not yet tried: the JIT, other RAM sizes, modules.
