@@ -18,9 +18,12 @@ OUT=$OUT/gl "$linux/gl/build.sh" >/dev/null
 OUT=$OUT/sgc "$linux/sgc/build.sh" >/dev/null
 "$CC" -c -O1 -w -I "$KOUT/usr/include" "$linux/init/vputest.c" -o "$OUT/vputest.o"
 "$CC" "$OUT/vputest.o" -o "$OUT/vputest"
+"$CC" -c -O1 -w "$linux/init/pcgmode.c" -o "$OUT/pcgmode.o"
+"$CC" "$OUT/pcgmode.o" -o "$OUT/pcgmode"
 
 cat > "$OUT/extra.list" <<LIST
 file /bin/vputest $OUT/vputest 755 0 0
+file /bin/pcgmode $OUT/pcgmode 755 0 0
 file /bin/sgctest $OUT/sgc/sgctest 755 0 0
 file /bin/gldemo $OUT/gl/gldemo 755 0 0
 file /etc/motd $here/rootfs/etc/motd 644 0 0
