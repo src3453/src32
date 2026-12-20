@@ -714,6 +714,105 @@ int main(void) {
                                       "-r", str(Path(self.tmp.name) / "t.o")], capture_output=True, text=True).stdout
                 self.assertIn(reloc, rel)
 
+    def test_long_branches(self):
+        # Conditional branches, loops and jumps over more than 32 KiB in one
+        # function: the compiler inverts the condition and, when JMP does not
+        # reach either, goes through a register (doc/spec_ABI.md 5.1). `.space`
+        # is counted as one instruction, so the filler is real instructions.
+        filler = 'asm volatile("' + "NOP\\n" * 9000 + '");'
+        source = HARNESS.replace("int main", """
+__attribute__((noinline)) u32 far(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g, u32 h) {
+  u32 sum = 0;
+  for (u32 i = 0; i < a; i++) {
+    if (i & 1) { sum += b; %s }
+    else { sum += c ^ i; %s }
+    if (i == 5) goto out;
+    sum = sum * 3 + d - e + (f ^ g) + h;
+    %s
+  }
+out:
+  return sum + a + b + c + d + e + f + g + h;
+}
+static u32 t0(void) { return far(9, 2, 3, 4, 5, 6, 7, 8); }
+static u32 t1(void) { return far(1, 2, 3, 4, 5, 6, 7, 8); }
+static const Case cases[] = { {t0, %du}, {t1, %du} };
+int main""" % (filler, filler, filler, self.far(9), self.far(1)))
+        for opt in ("-O0", "-O2"):
+            with self.subTest(opt=opt):
+                self.assertIsNone(Program(self, source, opt=opt).run(frames=6))
+
+    @staticmethod
+    def far(a, b=2, c=3, d=4, e=5, f=6, g=7, h=8):
+        total = 0
+        for i in range(a):
+            total += b if i & 1 else c ^ i
+            if i == 5:
+                break
+            total = (total * 3 + d - e + (f ^ g) + h) & M32
+        return (total + a + b + c + d + e + f + g + h) & M32
+
+    def test_kernel_builtins(self):
+        # What Linux needs from the compiler: the return address, the stack
+        # pointer as a global register variable, asm goto, the "`" statement
+        # separator, and dynamic allocas next to callee-saved registers,
+        # spills and stack arguments.
+        source = HARNESS.replace("int main", r"""
+register unsigned long cur_sp asm("r28");
+extern char after1[], after2[];
+static __attribute__((noinline)) u32 ra(void) { return (u32)__builtin_return_address(0); }
+static __attribute__((noinline)) u32 id(u32 x) { asm volatile("" : "+r"(x)); return x; }
+static __attribute__((noinline)) u32 ra_after_call(void) {
+  u32 x = id(1); return (u32)__builtin_return_address(0) + x - 1;
+}
+static u32 t0(void) {
+  u32 r; void *fn = ra;
+  asm volatile("JALR %1\n.globl after1\nafter1: ADD %0, R1, R0" : "=r"(r) : "r"(fn)
+    : "r1","r2","r3","r4","r5","r6","r7","r8","r9","r10","r11","r12","r13","r14","r15","r16","r17","r18","r19","r20","r31","memory");
+  return r == (u32)after1;
+}
+static u32 t1(void) {
+  u32 r; void *fn = ra_after_call;
+  asm volatile("JALR %1\n.globl after2\nafter2: ADD %0, R1, R0" : "=r"(r) : "r"(fn)
+    : "r1","r2","r3","r4","r5","r6","r7","r8","r9","r10","r11","r12","r13","r14","r15","r16","r17","r18","r19","r20","r31","memory");
+  return r == (u32)after2;
+}
+static u32 t2(void) {
+  u32 local, sp; asm volatile("ADD %0, R28, R0" : "=r"(sp)); local = cur_sp; return local == sp;
+}
+static __attribute__((noinline)) u32 jump(u32 x) {
+  asm goto("BEQ %0, R0, %l[zero]" : : "r"(x) : : zero);
+  return 10;
+zero:
+  return 20;
+}
+static u32 t3(void) { return jump(0) * 100 + jump(1); }
+static u32 t4(void) { u32 r; asm("ADDI %0, R0, 5` ADDI %0, %0, 6" : "=r"(r)); return r; }
+static __attribute__((noinline)) void fill(volatile char *p, u32 n, u32 v) { while (n--) *p++ = v; }
+static __attribute__((noinline)) u32 dyn(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g, u32 h, u32 i, u32 j) {
+  volatile u32 keep[40]; u32 sum = 0;
+  for (u32 k = 0; k < 40; k++) keep[k] = k * a;
+  for (u32 n = 1; n < 5; n++) {
+    char *p = __builtin_alloca(n * 12);
+    fill(p, n * 12, 0xEE);
+    sum += id(b) + id(c) * d + e * f + g * h + i * j + (u32)(unsigned char)p[n * 12 - 1];
+  }
+  for (u32 k = 0; k < 40; k++) sum += keep[k];
+  return sum + a + b + c + d + e + f + g + h + i * 1000 + j;
+}
+static u32 t5(void) {
+  register u32 s0 asm("r21") = 77, s6 asm("r27") = 99;
+  asm volatile("" : "+r"(s0), "+r"(s6));
+  u32 r = dyn(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+  asm volatile("" : "+r"(s0), "+r"(s6));
+  return r + s0 * 100000 + s6 * 10000000;
+}
+static const Case cases[] = { {t0, 1}, {t1, 1}, {t2, 1}, {t3, 2010}, {t4, 11}, {t5, %du} };
+int main""" .replace("%du", str((4 * (2 + 12 + 30 + 56 + 90 + 0xEE) + sum(range(40)) + 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8
+                                  + 9000 + 10 + 7700000 + 990000000) & M32) + "u"))
+        for opt in ("-O0", "-O1", "-O2", "-Os"):
+            with self.subTest(opt=opt):
+                self.assertIsNone(Program(self, source, opt=opt).run())
+
     def test_hello_return(self):
         self.check("volatile unsigned status = 5; int main(void) { status = 0; return 0; }", opt="-O0")
 
