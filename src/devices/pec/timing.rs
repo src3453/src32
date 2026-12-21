@@ -1,4 +1,5 @@
 use std::cell::{RefCell, RefMut};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -43,6 +44,116 @@ const RTC_SET_ENABLE: u32 = 1 << 1;
 const RTC_REALTIME: u32 = 1 << 2;
 const RTC_ALARM_IRQ_ENABLE: u32 = 1;
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
+
+/// Power-on state of the RTC, from the `rtc` section of config.yaml.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RtcSettings {
+    /// `rtc.source: realtime` starts with RTC_CTRL.REALTIME set (host UTC).
+    pub realtime: bool,
+    /// `rtc.start`: Unix seconds at which virtual time begins.
+    pub start_seconds: u64,
+}
+
+/// Read `rtc.source` and `rtc.start`. A missing file or section means virtual
+/// time starting at 0.
+pub fn rtc_settings_from_config(path: &Path) -> Result<RtcSettings, String> {
+    match std::fs::read_to_string(path) {
+        Ok(contents) => rtc_settings_from_yaml(&contents)
+            .map_err(|error| format!("{}: {error}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(RtcSettings::default()),
+        Err(error) => Err(format!("cannot read {}: {error}", path.display())),
+    }
+}
+
+fn rtc_settings_from_yaml(contents: &str) -> Result<RtcSettings, String> {
+    let mut settings = RtcSettings::default();
+    if contents.trim().is_empty() {
+        return Ok(settings);
+    }
+    let root: yaml_serde::Value =
+        yaml_serde::from_str(contents).map_err(|error| format!("invalid YAML: {error}"))?;
+    let Some(rtc) = root.get("rtc").filter(|rtc| !rtc.is_null()) else {
+        return Ok(settings);
+    };
+    let table = rtc.as_mapping().ok_or("`rtc` must be a mapping")?;
+    if let Some(source) = table.get("source") {
+        settings.realtime = match source.as_str() {
+            Some("virtual") => false,
+            Some("realtime") => true,
+            _ => return Err("`rtc.source` must be 'virtual' or 'realtime'".into()),
+        };
+    }
+    if let Some(start) = table.get("start") {
+        settings.start_seconds = start
+            .as_u64()
+            .or_else(|| start.as_str().and_then(parse_utc_datetime))
+            .ok_or(
+                "`rtc.start` must be Unix seconds or 'YYYY-MM-DD[THH:MM[:SS]][Z|+HH:MM]' \
+                 at or after 1970-01-01 UTC",
+            )?;
+    }
+    Ok(settings)
+}
+
+/// Days since 1970-01-01 of a proleptic Gregorian date.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year.rem_euclid(400);
+    let month_from_march = (month + 9) % 12;
+    let day_of_year = (153 * month_from_march + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// Unix seconds of `YYYY-MM-DD[(T| )HH:MM[:SS]][Z|±HH:MM]` (UTC without a zone).
+fn parse_utc_datetime(text: &str) -> Option<u64> {
+    fn field(text: &str, digits: usize, range: std::ops::RangeInclusive<i64>) -> Option<i64> {
+        if text.len() != digits || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        text.parse().ok().filter(|value| range.contains(value))
+    }
+
+    let text = text.trim();
+    let (date, rest) = text.split_at_checked(10)?;
+    let mut date = date.split('-');
+    let year = field(date.next()?, 4, 1970..=9999)?;
+    let month = field(date.next()?, 2, 1..=12)?;
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let month_days = match month {
+        2 => 28 + i64::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    let day = field(date.next()?, 2, 1..=month_days)?;
+    if date.next().is_some() {
+        return None;
+    }
+    let mut seconds = days_from_civil(year, month, day) * 86_400;
+    if !rest.is_empty() {
+        let rest = rest.strip_prefix(['T', ' '])?;
+        let (time, zone) = match rest.find(['Z', '+', '-']) {
+            Some(index) => rest.split_at(index),
+            None => (rest, ""),
+        };
+        let mut time = time.split(':');
+        seconds += field(time.next()?, 2, 0..=23)? * 3_600;
+        seconds += field(time.next()?, 2, 0..=59)? * 60;
+        if let Some(second) = time.next() {
+            seconds += field(second, 2, 0..=59)?;
+        }
+        if time.next().is_some() {
+            return None;
+        }
+        if !zone.is_empty() && zone != "Z" {
+            let sign = if zone.starts_with('+') { 1 } else { -1 };
+            let (hours, minutes) = zone.get(1..)?.split_once(':')?;
+            seconds -= sign * (field(hours, 2, 0..=23)? * 3_600 + field(minutes, 2, 0..=59)? * 60);
+        }
+    }
+    u64::try_from(seconds).ok()
+}
 
 #[derive(Clone, Copy, Default)]
 struct HardwareTimer {
@@ -209,6 +320,16 @@ impl Default for PeCTimingState {
 }
 
 impl PeCTimingState {
+    /// Apply the configured power-on time source and virtual start time. The
+    /// start time is unused while the source is the host clock.
+    pub(crate) fn configure_rtc(&mut self, settings: RtcSettings) {
+        self.rtc_control = RTC_ENABLE | if settings.realtime { RTC_REALTIME } else { 0 };
+        self.rtc_seconds = settings.start_seconds;
+        self.rtc_seconds_shadow = settings.start_seconds;
+        self.rtc_subsecond_cycles = 0;
+        self.rtc_host_offset_ns = 0;
+    }
+
     pub(crate) fn advance_system_cycles(&mut self, cycles: u64) {
         let cycle_count = u128::from(cycles);
         if self.timer_enable != 0 {
@@ -769,6 +890,84 @@ mod tests {
         assert_eq!(
             borrow_timing_state(&device.state).rtc_seconds,
             0x1_0000_0000
+        );
+    }
+
+    #[test]
+    fn rtc_settings_parse_source_and_start_time() {
+        assert_eq!(rtc_settings_from_yaml("").unwrap(), RtcSettings::default());
+        assert_eq!(
+            rtc_settings_from_yaml("rtc:\n").unwrap(),
+            RtcSettings::default()
+        );
+        assert_eq!(
+            rtc_settings_from_yaml("rtc:\n  source: realtime\n  start: 40\n").unwrap(),
+            RtcSettings {
+                realtime: true,
+                start_seconds: 40
+            }
+        );
+        for (text, seconds) in [
+            ("1970-01-01", 0),
+            ("2000-03-01 00:00", 951_868_800),
+            ("2024-02-29T12:34:56Z", 1_709_210_096),
+            ("2026-01-01T09:00:00+09:00", 1_767_225_600),
+            ("2025-12-31T19:00-05:00", 1_767_225_600),
+        ] {
+            let yaml = format!("rtc:\n  start: {text}\n");
+            assert_eq!(
+                rtc_settings_from_yaml(&yaml).unwrap().start_seconds,
+                seconds,
+                "{text}"
+            );
+        }
+        for bad in [
+            "source: host",
+            "start: -1",
+            "start: 1969-12-31",
+            "start: 2023-02-29",
+            "start: 2026-01-01T24:00",
+            "start: 2026-01-01+09:00",
+            "start: yesterday",
+        ] {
+            assert!(
+                rtc_settings_from_yaml(&format!("rtc:\n  {bad}\n")).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn configured_rtc_starts_at_the_given_virtual_time_or_on_the_host_clock() {
+        let mut device = timing_device();
+        borrow_timing_state(&device.state).configure_rtc(RtcSettings {
+            realtime: false,
+            start_seconds: 1_000,
+        });
+        borrow_timing_state(&device.state).advance_system_cycles(u64::from(master_clock()));
+        assert_eq!(read_be(&mut device, RTC_SECONDS_LO), 1_001);
+
+        borrow_timing_state(&device.state).configure_rtc(RtcSettings {
+            realtime: true,
+            start_seconds: 1_000,
+        });
+        assert_eq!(read_be(&mut device, RTC_CTRL), RTC_ENABLE | RTC_REALTIME);
+        assert!(read_be(&mut device, RTC_SECONDS_LO) > 1_700_000_000);
+    }
+
+    #[test]
+    fn new_configured_applies_the_rtc_section_to_the_machine() {
+        use crate::cpu_select::{AnyCpu, CpuKind};
+
+        let path = std::env::temp_dir().join(format!("cpt32-rtc-{}.yaml", std::process::id()));
+        std::fs::write(&path, "rtc:\n  start: 2000-01-01\n").unwrap();
+        let mut bus = Bus::new();
+        connect_pec_timer_rtc(&mut bus);
+        let cpu = AnyCpu::new_configured(CpuKind::Scalar, bus, &path);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(
+            cpu.unwrap().read_mem_u32_be(bus_addr(RTC_SECONDS_LO)),
+            946_684_800
         );
     }
 

@@ -84,7 +84,7 @@ IRQ4は、IRQ有効なタイマチャネルまたはRTCアラームの共有sour
 
 ## RTC
 
-RTCはUTC Unix epoch秒 (`1970-01-01 00:00:00 UTC`) を64-bitで保持し、サブ秒レジスタは0–999,999,999 nanosecondsです。初期値は仮想時間の0秒で、RTCは有効です。カレンダー・timezone変換はソフトウェア側で行います。
+RTCはUTC Unix epoch秒 (`1970-01-01 00:00:00 UTC`) を64-bitで保持し、サブ秒レジスタは0–999,999,999 nanosecondsです。既定の初期値は仮想時間の0秒で、RTCは有効です。カレンダー・timezone変換はソフトウェア側で行います。
 
 | オフセット | レジスタ | 説明 |
 |---|---|---|
@@ -95,6 +95,8 @@ RTCはUTC Unix epoch秒 (`1970-01-01 00:00:00 UTC`) を64-bitで保持し、サ�
 | `0x214/0x218` | RTC_ALARM_LO/HI | 64-bit Unix秒のone-shotアラーム。両ワードの書込み完了でarmし、過去／現在の時刻なら直ちに発火。 |
 | `0x21C` | RTC_IRQ_CTRL | bit 0: アラームIRQ enable。 |
 | `0x220` | RTC_ACK | bit 0へ1を書くとalarm pendingをW1C。再armにはALARMを書き直す。 |
+
+起動時の状態は `config.yaml` の `rtc` で変えられます（エミュレーターのみ。GUI のリセットでも適用し直します）。`rtc.source` は `virtual`（既定）か `realtime` で、後者は RTC_CTRL の REALTIME を立てて起動します。`rtc.start` は仮想時間の開始時刻で、Unix 秒の整数か `YYYY-MM-DD[THH:MM[:SS]][Z|±HH:MM]`（ゾーン省略は UTC、1970 年以降）を指定します。`realtime` では使いません。
 
 REALTIME=0では48 MHzシステムクロックに同期する決定的な仮想時刻です。REALTIME=1ではホストUTCを参照し、RTC_SECONDS書込みはホスト時計そのものではなくRTCのoffsetを設定します。時間源を切り替えると現在値を引き継ぎます。ENABLE=0では時刻を停止・保持します。RTC IRQもタイマと同じIRQC source 4へ集約します。
 

@@ -778,6 +778,10 @@ class Launcher(tk.Tk):
             cpu = self.document.get("cpu", {}) or {}
             self.cpu.set(cpu.get("microarchitecture", "pipeline") if isinstance(cpu, dict) else "pipeline")
             self._set_jit_block_size(cpu.get("jit_block_size", 16) if isinstance(cpu, dict) else 16)
+            # The GUI run always passes these as flags, so start from the config's values.
+            if isinstance(cpu, dict):
+                self.cpu_execution_mode.set(cpu.get("execution", DEFAULT_CPU_EXECUTION_MODE))
+                self.cpu_time_slice_ms.set(str(cpu.get("time_slice_ms", DEFAULT_CPU_TIME_SLICE_MS)))
             bios = self.document.get("bios", {}) or {}
             pcg = self.document.get("pcg", {}) or {}
             sound = self.document.get("disk_sound", {}) or {}

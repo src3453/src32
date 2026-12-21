@@ -234,6 +234,9 @@ These policies govern CPU scheduling in the GUI host loop; they do not change
 instruction semantics or per-instruction cycle costs. Select a policy with
 `--cpu-execution strict|best-effort|cycle-independent`. The default is
 `best-effort`. The Debug Controls window can change the policy while running.
+`config.yaml` can set the startup values as `cpu.execution` and
+`cpu.time_slice_ms`; the command-line flags override them. The headless
+testbench ignores both and always runs the exact cycle budget.
 
 - `strict` executes exactly the configured `Cycles / frame` budget. It preserves
   the existing cycle count but may block GUI input and rendering when CPU work

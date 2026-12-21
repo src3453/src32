@@ -249,8 +249,9 @@ pub enum AnyCpu {
 }
 
 impl AnyCpu {
-    /// Construct a CPU using the optional `cpu.jit_block_size` setting in a YAML config.
-    pub fn new_configured(kind: CpuKind, bus: Bus, config_path: &Path) -> Result<Self, String> {
+    /// Construct a CPU using the machine settings of a YAML config:
+    /// `cpu.clock_mhz`, `cpu.jit_block_size`, `sdram` and `rtc`.
+    pub fn new_configured(kind: CpuKind, mut bus: Bus, config_path: &Path) -> Result<Self, String> {
         let sdram = crate::sdram::sdram_from_config(config_path)?;
         let sdram_hz = sdram.as_ref().map(|s| s.params().clock_hz);
         let config_hz = match std::fs::read_to_string(config_path) {
@@ -268,6 +269,9 @@ impl AnyCpu {
         // Without `cpu.clock_mhz`, a modelled SDRAM clock still sets the master clock.
         let hz = config_hz.or(sdram_hz.map(|hz| hz as u32));
         crate::sys::set_master_clock(hz.unwrap_or(crate::sys::MASTER_CLOCK));
+        bus.configure_rtc(crate::devices::pec::timing::rtc_settings_from_config(
+            config_path,
+        )?);
         if sdram.is_some() && kind != CpuKind::Pipelined {
             return Err(format!(
                 "`sdram.model` needs the pipeline CPU (selected: {})",

@@ -683,6 +683,13 @@ impl Bus {
         self.pec_timing = Some(state);
     }
 
+    /// Set the RTC power-on state (`rtc` in config.yaml); no-op without PeC timing.
+    pub(crate) fn configure_rtc(&mut self, settings: crate::devices::pec::timing::RtcSettings) {
+        if let Some(state) = &self.pec_timing {
+            state.borrow_mut().configure_rtc(settings);
+        }
+    }
+
     fn advance_pec_timing_cycles(&mut self, cycles: u64) {
         if let Some(state) = &self.pec_timing {
             state.borrow_mut().advance_system_cycles(cycles);

@@ -6,6 +6,17 @@
 #cpu:
 #  microarchitecture: "pipeline" # "pipeline" (default), "cached" or "scalar"
 #  jit_block_size: 16 # JIT only: Small=16 (default), Medium=32, Big=64; custom 2..256
+#  clock_mhz: 48      # 1..400, master clock
+#  # GUI host scheduling; --cpu-execution / --cpu-time-slice-ms override these.
+#  execution: best-effort # strict, best-effort (default) or cycle-independent
+#  time_slice_ms: 8       # 1..16; unused by strict
+
+# RTC power-on state (doc/spec_PeC.md). The guest can still change both.
+#rtc:
+#  source: virtual   # virtual (default, follows CPU cycles) or realtime (host UTC)
+#  # Virtual time at boot: Unix seconds or "YYYY-MM-DD[THH:MM[:SS]][Z|+HH:MM]"
+#  # (UTC without a zone). Default 0 = 1970-01-01. Unused with realtime.
+#  start: "2026-01-01T00:00:00+09:00"
 
 # FPGA Main RAM timing (W9825G6KH-6 SDRAM, doc/spec_SDRAM_timing.md). Needs the
 # pipeline CPU. Omit the section (or use model: off) for untimed memory.

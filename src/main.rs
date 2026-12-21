@@ -163,6 +163,53 @@ impl CpuExecutionSettings {
     }
 }
 
+/// `cpu.execution` and `cpu.time_slice_ms` from config.yaml; the command line
+/// overrides each of them.
+fn resolve_cpu_execution(
+    config_path: &Path,
+    mode: Option<CpuExecutionMode>,
+    time_slice_ms: Option<i32>,
+) -> Result<CpuExecutionSettings, String> {
+    let contents = match std::fs::read_to_string(config_path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(format!("cannot read {}: {error}", config_path.display())),
+    };
+    let mut settings = cpu_execution_from_yaml(&contents)
+        .map_err(|error| format!("{}: {error}", config_path.display()))?;
+    settings.mode = mode.unwrap_or(settings.mode);
+    settings.time_slice_ms = time_slice_ms.unwrap_or(settings.time_slice_ms);
+    Ok(settings)
+}
+
+fn cpu_execution_from_yaml(contents: &str) -> Result<CpuExecutionSettings, String> {
+    let mut settings = CpuExecutionSettings::default();
+    if contents.trim().is_empty() {
+        return Ok(settings);
+    }
+    let root: yaml_serde::Value =
+        yaml_serde::from_str(contents).map_err(|error| format!("invalid YAML: {error}"))?;
+    let Some(cpu) = root.get("cpu").filter(|cpu| !cpu.is_null()) else {
+        return Ok(settings);
+    };
+    let table = cpu.as_mapping().ok_or("`cpu` must be a mapping")?;
+    if let Some(mode) = table.get("execution") {
+        let mode = mode.as_str().ok_or("`cpu.execution` must be a string")?;
+        settings.mode = CpuExecutionMode::parse(mode)
+            .map_err(|error| format!("invalid `cpu.execution`: {error}"))?;
+    }
+    if let Some(slice) = table.get("time_slice_ms") {
+        settings.time_slice_ms = slice
+            .as_i64()
+            .and_then(|value| i32::try_from(value).ok())
+            .filter(|value| (1..=MAX_CPU_TIME_SLICE_MS).contains(value))
+            .ok_or_else(|| {
+                format!("`cpu.time_slice_ms` must be an integer from 1 to {MAX_CPU_TIME_SLICE_MS}")
+            })?;
+    }
+    Ok(settings)
+}
+
 fn run_cpu_with_time_slice(cpu: &mut AnyCpu, cycle_limit: Option<usize>, time_slice: Duration) {
     let start = Instant::now();
     let mut scheduled_cycles = 0usize;
@@ -3291,7 +3338,8 @@ struct GuiLaunchOptions {
     start_paused: bool,
     music_stream: Option<PathBuf>,
     cpu: Option<CpuKind>,
-    cpu_execution: CpuExecutionSettings,
+    cpu_execution_mode: Option<CpuExecutionMode>,
+    cpu_time_slice_ms: Option<i32>,
     crt: Option<bool>,
     uart_tcp: Option<String>,
     no_uart_output: bool,
@@ -3370,9 +3418,8 @@ fn parse_gui_args(args: &[String]) -> Result<GuiLaunchOptions, String> {
 
     let mut music_stream = None;
     let mut cpu: Option<CpuKind> = None;
-    let mut cpu_execution = CpuExecutionSettings::default();
-    let mut cpu_execution_mode_seen = false;
-    let mut cpu_time_slice_seen = false;
+    let mut cpu_execution_mode = None;
+    let mut cpu_time_slice_ms = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -3404,36 +3451,35 @@ fn parse_gui_args(args: &[String]) -> Result<GuiLaunchOptions, String> {
                 ));
             }
             "--cpu-execution" => {
-                if cpu_execution_mode_seen {
+                if cpu_execution_mode.is_some() {
                     return Err("Duplicate --cpu-execution".into());
                 }
-                cpu_execution_mode_seen = true;
-                cpu_execution.mode =
-                    CpuExecutionMode::parse(args.next().ok_or("--cpu-execution requires a mode")?)?;
+                cpu_execution_mode = Some(CpuExecutionMode::parse(
+                    args.next().ok_or("--cpu-execution requires a mode")?,
+                )?);
             }
             _ if arg.starts_with("--cpu-execution=") => {
-                if cpu_execution_mode_seen {
+                if cpu_execution_mode.is_some() {
                     return Err("Duplicate --cpu-execution".into());
                 }
-                cpu_execution_mode_seen = true;
-                cpu_execution.mode = CpuExecutionMode::parse(&arg["--cpu-execution=".len()..])?;
+                cpu_execution_mode =
+                    Some(CpuExecutionMode::parse(&arg["--cpu-execution=".len()..])?);
             }
             "--cpu-time-slice-ms" => {
-                if cpu_time_slice_seen {
+                if cpu_time_slice_ms.is_some() {
                     return Err("Duplicate --cpu-time-slice-ms".into());
                 }
-                cpu_time_slice_seen = true;
-                cpu_execution.time_slice_ms = parse_cpu_time_slice_ms(
+                cpu_time_slice_ms = Some(parse_cpu_time_slice_ms(
                     args.next().ok_or("--cpu-time-slice-ms requires a value")?,
-                )?;
+                )?);
             }
             _ if arg.starts_with("--cpu-time-slice-ms=") => {
-                if cpu_time_slice_seen {
+                if cpu_time_slice_ms.is_some() {
                     return Err("Duplicate --cpu-time-slice-ms".into());
                 }
-                cpu_time_slice_seen = true;
-                cpu_execution.time_slice_ms =
-                    parse_cpu_time_slice_ms(&arg["--cpu-time-slice-ms=".len()..])?;
+                cpu_time_slice_ms = Some(parse_cpu_time_slice_ms(
+                    &arg["--cpu-time-slice-ms=".len()..],
+                )?);
             }
             "--cpu" => {
                 if cpu.is_some() {
@@ -3470,7 +3516,8 @@ fn parse_gui_args(args: &[String]) -> Result<GuiLaunchOptions, String> {
         start_paused,
         music_stream,
         cpu,
-        cpu_execution,
+        cpu_execution_mode,
+        cpu_time_slice_ms,
         crt,
         uart_tcp,
         no_uart_output,
@@ -3523,6 +3570,11 @@ fn run_gui_with_options(options: &GuiLaunchOptions) -> Result<(), String> {
         EventLoop::new().map_err(|error| format!("Failed to create event loop: {error}"))?;
     let cpu_kind = resolve_cpu_kind(options.cpu, Path::new("config.yaml"))?;
     tracing::info!(cpu = cpu_kind.as_str(), "CPU micro-architecture selected");
+    let cpu_execution = resolve_cpu_execution(
+        Path::new("config.yaml"),
+        options.cpu_execution_mode,
+        options.cpu_time_slice_ms,
+    )?;
     let display_handle = event_loop.owned_display_handle();
     QUIET_UART.store(options.no_uart_output, std::sync::atomic::Ordering::Relaxed);
     if let Some(addr) = &options.uart_tcp {
@@ -3541,7 +3593,7 @@ fn run_gui_with_options(options: &GuiLaunchOptions) -> Result<(), String> {
         options.enable_debug_gui && options.start_paused,
         options.music_stream.as_deref(),
         cpu_kind,
-        options.cpu_execution,
+        cpu_execution,
     )?;
     let mut crt = crt_settings_from_config(Path::new("config.yaml"))?;
     if let Some(enabled) = options.crt {
@@ -3782,14 +3834,17 @@ mod input_tests {
     #[test]
     fn cpu_execution_mode_selection_defaults_to_best_effort_and_parses_cli_modes() {
         let defaults = parse_gui_args(&["guest.bin".into()]).unwrap();
-        assert_eq!(defaults.cpu_execution.mode, CpuExecutionMode::BestEffort);
+        assert_eq!(defaults.cpu_execution_mode, None);
         let best_effort = parse_gui_args(&[
             "guest.bin".into(),
             "--cpu-execution".into(),
             "best-effort".into(),
         ])
         .unwrap();
-        assert_eq!(best_effort.cpu_execution.mode, CpuExecutionMode::BestEffort);
+        assert_eq!(
+            best_effort.cpu_execution_mode,
+            Some(CpuExecutionMode::BestEffort)
+        );
 
         let strict = parse_gui_args(&[
             "guest.bin".into(),
@@ -3797,7 +3852,7 @@ mod input_tests {
             "strict".into(),
         ])
         .unwrap();
-        assert_eq!(strict.cpu_execution.mode, CpuExecutionMode::Strict);
+        assert_eq!(strict.cpu_execution_mode, Some(CpuExecutionMode::Strict));
 
         let cycle_independent = parse_gui_args(&[
             "guest.bin".into(),
@@ -3805,8 +3860,8 @@ mod input_tests {
         ])
         .unwrap();
         assert_eq!(
-            cycle_independent.cpu_execution.mode,
-            CpuExecutionMode::CycleIndependent
+            cycle_independent.cpu_execution_mode,
+            Some(CpuExecutionMode::CycleIndependent)
         );
         assert!(
             parse_gui_args(&[
@@ -3861,6 +3916,39 @@ mod input_tests {
     }
 
     #[test]
+    fn cpu_execution_settings_come_from_config_and_cli_overrides_them() {
+        assert_eq!(
+            cpu_execution_from_yaml("cpu:\n  microarchitecture: cached\n").unwrap(),
+            CpuExecutionSettings::default()
+        );
+        assert_eq!(
+            cpu_execution_from_yaml("cpu:\n  execution: strict\n  time_slice_ms: 3\n").unwrap(),
+            CpuExecutionSettings {
+                mode: CpuExecutionMode::Strict,
+                time_slice_ms: 3,
+            }
+        );
+        for bad in ["execution: fast", "time_slice_ms: 0", "time_slice_ms: 17"] {
+            assert!(cpu_execution_from_yaml(&format!("cpu:\n  {bad}\n")).is_err());
+        }
+
+        let path = std::env::temp_dir().join(format!("cpt32-exec-{}.yaml", std::process::id()));
+        std::fs::write(
+            &path,
+            "cpu:\n  execution: cycle-independent\n  time_slice_ms: 3\n",
+        )
+        .unwrap();
+        let from_config = resolve_cpu_execution(&path, None, None).unwrap();
+        let overridden =
+            resolve_cpu_execution(&path, Some(CpuExecutionMode::Strict), Some(12)).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(from_config.mode, CpuExecutionMode::CycleIndependent);
+        assert_eq!(from_config.time_slice_ms, 3);
+        assert_eq!(overridden.mode, CpuExecutionMode::Strict);
+        assert_eq!(overridden.time_slice_ms, 12);
+    }
+
+    #[test]
     fn cpu_time_slice_cli_value_is_bounded_and_reported() {
         let options = parse_gui_args(&[
             "guest.bin".into(),
@@ -3868,7 +3956,7 @@ mod input_tests {
             "12".into(),
         ])
         .unwrap();
-        assert_eq!(options.cpu_execution.time_slice_ms, 12);
+        assert_eq!(options.cpu_time_slice_ms, Some(12));
         assert!(parse_gui_args(&["guest.bin".into(), "--cpu-time-slice-ms=0".into(),]).is_err());
         assert!(parse_gui_args(&["guest.bin".into(), "--cpu-time-slice-ms=17".into(),]).is_err());
     }
