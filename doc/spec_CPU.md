@@ -75,9 +75,12 @@ BMC, IRQC, PeC, CPU registers, expansion cards), timer IRQ deadlines,
 HALT/IRET, and `run` budget exits flush deferred cycles. Accesses to
 timing-insensitive devices (RAM/ROM, VDP/VRAM, VPU, SGU, RNG, UART; see §1.5)
 do not, because no device can observe the difference. CPU cycle
-budgets and multiply/divide latency remain unchanged. DMA channels that are
-busy (even when globally disabled), active IDC commands, and any installed
-expansion card retain per-cycle device processing. Idle IDC time advances by
+budgets and multiply/divide latency remain unchanged. DMA beats, IDC
+deadlines and aborts, and busy memory-to-memory channels (even when globally
+disabled) retain per-cycle device processing. An IDC command waiting for its
+media, with or without a DMA channel waiting on it, batches up to the cycle
+before its next deadline, and any installed expansion card ends the window at
+its next event. Idle IDC time advances by
 the complete elapsed amount; batching must not substitute system-clock advance
 for active IDC ticks or DMA arbitration.
 
@@ -139,7 +142,7 @@ after a hot block has declined the batch path 32 times (e.g. during DMA or at
 budget/window edges); until then those cycles are interpreted.
 
 Idle device progression batches up to 256 cycles using the `cached-relaxed`
-policy. MMIO, timer deadlines, active DMA/IDC, expansion cards, HALT/IRET, and
+policy. MMIO, timer and IDC deadlines, DMA beats, expansion cards, HALT/IRET, and
 run-budget exit force synchronization. VSync remains host-frame driven. Single
 stepping and `--profile-cpu` use Cached execution and strict per-cycle device
 updates; profiling therefore describes the fallback engine rather than native

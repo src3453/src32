@@ -338,3 +338,34 @@ fn halted_idc_dma_matches_per_cycle_ticks() {
 fn polled_idc_dma_fast_forward_matches_per_cycle_ticks() {
     check(Wait::Poll);
 }
+
+/// `jit-relaxed` samples IRQs per block, so it cannot run in lockstep; its
+/// results must still match. It runs natively while the DMA waits for the
+/// media, including the loop that watches the destination.
+#[cfg(feature = "jit")]
+#[test]
+fn jit_relaxed_polled_idc_dma_sees_the_beats_in_order() {
+    let dir = disk_dir("jit-relaxed");
+    let mut cpu = machine(CpuKind::JitRelaxed, Wait::Poll, &dir);
+    cpu.set_jit_tier_thresholds(2, 0);
+    cpu.run(5_000_000);
+    assert!(
+        !cpu.is_running() && cpu.read_reg(6) == 1,
+        "pc={:#x}",
+        cpu.pc()
+    );
+    assert_eq!(cpu.read_reg(5), 0, "IDC error");
+    let remain = cpu.read_reg(7);
+    assert!(remain < 0x300 && remain > 0x200, "R7 {remain:#x}");
+    let seen = cpu.read_reg(8);
+    assert!((0x7E0..=0x800).contains(&seen), "R8 {seen:#x}");
+    for offset in (0..SECTORS * 512 - 512).step_by(4) {
+        assert_eq!(
+            cpu.read_debug_mem_u32_be(BUF_B + 512 + offset),
+            cpu.read_debug_mem_u32_be(BUF_A + offset),
+            "read-back {offset:#x}"
+        );
+    }
+    assert!(cpu.jit_stats().unwrap().native_instructions > 1000);
+    std::fs::remove_dir_all(&dir).ok();
+}

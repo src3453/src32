@@ -340,3 +340,16 @@ checksum（`BENCH_EMU 9974D800`）は前後で一致。合成ループ（`cargo 
 ### FS2 の DIRTY 遅延解除（同日）
 
 続けて spec_FS2 §9.1 に遅延解除を加えた。fs サービスはディスク上の FS2 で成功した操作の後も DIRTY=1 を保持し、最後の更新から 20 ms、保持の開始から最大 500 ms、sync、unmount のいずれかで DIRTY=0 を 1 回書く（保持中の操作は DIRTY=1 も書かない）。データとメタデータは従来どおり write-through で、変わるのは電源断後に fsck が要る範囲だけ。`bench_disk` の IDC コマンドは 511 → 375（superblock 書込 150 → 14）、ゲスト時間は write-4k-chunks 61.4M → 44.3M、overwrite 60.6M → 43.5M、write-512-chunks 58.1M → 41.0M、create-8-small 54.8M → 38.9M、delete-8-small 31.7M → 24.3M。
+
+## IDC コマンド待ち中の relaxed バッチ（2026-12-21）
+
+`cached-relaxed`／`jit-relaxed` は、IDC のコマンドが 1 つでも active なら（シークやセクタを待つ間も）全デバイスを毎サイクル進め、JIT の実行枠も 0 だった。CPU がディスクを待たずに別の処理をする Linux では、ディスクアクセス中の実行が大きく遅くなった。IDC の締切の手前までと、DMA チャネルがどれもバスを要求していない間は、まとめて進めるようにした（`Bus::relaxed_window`）。締切と DMA ビートは従来どおり 1 サイクルずつ処理する。
+
+Linux でゲスト 10 秒分の実行にかかったホストの実時間（testbench、修正前 → 後）。ゲストの転送速度は前後で同じ。
+
+| 負荷 | jit-relaxed | cached-relaxed |
+|---|---:|---:|
+| `dd` でパーティションを読み続ける | 31.4 → 13.7 s | 25.7 → 17.2 s |
+| `dd` と空ループを同時に実行 | 35.8 → 9.5 s | 32.1 → 22.9 s |
+
+読み続ける負荷は、まだ実時間より遅い。残りは PIO の 1 byte ごとの MMIO と DMA ビートのサイクル単位の処理と考えているが、割合は測っていない。

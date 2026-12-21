@@ -243,6 +243,10 @@ pub struct Bus {
     /// loop could then observe or overwrite them in a different order.
     hazard_epoch: Cell<u32>,
     hazard_pages: Box<[Cell<u64>; HAZARD_WORDS]>,
+    /// `dma_epoch` of a transfer during which native code accessed memory.
+    /// Those addresses are not recorded, so every page counts as accessed.
+    #[cfg(feature = "jit")]
+    native_hazard_epoch: Option<u32>,
     /// Device index + 1 for every 64 KiB page that one device covers
     /// entirely, 0 where a page is unmapped or shared by smaller devices
     /// (those fall back to the scan). Rebuilt by `add_device`.
@@ -283,6 +287,8 @@ impl Bus {
             dma_epoch: Rc::new(Cell::new(0)),
             hazard_epoch: Cell::new(0),
             hazard_pages: Box::new(std::array::from_fn(|_| Cell::new(0))),
+            #[cfg(feature = "jit")]
+            native_hazard_epoch: None,
             page_devices: vec![0; 1 << (32 - DEVICE_PAGE_SHIFT)].into_boxed_slice(),
         }
     }
@@ -366,6 +372,10 @@ impl Bus {
             return true;
         };
         if lo_window != hi_window {
+            return true;
+        }
+        #[cfg(feature = "jit")]
+        if self.native_hazard_epoch == Some(self.dma_epoch.get()) {
             return true;
         }
         if self.hazard_epoch.get() != self.dma_epoch.get() {
@@ -958,8 +968,38 @@ impl Bus {
         true
     }
 
-    /// Experimental idle-device batching. Active transfers retain the ordinary
-    /// cycle-by-cycle path. Bus accesses flush the batch. Expansion-card
+    /// Ticks from now that may be batched, deadline cycle included, or `None`
+    /// when the next tick has to run by itself: an IDC deadline or abort is
+    /// due, a DMA channel requests the bus, or a memory transfer is busy. A
+    /// command waiting for its media, with or without a DMA channel, batches
+    /// up to its next deadline.
+    fn relaxed_window(&self) -> Option<u64> {
+        let idc_quiet = match &self.idc {
+            Some(idc) => idc.borrow().cycles_without_event(),
+            None => u128::MAX,
+        };
+        if idc_quiet == 0 {
+            return None;
+        }
+        if self.dma_any_busy.get() {
+            let dmac = self.dmac.as_ref()?.borrow();
+            let busy = self.dma_busy.get();
+            let waits_for_idc = (0..8u8)
+                .filter(|index| busy & (1 << index) != 0)
+                .all(|index| dmac.uses_idc_endpoint(usize::from(index)));
+            if !waits_for_idc || dmac.request_mask() != 0 {
+                return None;
+            }
+        }
+        let event = self
+            .cycles_until_next_event()
+            .unwrap_or(RELAXED_DEVICE_WINDOW)
+            .clamp(1, RELAXED_DEVICE_WINDOW);
+        Some(u128::from(event).min(idc_quiet) as u64)
+    }
+
+    /// Experimental idle-device batching. DMA beats and IDC deadlines retain
+    /// the ordinary cycle-by-cycle path. Bus accesses flush the batch. Expansion-card
     /// deadlines end the window like timer deadlines (`cycles_until_next_event`);
     /// network frames that arrive during a batch are delivered when it flushes.
     #[inline]
@@ -975,19 +1015,11 @@ impl Bus {
     #[inline(never)]
     fn tick_relaxed_devices_slow(&mut self) {
         if self.relaxed_cycles == 0 {
-            if self.has_pending_dma()
-                || self
-                    .dmac
-                    .as_ref()
-                    .is_some_and(|dmac| !dmac.borrow().can_batch_idle())
-            {
+            let Some(window) = self.relaxed_window() else {
                 self.tick_devices();
                 return;
-            }
-            self.relaxed_limit = self
-                .cycles_until_next_event()
-                .unwrap_or(RELAXED_DEVICE_WINDOW)
-                .clamp(1, RELAXED_DEVICE_WINDOW);
+            };
+            self.relaxed_limit = window;
         }
         self.relaxed_cycles += 1;
         if self.relaxed_cycles >= self.relaxed_limit {
@@ -1003,28 +1035,14 @@ impl Bus {
         if self.relaxed_cycles != 0 {
             return self.relaxed_limit.saturating_sub(self.relaxed_cycles + 1);
         }
-        if self.has_pending_dma()
-            || self
-                .dmac
-                .as_ref()
-                .is_some_and(|dmac| !dmac.borrow().can_batch_idle())
-        {
-            return 0;
-        }
-        self.cycles_until_next_event()
-            .unwrap_or(RELAXED_DEVICE_WINDOW)
-            .clamp(1, RELAXED_DEVICE_WINDOW)
-            - 1
+        self.relaxed_window().map_or(0, |window| window - 1)
     }
 
     #[cfg(feature = "jit")]
     pub(crate) fn defer_native_idle_cycles(&mut self, cycles: u64) {
         debug_assert!(cycles <= self.native_idle_budget());
-        if self.relaxed_cycles == 0 {
-            self.relaxed_limit = self
-                .cycles_until_next_event()
-                .unwrap_or(RELAXED_DEVICE_WINDOW)
-                .clamp(1, RELAXED_DEVICE_WINDOW);
+        if self.relaxed_cycles == 0 && cycles != 0 {
+            self.relaxed_limit = self.relaxed_window().expect("native cycles need a window");
         }
         self.relaxed_cycles += cycles;
     }
@@ -1060,6 +1078,9 @@ impl Bus {
     /// arbitration a timing-insensitive CPU access leaves behind.
     #[cfg(feature = "jit")]
     pub(crate) fn note_native_memory_access(&mut self) {
+        if self.dma_busy.get() != 0 {
+            self.native_hazard_epoch = Some(self.dma_epoch.get());
+        }
         self.uncontended_cpu_access();
     }
 
@@ -1071,6 +1092,11 @@ impl Bus {
                 idc.borrow_mut().advance_idle_cycles(cycles);
             }
             self.advance_system_cycles(cycles);
+            // While a command or transfer is pending, each of these ticks
+            // would have run by itself and latched "no request".
+            if let (true, Some(bmc)) = (self.has_pending_dma(), &self.bmc) {
+                bmc.borrow_mut().grant(0);
+            }
         }
     }
 
@@ -2025,6 +2051,56 @@ mod relaxed_device_tests {
         bus.tick_relaxed_devices();
         bus.flush_relaxed_devices();
         assert_eq!(bus.system_cycles(), window + 3);
+    }
+
+    #[test]
+    fn relaxed_ticks_batch_while_the_idc_waits_for_its_media() {
+        use crate::devices::pec::idc::idc::{IDC_BASE, Idc, connect_idc};
+        let dir = std::env::temp_dir().join(format!("cpt32-relaxed-idc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.img"), vec![0u8; 512]).unwrap();
+        std::fs::write(
+            dir.join("config.yaml"),
+            "disk:\n  - slot: 0\n    type: hdd\n    image: a.img\n",
+        )
+        .unwrap();
+        let command = || {
+            let mut bus = Bus::new();
+            crate::devices::ram::connect_ram(&mut bus);
+            connect_bmc_dmac(&mut bus);
+            connect_idc(
+                &mut bus,
+                Idc::load_drives(&dir.join("config.yaml")).unwrap(),
+            );
+            bus.write_u32_be(IDC_BASE + 0x20, 1); // SECTOR_COUNT
+            bus.write_u32_be(IDC_BASE + 0x18, 1); // READ
+            bus
+        };
+        let drq = |bus: &mut Bus| bus.read_u32_be(IDC_BASE + 0x08) & 8 != 0;
+        // Strict ticks from the command to DRQ.
+        let mut strict = command();
+        let mut ticks = 0u64;
+        while !drq(&mut strict) {
+            strict.tick_devices();
+            ticks += 1;
+            assert!(ticks < 10_000_000);
+        }
+        assert!(ticks > 1000, "the media has a latency");
+        // Relaxed ticks batch, and DRQ rises after the same number of them.
+        let mut relaxed = command();
+        let start = relaxed.system_cycles();
+        for _ in 0..100 {
+            relaxed.tick_relaxed_devices();
+        }
+        assert_eq!(relaxed.system_cycles(), start, "not batched");
+        for _ in 100..ticks - 1 {
+            relaxed.tick_relaxed_devices();
+        }
+        assert!(!drq(&mut relaxed), "early");
+        relaxed.tick_relaxed_devices();
+        assert!(drq(&mut relaxed), "late");
+        assert_eq!(relaxed.system_cycles(), strict.system_cycles());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
