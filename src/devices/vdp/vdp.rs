@@ -75,6 +75,42 @@ pub struct CompositorDebugInfo {
     pub gp_components: [Vec<String>; 8],
 }
 
+/// (output GP, pixel) of each source of one output pixel. Sources on the same
+/// GP are blended in index order; absent sources are transparent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PixelSources(pub [(u8, Rgba); 4]);
+
+impl PixelSources {
+    pub const BASE: usize = 0;
+    pub const OVERLAY: usize = 1;
+    pub const SGC: usize = 2;
+    pub const VPU: usize = 3;
+    pub const NAMES: [&str; 4] = ["Base (bitmap / PCG)", "PCG overlay", "SGC", "VPU"];
+
+    /// The eight planes, blending the sources selected by `sources`.
+    pub fn planes(&self, sources: [bool; 4]) -> [Rgba; 8] {
+        let mut planes = [[0, 0, 0, 0]; 8];
+        for (&(gp, pixel), enabled) in self.0.iter().zip(sources) {
+            if enabled {
+                let plane = &mut planes[usize::from(gp & 7)];
+                *plane = source_over(pixel, *plane);
+            }
+        }
+        planes
+    }
+
+    /// The output color with `gp_mask` selecting planes (bit n = GPn).
+    pub fn compose(&self, sources: [bool; 4], gp_mask: u8) -> Rgba {
+        let mut planes = self.planes(sources);
+        for (gp, plane) in planes.iter_mut().enumerate() {
+            if gp_mask & (1 << gp) == 0 {
+                *plane = [0; 4];
+            }
+        }
+        compose_gp(planes, [0, 0, 0, 255])
+    }
+}
+
 pub enum VdpFramebuffer<'a> {
     Graphics {
         vram: &'a RefCell<Vec<u8>>,
@@ -205,6 +241,23 @@ impl<'a> VdpFramebuffer<'a> {
     }
 
     fn sample_pixel(&self, x: usize, y: usize, vpu: &Vpu) -> (u8, u8, u8) {
+        let planes = self.sample_sources(x, y, vpu).planes([true; 4]);
+        let composed = compose_gp(planes, [0, 0, 0, 255]);
+        (composed[0], composed[1], composed[2])
+    }
+
+    /// What each source contributes to one output pixel, for the debug GUI.
+    /// `None` outside the frame or with the display disabled.
+    pub fn pixel_sources(&self, x: usize, y: usize) -> Option<PixelSources> {
+        let vpu = match self {
+            VdpFramebuffer::Graphics { vpu, .. } | VdpFramebuffer::Pcg { vpu, .. } => *vpu,
+            VdpFramebuffer::Blank => return None,
+        };
+        let (width, height) = self.dimensions();
+        (x < width && y < height).then(|| self.sample_sources(x, y, &vpu.borrow()))
+    }
+
+    fn sample_sources(&self, x: usize, y: usize, vpu: &Vpu) -> PixelSources {
         let base = match self {
             VdpFramebuffer::Graphics {
                 renderer,
@@ -254,7 +307,7 @@ impl<'a> VdpFramebuffer<'a> {
                 *cursor_blink_tick,
                 *wide_font_base,
             ),
-            VdpFramebuffer::Blank => (0, 0, 0),
+            VdpFramebuffer::Blank => return PixelSources::default(),
         };
         let (sgc_pixels, sgc_gp, base_gp) = match self {
             VdpFramebuffer::Graphics {
@@ -269,10 +322,10 @@ impl<'a> VdpFramebuffer<'a> {
                 base_gp,
                 ..
             } => (sgc_pixels, *sgc_gp, *base_gp),
-            VdpFramebuffer::Blank => return (0, 0, 0),
+            VdpFramebuffer::Blank => return PixelSources::default(),
         };
-        let mut layers = [[0, 0, 0, 0]; 8];
-        layers[base_gp as usize] = [base.0, base.1, base.2, 255];
+        let mut sources = PixelSources::default();
+        sources.0[PixelSources::BASE] = (base_gp, [base.0, base.1, base.2, 255]);
         if let VdpFramebuffer::Graphics {
             pcg,
             pcg_overlay_enable: true,
@@ -318,8 +371,7 @@ impl<'a> VdpFramebuffer<'a> {
                 *pcg_cursor_blink_tick,
                 *pcg_wide_font_base,
             );
-            layers[*pcg_output_gp as usize] =
-                source_over([rgb.0, rgb.1, rgb.2, 255], layers[*pcg_output_gp as usize]);
+            sources.0[PixelSources::OVERLAY] = (*pcg_output_gp, [rgb.0, rgb.1, rgb.2, 255]);
         }
         let sprite = match self {
             VdpFramebuffer::Graphics {
@@ -347,7 +399,7 @@ impl<'a> VdpFramebuffer<'a> {
                 }
             }
         };
-        layers[sgc_gp as usize] = source_over(sprite, layers[sgc_gp as usize]);
+        sources.0[PixelSources::SGC] = (sgc_gp, sprite);
         let (vx, vy) = match self {
             VdpFramebuffer::Graphics {
                 width,
@@ -363,9 +415,8 @@ impl<'a> VdpFramebuffer<'a> {
         };
         let (r, g, b, a) = vpu.pixel(vx, vy);
         let vpu_pixel = [r, g, b, a];
-        layers[vpu.output_gp as usize] = source_over(vpu_pixel, layers[vpu.output_gp as usize]);
-        let composed = compose_gp(layers, [0, 0, 0, 255]);
-        (composed[0], composed[1], composed[2])
+        sources.0[PixelSources::VPU] = (vpu.output_gp, vpu_pixel);
+        sources
     }
 
     fn read_border_pixel(vram: &RefCell<Vec<u8>>, border_color: u8) -> (u8, u8, u8) {
@@ -562,6 +613,15 @@ impl Vdp {
     /// Upload an in-memory 8x16 PCG font.
     pub fn load_pcg_font_8x16_bytes(&self, font_data: &[u8]) -> io::Result<()> {
         self.pcg.load_font_8x16_bytes(font_data)
+    }
+
+    /// The devices and VRAM behind the debug GUI windows.
+    pub fn sgc(&self) -> &Sgc {
+        &self.sgc
+    }
+
+    pub fn vpu(&self) -> &Rc<RefCell<Vpu>> {
+        &self.vpu
     }
 
     /// Enables the approximate WGSL path for v2 draws (`vpu.gpu` in config.yaml).

@@ -108,8 +108,13 @@ impl V1Vertex {
     }
 }
 
+mod debug;
+pub use debug::{STATUS_ERROR_BITS, VpuSnapshot, opcode_name};
+
 pub struct Vpu {
     vram: Rc<RefCell<Vec<u8>>>,
+    /// Executed commands for the debug GUI; `None` unless capture is on.
+    log: Option<crate::devices::debug::CommandLog>,
     matrices: [[f32; 16]; 3],
     shading_mode: u32,
     lighting_enabled: bool,
@@ -305,6 +310,7 @@ impl Vpu {
             constants: [Box::new([[0.0; 4]; CONSTANTS]), Box::new([[0.0; 4]; CONSTANTS])],
             layout: None,
             samplers: [(NO_ID, SamplerMode::NEAREST_CLAMP); SAMPLERS],
+            log: None,
             fifo: Vec::new(),
             command: Vec::new(),
             expected: None,
@@ -502,6 +508,13 @@ impl Vpu {
         let opcode = self.command[0] as u8;
         let p = std::mem::take(&mut self.command).split_off(1);
         self.work_cycles = 0;
+        // Sticky error bits are cleared while logging so this command's own
+        // errors are visible, then restored.
+        let earlier_errors = self.log.as_ref().map(|_| {
+            let errors = self.status & debug::STATUS_ERROR_BITS;
+            self.status &= !debug::STATUS_ERROR_BITS;
+            errors
+        });
         let ok = match opcode {
             0x01 if p.len() == 2 => self.set_state(p[0], p[1]),
             0x02 if p.len() == 17 && p[0] <= 2 => {
@@ -547,6 +560,15 @@ impl Vpu {
         };
         if !ok {
             self.status |= COMMAND_ERROR;
+        }
+        if let Some(earlier_errors) = earlier_errors {
+            let failed = self.status & debug::STATUS_ERROR_BITS != 0;
+            self.status |= earlier_errors;
+            if let Some(log) = &mut self.log {
+                let mut words = vec![u32::from(opcode) << 24 | p.len() as u32];
+                words.extend_from_slice(&p);
+                log.push(opcode, &words, !failed);
+            }
         }
         if let Some(timer) = &self.timer {
             let clear_pixels = if opcode == 0x04 && p.len() == 3 {

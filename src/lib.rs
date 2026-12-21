@@ -27,6 +27,7 @@ pub mod devices {
     pub mod bmc;
     pub mod subcpu;
     pub mod cpu;
+    pub mod debug;
     #[cfg(not(target_arch = "wasm32"))]
     pub mod expansion;
     #[cfg(target_arch = "wasm32")]

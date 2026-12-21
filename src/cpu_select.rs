@@ -219,6 +219,25 @@ pub fn split_cpu_arg(args: &[String]) -> Result<(Vec<String>, Option<CpuKind>), 
     Ok((rest, selected))
 }
 
+/// Execution counters of the selected micro-architecture, for the debug GUI.
+/// Each `Option` is `None` when the CPU kind does not have that structure.
+#[derive(Debug, Clone, Copy)]
+pub struct CpuCounters {
+    pub kind: CpuKind,
+    pub cycles: u128,
+    pub instructions: u128,
+    /// Decoded-instruction cache of the interpreters: (hits, misses).
+    pub decode_cache: Option<(u128, u128)>,
+    /// Pipeline L1 caches: (I hits, I misses, D hits, D misses), wrapping.
+    pub l1: Option<(u32, u32, u32, u32)>,
+    /// Pipeline (stall cycles, flush events).
+    pub pipeline: Option<(u128, u128)>,
+    pub jit: Option<crate::cpu::JitStats>,
+    pub dispatch: Option<crate::cpu_dispatch::DispatchStats>,
+    pub sdram: Option<crate::sdram::SdramStats>,
+    pub spin_skipped_cycles: u128,
+}
+
 /// Shared harness over scalar, cached, native JIT, and pipeline execution.
 /// ISA state is preserved; timing, CPUID features, and instruction-fetch bus
 /// traffic depend on the selected microarchitecture.
@@ -387,6 +406,27 @@ impl AnyCpu {
                 }
             }
             AnyCpu::Pipelined(_) => CpuKind::Pipelined,
+        }
+    }
+
+    pub fn counters(&self) -> CpuCounters {
+        CpuCounters {
+            kind: self.kind(),
+            cycles: self.cycles(),
+            instructions: self.instructions_executed(),
+            decode_cache: self.instruction_cache_stats(),
+            l1: match self {
+                Self::Pipelined(cpu) => Some(cpu.cache_stats()),
+                _ => None,
+            },
+            pipeline: self.pipeline_stats(),
+            jit: self.jit_stats(),
+            dispatch: match self {
+                Self::Cached(cpu) => cpu.dispatch_stats(),
+                _ => None,
+            },
+            sdram: self.sdram_report().map(|(_, _, stats)| stats),
+            spin_skipped_cycles: self.spin_skipped_cycles(),
         }
     }
 

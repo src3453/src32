@@ -89,6 +89,14 @@ impl Texture {
         Self { format: Format::Rgba8888, width, height, levels: 1, cube: false, storage: Storage::Internal(rgba) }
     }
 
+    /// Where the texels live, for the debug GUI.
+    pub fn storage_kind(&self) -> String {
+        match &self.storage {
+            Storage::Vram(base) => format!("VRAM 0x{base:06X}"),
+            Storage::Internal(data) => format!("VPU internal, {} bytes", data.len()),
+        }
+    }
+
     fn faces(&self) -> usize {
         if self.cube { 6 } else { 1 }
     }

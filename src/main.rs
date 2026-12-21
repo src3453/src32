@@ -45,6 +45,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowAttributes};
 
 mod audio;
+mod debug_views;
 mod monitor;
 mod render;
 
@@ -1211,6 +1212,49 @@ impl PerformanceStats {
         }
     }
 }
+/// Speed and MIPS shown at the right of the menu bar, averaged over
+/// `SpeedMeter::PERIOD` so the digits stay readable.
+#[derive(Default)]
+struct SpeedMeter {
+    elapsed: Duration,
+    emulated_cycles: u128,
+    instructions: u128,
+    frames_since: Option<Instant>,
+    /// (multiple of realtime, millions of instructions per second), per host
+    /// time spent emulating. `None` while nothing runs.
+    value: Option<(f64, f64)>,
+}
+
+impl SpeedMeter {
+    const PERIOD: Duration = Duration::from_millis(500);
+
+    fn add(&mut self, now: Instant, elapsed: Duration, emulated_cycles: u128, instructions: u128) {
+        self.elapsed += elapsed;
+        self.emulated_cycles += emulated_cycles;
+        self.instructions += instructions;
+        let since = *self.frames_since.get_or_insert(now);
+        if now.duration_since(since) < Self::PERIOD {
+            return;
+        }
+        let stats = PerformanceStats::from_deltas(0, self.emulated_cycles, self.instructions, self.elapsed, None);
+        let value = stats
+            .runtime_percent
+            .map(|percent| (realtime_multiplier(percent), stats.kips / 1_000.0));
+        *self = Self {
+            value,
+            frames_since: Some(now),
+            ..Self::default()
+        };
+    }
+
+    fn label(&self) -> String {
+        match self.value {
+            Some((speed, mips)) => format!("{speed:.2}x realtime | {mips:.1} MIPS"),
+            None => "-- x realtime | -- MIPS".to_string(),
+        }
+    }
+}
+
 const FRAME_PROFILE_STAGE_NAMES: [&str; 5] = [
     "VDP tick + VSync IRQ",
     "CPU emulation",
@@ -1312,6 +1356,8 @@ struct DebugUiState {
     audio_muted: [bool; 5],
     audio_levels: [(f32, f32); 5],
     expansion: ExpansionDebugState,
+    views: debug_views::DebugViews,
+    speed: SpeedMeter,
 }
 
 /// Per-frame view of WASM expansion-card statistics for the debug GUI.
@@ -1460,6 +1506,9 @@ enum DebugWindow {
     AudioMixer,
     ExpansionCards,
     Mmu,
+    Sgc,
+    Vpu,
+    CpuCounters,
 }
 
 impl DebugWindow {
@@ -1474,8 +1523,11 @@ impl DebugWindow {
         Self::AudioMixer,
         Self::ExpansionCards,
         Self::Mmu,
+        Self::Sgc,
+        Self::Vpu,
+        Self::CpuCounters,
     ];
-    const COUNT: usize = 10;
+    const COUNT: usize = 13;
 
     fn label(self) -> &'static str {
         match self {
@@ -1489,6 +1541,9 @@ impl DebugWindow {
             Self::AudioMixer => "Audio Mixer",
             Self::ExpansionCards => "WASM Expansion Cards",
             Self::Mmu => "MMU / TLB (Extension V)",
+            Self::Sgc => "SGC Debug",
+            Self::Vpu => "VPU Debug",
+            Self::CpuCounters => "CPU Cache / JIT Statistics",
         }
     }
 }
@@ -1524,6 +1579,8 @@ impl DebugUiState {
             audio_muted: [false; 5],
             audio_levels: [(0.0, 0.0); 5],
             expansion: ExpansionDebugState::default(),
+            views: Default::default(),
+            speed: SpeedMeter::default(),
         }
     }
 
@@ -1584,7 +1641,6 @@ impl DebugUiState {
         &mut self,
         ui: &Ui,
         cpu: &mut AnyCpu,
-        vdp: &Rc<RefCell<Vdp>>,
         cpu_execution: &mut CpuExecutionSettings,
         crt: &mut render::CrtSettings,
     ) {
@@ -1640,6 +1696,14 @@ impl DebugUiState {
                     self.show_licenses = true;
                 }
             });
+            // Right-aligned, unless the menus leave no room for it.
+            let speed = self.speed.label();
+            let x = ui.window_size()[0] - ui.calc_text_size(&speed)[0] - 12.0;
+            ui.same_line();
+            if x > ui.cursor_pos()[0] {
+                ui.set_cursor_pos([x, ui.cursor_pos()[1]]);
+            }
+            ui.text(speed);
         });
 
         if self.show_licenses {
@@ -1685,9 +1749,18 @@ impl DebugUiState {
         if self.visible_windows[DebugWindow::BusComposition as usize] {
             self.draw_bus_composition(ui, cpu);
         }
-        if self.visible_windows[DebugWindow::Compositor as usize] {
-            self.draw_compositor(ui, vdp);
-        }
+        let [mut sgc, mut vpu, mut compositor, mut counters] = [
+            DebugWindow::Sgc,
+            DebugWindow::Vpu,
+            DebugWindow::Compositor,
+            DebugWindow::CpuCounters,
+        ]
+        .map(|window| self.visible_windows[window as usize]);
+        self.views.draw(ui, &mut sgc, &mut vpu, &mut compositor, &mut counters);
+        self.visible_windows[DebugWindow::Sgc as usize] = sgc;
+        self.visible_windows[DebugWindow::Vpu as usize] = vpu;
+        self.visible_windows[DebugWindow::Compositor as usize] = compositor;
+        self.visible_windows[DebugWindow::CpuCounters as usize] = counters;
         if self.visible_windows[DebugWindow::Performance as usize] {
             self.draw_performance(ui);
         }
@@ -2253,34 +2326,6 @@ impl DebugUiState {
         }
     }
 
-    fn draw_compositor(&mut self, ui: &Ui, vdp: &Rc<RefCell<Vdp>>) {
-        let info = vdp.borrow().compositor_debug_info();
-        ui.window("Compositor Debug")
-            .size([620.0, 460.0], Condition::FirstUseEver)
-            .build(|| {
-                ui.text(format!(
-                    "Display: {:?} | {} | Output: {}x{}",
-                    info.display_mode,
-                    if info.enabled { "enabled" } else { "disabled" },
-                    info.width,
-                    info.height
-                ));
-                ui.text("Composition order: GP0 (back) to GP7 (front)");
-                ui.separator();
-                for (gp, components) in info.gp_components.iter().enumerate() {
-                    ui.text(format!("GP{gp}"));
-                    if components.is_empty() {
-                        ui.same_line();
-                        ui.text("No configured image source");
-                    } else {
-                        for component in components {
-                            ui.bullet_text(component);
-                        }
-                    }
-                }
-            });
-    }
-
     fn draw_controls(
         &mut self,
         ui: &Ui,
@@ -2712,6 +2757,12 @@ impl DebugGui {
                 cycle_budget,
             );
             self.state.performance = Some(stats);
+            self.state.speed.add(
+                Instant::now(),
+                emulation_elapsed,
+                emulated_cycles.saturating_sub(last_emulated_cycles),
+                instructions.saturating_sub(last_instructions),
+            );
             self.state
                 .record_cpu_utilization(stats.cpu_utilization_percent);
             if let Some(runtime_percent) = stats.runtime_percent {
@@ -2738,11 +2789,27 @@ impl DebugGui {
                     render::FrameError::Overlay(format!("ImGui frame prepare failed: {err}"))
                 })?;
 
+            let visible = |window: DebugWindow| self.state.visible_windows[window as usize];
+            let visibility = debug_views::Visibility {
+                sgc: visible(DebugWindow::Sgc),
+                vpu: visible(DebugWindow::Vpu),
+                compositor: visible(DebugWindow::Compositor),
+                cpu: visible(DebugWindow::CpuCounters),
+            };
+            self.state.views.prepare(
+                visibility,
+                cpu,
+                vdp,
+                &mut self.renderer,
+                presenter.device(),
+                presenter.queue(),
+            );
+
             let ui = self.imgui.frame();
             self.menu_bar_height = ui.frame_height();
             let mut crt = presenter.crt_settings();
             self.state
-                .draw_windows(ui, cpu, vdp, cpu_execution, &mut crt);
+                .draw_windows(ui, cpu, cpu_execution, &mut crt);
             presenter.set_crt_settings(crt);
             self.platform.prepare_render(ui, window);
             let framebuffer_scale = f64::from(self.imgui.io().display_framebuffer_scale[1]);
@@ -3638,6 +3705,20 @@ mod input_tests {
         let flat = mouse_position_to_guest(near_corner, size, 0.0, 0.0);
         let curved = mouse_position_to_guest(near_corner, size, 0.0, 0.05);
         assert!(curved.0 < flat.0 && curved.1 < flat.1);
+    }
+
+    #[test]
+    fn speed_meter_averages_a_period_and_blanks_when_idle() {
+        let mut meter = SpeedMeter::default();
+        let start = Instant::now();
+        let cycles = u128::from(cpt32::sys::master_clock());
+        meter.add(start, Duration::from_millis(250), cycles / 2, 1_000_000);
+        assert_eq!(meter.value, None);
+        meter.add(start + SpeedMeter::PERIOD, Duration::from_millis(250), cycles / 2, 1_000_000);
+        let (speed, mips) = meter.value.unwrap();
+        assert!((speed - 2.0).abs() < 1e-6 && (mips - 4.0).abs() < 1e-6);
+        meter.add(start + SpeedMeter::PERIOD * 2, Duration::ZERO, 0, 0);
+        assert_eq!(meter.value, None);
     }
 
     #[test]

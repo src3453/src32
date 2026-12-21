@@ -43,8 +43,15 @@ const OP_FILL_ELLIPSE: u8 = 0x16;
 const OP_BLIT: u8 = 0x17;
 const OP_NOP: u8 = 0xff;
 
+mod debug;
+pub use debug::{SgcSnapshot, SgcSprite, opcode_name};
+
 pub struct Sgc {
     vram: Rc<RefCell<Vec<u8>>>,
+    /// Executed commands for the debug GUI; `None` unless capture is on.
+    log: RefCell<Option<crate::devices::debug::CommandLog>>,
+    /// A command is executing, so an error belongs to the last log entry.
+    executing: Cell<bool>,
     enabled: bool,
     sat_base: u32,
     sprite_count: u32,
@@ -81,6 +88,8 @@ impl Sgc {
             output_gp: 1,
             status: Cell::new(0),
             fifo: RefCell::new(VecDeque::with_capacity(FIFO_CAPACITY)),
+            log: RefCell::new(None),
+            executing: Cell::new(false),
             fifo_write_latch: 0,
             fifo_write_mask: 0,
             color_index: Cell::new(0),
@@ -385,6 +394,7 @@ impl Sgc {
             discarded = vec![0; (stride.max(0) * height) as usize * self.bytes_per_pixel()];
         }
         loop {
+            self.executing.set(false);
             let Some(&header) = fifo.front() else { break };
             let opcode = (header >> 24) as u8;
             let length = match opcode {
@@ -411,6 +421,10 @@ impl Sgc {
                     y1: clip.y1,
                 };
                 timer.schedule(length as u32, sgc_command_cycles(&words[..length], bounds));
+            }
+            if let Some(log) = self.log.borrow_mut().as_mut() {
+                log.push(opcode, &words[..length], true);
+                self.executing.set(true);
             }
             match opcode {
                 OP_SET_COLOR => {
@@ -757,6 +771,11 @@ impl Sgc {
 
     fn set_error(&self, bit: u32) {
         self.status.set(self.status.get() | bit);
+        if self.executing.get() {
+            if let Some(log) = self.log.borrow_mut().as_mut() {
+                log.mark_last_failed();
+            }
+        }
     }
 }
 

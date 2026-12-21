@@ -47,6 +47,15 @@ Assembler は出力拡張子で形式を選択します。raw `.bin` が既定�
 python3 tools/asm/asm.py program.asm -o program.wax --entry start
 ```
 
+デバッグ GUI のメニューバー右端には、直近約 0.5 秒の実行速度（実時間の何倍か）と MIPS を表示します。どちらも CPU エミュレーションにかかったホスト時間が基準で、VSync 待ちと描画は含みません。`Windows` メニューには次の解析ウィンドウがあります。
+
+- `VPU Debug`: 状態、実行したコマンド列（エラーになったものは `!!`）、カラー／表示／深度バッファ、シェーダープログラムの逆アセンブル、定数、テクスチャ
+- `SGC Debug`: レジスタと FIFO、コマンド列、合成出力と表示面・描画面、スプライト一覧
+- `Compositor Debug`: ソース／GP ごとのプレビュー。ソースや GP の表示切り替え（プレビューのみ）と、マウスを重ねた画素の内訳
+- `CPU Cache / JIT Statistics`: 命令デコードキャッシュ、L1 キャッシュ、JIT のネイティブ実行割合などのヒット率と履歴
+
+コマンド列はウィンドウを開いている間だけ記録します（直近 1024 件、1 件あたり先頭 40 ワード）。
+
 デバッグ GUI を有効にするには `--debug-gui` を指定します。デバッグ GUI 起動時に一時停止する場合は `--start-paused` も指定してください。
 
 CPU実行ポリシーは `--cpu-execution strict|best-effort|cycle-independent` で選びます。既定は `best-effort` です。`Strict` は `Cycles / frame` を正確に実行し、処理が重いとGUIも遅れます。`Best-effort` はサイクル上限または時間上限の早い方で停止し、未実行分を次フレームへ繰り越しません。`Cycle-independent` はサイクル上限を無視し、時間スライス内で実行します。時間上限は `--cpu-time-slice-ms` で1〜16 ms（既定8 ms）に設定でき、デバッグGUIの `Debug Controls` でも切り替えられます。時間上限は256サイクル単位で確認するソフト上限であり、1バッチ分だけ超えることがあります。
