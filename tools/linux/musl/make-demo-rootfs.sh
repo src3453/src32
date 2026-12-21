@@ -1,6 +1,7 @@
 #!/bin/bash
 # The interactive BusyBox system: BusyBox (ash is /bin/sh) as init, the demo and
-# test programs of the CPT32 drivers (vputest, sgctest, gldemo), and the kernel
+# test programs of the CPT32 drivers (vputest, sgctest, gldemo), the console's
+# double width font, and the kernel
 # Image with it all as the initramfs. Run on Linux/WSL after build-musl.sh and
 # build-busybox.sh; headers_install must have run for the kernel in $KOUT.
 #
@@ -27,6 +28,10 @@ file /bin/pcgmode $OUT/pcgmode 755 0 0
 file /bin/sgctest $OUT/sgc/sgctest 755 0 0
 file /bin/gldemo $OUT/gl/gldemo 755 0 0
 file /etc/motd $here/rootfs/etc/motd 644 0 0
+dir /lib 755 0 0
+dir /lib/firmware 755 0 0
+dir /lib/firmware/cpt32 755 0 0
+file /lib/firmware/cpt32/unifont-bmp.chr $linux/../../assets/unifont-bmp.chr 644 0 0
 LIST
 EXTRA=$OUT/extra.list LIST=$OUT/rootfs.list "$here/make-rootfs.sh" >/dev/null
 ROOTFS_LIST=$OUT/rootfs.list "$linux/build.sh" >/dev/null

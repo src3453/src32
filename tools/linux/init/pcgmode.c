@@ -1,5 +1,7 @@
 /* pcgmode [0|1|2]: the PCG text console's display mode, as Foundation's `mode`.
  *   0  40x30, 8x8     1  80x30, 8x8     2  80x30, 8x16
+ * Mode 2 shows double width characters (Japanese etc.) as 16x16 glyphs when the
+ * driver finds its font, /lib/firmware/cpt32/unifont-bmp.chr.
  * Without an argument it prints the current mode. `40`, `80` and `8x16` are
  * accepted as well. The mode is the "mode" attribute of the console driver
  * (drivers/video/console/cpt32con.c). */
