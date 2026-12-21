@@ -46,4 +46,14 @@ X Window System: `x11/` builds xorg-server (kdrive + EXA, static) with a DDX for
 
 Boot from the IDC disk: `boot/boot.a` is the boot sector (BIOS loads LBA 0 to 0, R1 = drive). It copies itself to 0x00F00000, reads the header at LBA 1 (`LNXB`, version 1, size, image LBA, load 0, entry 0), reads the whole `Image` to 0 with one IDC/DMAC transfer and jumps to 0. `boot/mkdisk.py IMAGE -o linux.img [--pad-mib N]` builds the disk (boot sector, header, Image from LBA 2; the Image must be at most 0x00F00000 bytes and RAM at least 16 MiB). Run it with `python run.py --bios --disk linux.img [-i]` (IMAGE is ignored; the BIOS boots slot 0; 120 frames of POST plus about a second of HDD read). On failure the sector HALTs with R1 = 1 (header read), 2 (header check) or 3 (image read). `boot/test_disk_boot.py` checks it on all three CPUs (`SRC32_LINUX_IMAGE`).
 
+Disk system (root file system read on demand): `make-disk.sh [ROOTFS_LIST]` builds a kernel with no initramfs (in `$KERNEL-disk-build`), turns the list into an ext2 image (`boot/mkroot.py`, needs `mke2fs` and `fakeroot`) and writes `~/linux-disk/linux.img` (`boot/mkdisk.py --root`). Only the boot sector and the kernel are loaded at boot; programs and data are read through the page cache when used. Layout: MBR and boot sector at LBA 0, header at LBA 1, kernel from LBA 2, ext2 as partition 1 from LBA 32768 (16 MiB). The kernel finds it from `root=/dev/idc0p1 rootwait rw` in `chosen/bootargs` of `cpt32.dts` (an initramfs kernel with `/init` ignores it). The lists come from `musl/make-rootfs.sh`, `musl/make-demo-rootfs.sh` or `x11/make-x11-rootfs.sh`; those scripts also build an initramfs Image, which the disk does not use.
+
+```sh
+musl/make-demo-rootfs.sh   # once: the programs and ~/busybox-demo/rootfs.list
+./make-disk.sh             # or: ./make-disk.sh ~/busybox-x11/rootfs.list
+python run.py --bios --disk ~/linux-disk/linux.img --persist -i unused
+```
+
+`run.py` works on a copy of each disk unless `--persist` is given. In the emulator, set the image as slot 0 `type: "hdd"` under `disk:` and `bios.image` in `config.yaml`; the emulator writes to the file itself. Run `poweroff` before stopping the machine: ext2 has no journal and there is no `fsck` in the guest (`e2fsck` the partition on the host after an unclean stop).
+
 Status: boots to the shell and passes the self test on the scalar, cached and pipeline CPUs. Not yet tried: the JIT, other RAM sizes, modules.

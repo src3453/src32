@@ -28,6 +28,16 @@ class AssembleTests(unittest.TestCase):
         self.assertEqual(int.from_bytes(disk[520:524], "big"), 1000)
         self.assertEqual(len(disk), 1024 + 1024)
 
+    def test_root_partition_is_in_the_mbr(self):
+        disk = mkdisk.build(b"\x01" * 1000, root_bytes=b"\x02" * 4096)
+        entry = disk[446:462]
+        self.assertEqual((entry[0], entry[4]), (0x80, 0x83))
+        self.assertEqual(int.from_bytes(entry[8:12], "little"), mkdisk.ROOT_LBA)
+        self.assertEqual(int.from_bytes(entry[12:16], "little"), 8)
+        self.assertEqual(disk[510:512], b"\x55\xaa")
+        self.assertEqual(disk[mkdisk.ROOT_LBA * 512:], b"\x02" * 4096)
+        self.assertEqual(disk[:446], mkdisk.build(b"\x01" * 1000)[:446])
+
     def test_rejects_an_image_the_loader_cannot_take(self):
         with self.assertRaises(ValueError):
             mkdisk.build(bytes(mkdisk.MAX_IMAGE + 1))

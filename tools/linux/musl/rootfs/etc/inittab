@@ -1,7 +1,8 @@
 # BusyBox init: a shell on the PeC UART (/dev/console) and one on the PCG screen (tty0, for the GUI).
 ::sysinit:/bin/mount -t proc proc /proc
 ::sysinit:/bin/mount -t sysfs sysfs /sys
-::sysinit:/bin/mount -t devtmpfs devtmpfs /dev
+# The kernel has already mounted /dev when the root is a disk (DEVTMPFS_MOUNT), not with an initramfs.
+::sysinit:/bin/sh -c 'mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev'
 ::sysinit:/bin/mkdir -p /dev/pts
 ::sysinit:/bin/mount -t devpts devpts /dev/pts
 ::sysinit:/etc/rc.sh
