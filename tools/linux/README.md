@@ -44,14 +44,15 @@ SGC: `drivers/misc/cpt32-sgc.c` is `/dev/sgc` (`sgc@80010000`, uapi `include/uap
 
 SLINK: `drivers/tty/serial/cpt32_slink.c` (`doc/spec_SLINK.md` §15) adds the framed link to the UART driver. The line starts as the plain serial console; when `slinkd` (`tools/slink`) switches it, it carries the terminal (`ttyCPT0`), the kernel log, a raw second port (`/dev/ttySLINK0`, slinkd's AUX port), the host's keyboard, mouse, pads and clock, and CNET, all at once. When slinkd leaves, it is the plain console again. File transfer (FILE) is not done. The testbench serves the UART with `--uart-tcp 127.0.0.1:PORT`; then `python tools/slink/slinkd.py --port tcp:127.0.0.1:PORT --slink --interactive`.
 
-Network: `drivers/net/cpt32/` is `cnet0`, IPv4 over CNET datagrams (`doc/spec_NET_IP.md`; MTU 1024, ARP, no IPv6 or multicast). It uses the CNET expansion card if one is in any slot (`examples/wasm-cnet`, `network_segment` and `expansion_card` in `config.yaml`), otherwise SLINK, where slinkd needs `--peer` or `--multicast`. The carrier is on once the node number is acquired. There is no address assignment and no gateway to other networks yet: machines on one CNET segment reach each other.
+Network: `drivers/net/cpt32/` is `cnet0`, IPv4 over CNET datagrams (`doc/spec_NET_IP.md`; MTU 1024, ARP, no IPv6 or multicast). It uses the CNET expansion card if one is in any slot (`examples/wasm-cnet`, `network_segment` and `expansion_card` in `config.yaml`), otherwise SLINK, where slinkd needs `--peer` or `--multicast`. The carrier is on once the node number is acquired. Machines on one CNET segment reach each other; `tools/cnet-gateway` on the host connects them to other networks (NAT, DHCP, DNS; only to what its `--allow` permits).
 
 ```sh
 ifconfig cnet0 10.0.0.1 netmask 255.255.255.0 up   # 10.0.0.2 on the other machine
 ping 10.0.0.2
+udhcpc -i cnet0                                    # or, with the gateway running
 ```
 
-`test_net.py` runs a SLINK machine and a card machine against each other and checks the frames with a peer in Python (`SRC32_LINUX_NET_IMAGE`, a BusyBox Image without the self test).
+`test_net.py` runs a SLINK machine and a card machine against each other and checks the frames with a peer in Python, and runs each of them against the gateway (`SRC32_LINUX_NET_IMAGE`, a BusyBox Image without the self test).
 
 The interactive system: `musl/make-demo-rootfs.sh` (after `build-musl.sh` and `build-busybox.sh`) builds vputest, sgctest and gldemo, adds them and `/etc/motd` to the BusyBox root file system (`make-rootfs.sh` takes `EXTRA`, a file of more cpio lines) and builds the kernel `Image` with it (`~/linux-src32-build/arch/src32/boot/Image`). BusyBox ash is `/bin/sh` on the UART and on the PCG screen (tty0); `python run.py IMAGE -i` talks to the UART shell. Checked by typing `sgctest`, `vputest` and `gldemo -s` into that shell (all pass in one session).
 

@@ -12,7 +12,9 @@ card (cargo build --manifest-path examples/wasm-cnet/Cargo.toml --release
 --target wasm32-unknown-unknown) and localhost TCP/UDP; skips otherwise.
 Skipped is not passed.
 """
+import hashlib
 import os
+import http.server
 import pathlib
 import re
 import socket
@@ -27,9 +29,11 @@ import zipfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-for extra in (HERE, ROOT / "tools/slink", ROOT / "tools/l3p", ROOT / "foundation/tests/shell",
-              ROOT / "foundation/tests/cnet"):
+for extra in (HERE, ROOT / "tools/slink", ROOT / "tools/l3p", ROOT / "tools/cnet-gateway",
+              ROOT / "foundation/tests/shell", ROOT / "foundation/tests/cnet"):
     sys.path.insert(0, str(extra))
+import cnet_gateway  # noqa: E402
+import l3p  # noqa: E402
 import run  # noqa: E402
 import slinkd  # noqa: E402
 import slinkinput  # noqa: E402
@@ -41,6 +45,13 @@ CARD = test_cnet.CARD_WASM
 CPU = os.environ.get("LINUX_TEST_CPU", "pipeline")
 WAIT = 90.0
 PROMPT = b"# "
+
+
+class LocalGateway(cnet_gateway.Gateway):
+    """Every destination is this computer, so no network is needed."""
+    @staticmethod
+    def host_address(address):
+        return "127.0.0.1"
 
 
 class Stream:
@@ -222,6 +233,84 @@ class NetTests(unittest.TestCase):
             out, code = term.command(f"ping -c 2 {other}")
             self.assertEqual(code, 0, out)
 
+    def gateway(self, port, guest, web):
+        """A gateway that knows web.example.test, of which only port ``web`` is allowed."""
+        segment = l3p.Segment(("127.0.0.1", port), segment_id=test_cnet.SEGMENT_ID, peers=[("127.0.0.1", guest)])
+        gateway = LocalGateway(
+            l3p.Node(segment, 1, cnet_gateway.GATEWAY_NODE), cnet_gateway.Policy([f"*.example.test:{web}"]),
+            resolve=lambda name: ["198.51.100.7"], ping=lambda address: True)
+        thread = threading.Thread(target=gateway.run)
+        segment.start()
+        thread.start()
+
+        def stop():
+            gateway.stop()
+            thread.join(timeout=10)
+            segment.close()
+        self.addCleanup(stop)
+
+    def check_gateway(self, term, web, blob, received):
+        """The guest term, configured by DHCP, uses the host's services."""
+        out, code = term.command("ifconfig cnet0 up; udhcpc -i cnet0 -n -q -t 10")
+        self.assertEqual(code, 0, out)
+        self.assertIn("gateway 10.77.0.1", out)
+        out, code = term.command("ping -c 2 10.77.0.1 && ping -c 2 web.example.test")
+        self.assertEqual(code, 0, out)
+        url = f"http://web.example.test:{web}/blob"
+        started = time.monotonic()
+        out, code = term.command(f"wget -q -O /tmp/got {url} && md5sum < /tmp/got")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.split()[0], hashlib.md5(blob).hexdigest())
+        print(f"\n    {len(blob) // 1024} KiB from the gateway: "
+              f"{len(blob) / 1024 / (time.monotonic() - started):.0f} KiB/s", end="")
+        # The other way: what it got, as the body of a POST
+        out, code = term.command(f"wget -q -O /dev/null --post-file /tmp/got {url}")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(received[-1], blob)
+        out, code = term.command(f"wget -T 10 -O /dev/null http://web.example.test:{web + 1}/")
+        self.assertNotEqual(code, 0)
+        self.assertIn("refused", out)
+        self.assertNotEqual(term.command("wget -T 10 -O /dev/null http://other.example/")[1], 0)
+
+    def web_server(self):
+        # Text, because wget --post-file sends the file as a string.
+        blob, received = b"".join(b"line %07d of it\n" % n for n in range(14000)), []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def answer(self, body):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self.answer(blob)
+
+            def do_POST(self):
+                received.append(self.rfile.read(int(self.headers["Content-Length"])))
+                self.answer(b"ok")
+
+            def log_message(self, *args):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server.server_port, blob, received
+
+    def test_gateway_over_slink(self):
+        a, b = test_cnet.free_udp_port(), test_cnet.free_udp_port()
+        web, blob, received = self.web_server()
+        self.gateway(b, a, web)
+        _, term = self.slink_net(a, b)
+        self.check_gateway(term, web, blob, received)
+
+    def test_gateway_with_card(self):
+        a, b = test_cnet.free_udp_port(), test_cnet.free_udp_port()
+        web, blob, received = self.web_server()
+        self.gateway(b, a, web)
+        self.check_gateway(self.card_net(a, b), web, blob, received)
+
     def test_wire_format(self):
         """ARP, ICMP and the CNET echo against frames built here."""
         peer = test_cnet.Peer()
@@ -307,7 +396,6 @@ class NetTests(unittest.TestCase):
         lines = b"".join(b"line %05d of the pasted text\r" % n for n in range(3000))
         term.send(lines + b"\x04")
         out, _ = term.command("md5sum < /tmp/in", timeout=180)
-        import hashlib
         self.assertEqual(out.split()[-2], hashlib.md5(lines.replace(b"\r", b"\n")).hexdigest())
 
         # The kernel log is a channel of its own.

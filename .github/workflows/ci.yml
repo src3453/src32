@@ -178,6 +178,8 @@ jobs:
         run: |
           pip install -r tools/cnet-bridge/requirements.txt
           python -m unittest discover -s tools/cnet-bridge -v
+      - name: CNET IP gateway
+        run: python -m unittest discover -s tools/cnet-gateway -v
       - name: Shared glyph ROM
         run: |
           python -m unittest discover -s tools -p test_unifont_hex_to_chr.py -v

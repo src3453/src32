@@ -11,7 +11,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 BB_OUT=${BB_OUT:-$HOME/busybox-src32-build}
 LIST=${LIST:-$BB_OUT/rootfs.list}
 {
-  for d in /bin /sbin /usr /usr/bin /usr/sbin /etc /dev /proc /sys /tmp /root; do
+  for d in /bin /sbin /usr /usr/bin /usr/sbin /usr/share /usr/share/udhcpc /etc /dev /proc /sys /tmp /root; do
     echo "dir $d 755 0 0"
   done
   echo "nod /dev/console 600 0 0 c 5 1"
@@ -25,6 +25,7 @@ LIST=${LIST:-$BB_OUT/rootfs.list}
   echo "file /etc/inittab $here/rootfs/etc/inittab 644 0 0"
   echo "file /etc/rc.sh $here/rootfs/etc/rc.sh 755 0 0"
   echo "file /etc/profile $here/rootfs/etc/profile 644 0 0"
+  echo "file /usr/share/udhcpc/default.script $here/rootfs/etc/udhcpc.script 755 0 0"
   echo "file /etc/passwd $here/rootfs/etc/passwd 644 0 0"
   echo "file /etc/group $here/rootfs/etc/group 644 0 0"
   if [ -n "${SELFTEST:-}" ]; then
