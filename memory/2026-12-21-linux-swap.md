@@ -12,3 +12,4 @@ metadata:
 - その後の `swapoff` は tmpfs の中身が RAM に入らないため OOM で swapoff 自身が kill される（想定どおり。試すなら先にファイルを消す）。
 - `run.py --frames` で打ち切ると testbench は「program did not halt」で終了コード 101 になる。Linux の実行では失敗ではない。
 - 未確認: scalar／cached、JIT、GUI からの起動、長時間のスワップ負荷。
+- CDE 入り: `SIZE_MIB=128 make-disk.sh ~/busybox-x11/rootfs.list`。`--ram 128` で起動して `cde.sh`、15000 frame でフロントパネルが出る（`--dump-framebuffer` で確認）。
