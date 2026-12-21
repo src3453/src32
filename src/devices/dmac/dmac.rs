@@ -884,7 +884,7 @@ mod tests {
     use super::*;
     use crate::devices::bmc::connect_bmc;
     use crate::devices::irqc::irqc::connect_irqc;
-    use crate::devices::ram::connect_ram;
+    use crate::devices::ram::{connect_ram, connect_ram_with_size};
 
     const CH0: u32 = DMAC_BASE + CHANNEL_BASE;
 
@@ -1056,6 +1056,25 @@ mod tests {
         let copied: Vec<u8> = (0x700..0x708).map(|a| bus.read_u8(a)).collect();
         assert_eq!(copied, [1, 2, 1, 2, 1, 2, 1, 2]);
         assert_eq!(channel_status(&mut bus, 4), STATUS_DONE);
+    }
+
+    #[test]
+    fn main_ram_window_follows_the_installed_size() {
+        let mut bus = Bus::new();
+        connect_ram_with_size(&mut bus, 32 << 20);
+        let bmc = connect_bmc(&mut bus);
+        connect_dmac(&mut bus, bmc);
+        bus.write_u32_be(DMAC_BASE + 8, 0x3F);
+        // Above 16 MiB, up to the last word of the installed 32 MiB.
+        bus.write_u32_be(0x0180_0000, 0x1234_5678);
+        start_channel(&mut bus, 1, 0x0180_0000, 0x01FF_FFFC, 4, 2);
+        run_dma(&mut bus, 16);
+        assert_eq!(channel_status(&mut bus, 1), STATUS_DONE);
+        assert_eq!(bus.read_u32_be(0x01FF_FFFC), 0x1234_5678);
+        // The first word past it is a Bus Error.
+        start_channel(&mut bus, 2, 0x0200_0000, 0x200, 4, 2);
+        run_dma(&mut bus, 16);
+        assert_eq!(channel_status(&mut bus, 2), 0x24);
     }
 
     #[test]

@@ -173,16 +173,17 @@ pub(crate) enum DmaMark {
 /// 4 KiB pages of the DMA-reachable memory windows (16 MiB Main RAM, 4 MiB
 /// VRAM, 1 MiB PCMRAM) for recording CPU accesses during a transfer.
 const HAZARD_PAGE_SHIFT: u32 = 12;
-const HAZARD_PAGES: usize = (0x0100_0000 + 0x0040_0000 + 0x0010_0000) >> HAZARD_PAGE_SHIFT;
+// Main RAM at its largest (256 MiB), then the VRAM and PCMRAM DMA windows.
+const HAZARD_PAGES: usize = (0x1000_0000 + 0x0040_0000 + 0x0010_0000) >> HAZARD_PAGE_SHIFT;
 const HAZARD_WORDS: usize = HAZARD_PAGES / 64;
 
 /// Window (0..3) and page index of a DMA-reachable memory address.
 fn hazard_page(addr: u32) -> Option<(u8, usize)> {
     let page = |base: u32, first: usize| first + ((addr - base) >> HAZARD_PAGE_SHIFT) as usize;
     match addr {
-        0x0000_0000..=0x00FF_FFFF => Some((0, page(0, 0))),
-        0x1000_0000..=0x103F_FFFF => Some((1, page(0x1000_0000, 0x1000))),
-        0x1800_0000..=0x180F_FFFF => Some((2, page(0x1800_0000, 0x1400))),
+        0x0000_0000..=0x0FFF_FFFF => Some((0, page(0, 0))),
+        0x1000_0000..=0x103F_FFFF => Some((1, page(0x1000_0000, 0x10000))),
+        0x1800_0000..=0x180F_FFFF => Some((2, page(0x1800_0000, 0x10400))),
         _ => None,
     }
 }
@@ -379,7 +380,7 @@ impl Bus {
         let Some(end) = addr.checked_add(len) else {
             return false;
         };
-        let window = (end <= 0x0100_0000)
+        let window = (end <= self.main_ram_end())
             || (addr >= 0x1000_0000 && end <= 0x1040_0000)
             || (addr >= 0x1800_0000 && end <= 0x1810_0000);
         window
@@ -513,7 +514,7 @@ impl Bus {
         }
         // Pipeline L1: a DMA write invalidates the line index the loop may be
         // fetching from, which changes hit/miss counts mid-iteration.
-        if self.dma_hazard(lo, hi) || (self.l1_cache.is_some() && lo < 0x0100_0000) {
+        if self.dma_hazard(lo, hi) || (self.l1_cache.is_some() && lo < self.main_ram_end()) {
             return 0;
         }
         iterations
@@ -1237,7 +1238,8 @@ impl Bus {
 
         let end = op.address.checked_add(u32::from(op.width))?;
         let expansion_slot = Self::expansion_slot_for_beat(op.address, end);
-        let memory = (op.address < 0x0100_0000 && end <= 0x0100_0000)
+        let ram_end = self.main_ram_end();
+        let memory = (op.address < ram_end && end <= ram_end)
             || (op.address >= 0x1000_0000 && end <= 0x1040_0000)
             || (op.address >= 0x1800_0000 && end <= 0x1810_0000);
         // BitBlt beats get no MMIO endpoint exceptions (spec_BMC_DMAC §2.4).
@@ -1266,7 +1268,7 @@ impl Bus {
                     }
                     mapped.device.write_be(offset, op.width, op.value);
                     // RTL snoops each accepted DMAC write to Main RAM.
-                    if op.address < 0x0100_0000 {
+                    if op.address < ram_end {
                         if let Some(cache) = &self.l1_cache {
                             cache
                                 .borrow_mut()
@@ -1295,7 +1297,7 @@ impl Bus {
                 }
                 // RTL snoops each accepted DMAC write to Main RAM. Invalidate
                 // even if a later byte of this DMA beat fails.
-                if op.address + u32::from(byte_index) < 0x0100_0000 {
+                if op.address + u32::from(byte_index) < ram_end {
                     if let Some(cache) = &self.l1_cache {
                         cache
                             .borrow_mut()
@@ -1800,6 +1802,12 @@ impl Bus {
             || (address >= IDC_BASE && address < IDC_BASE + IDC_SIZE && address & 3 != 0)
     }
 
+    /// First address past the implemented Main RAM (it starts at 0).
+    #[inline]
+    fn main_ram_end(&self) -> u32 {
+        self.memory_sizes.get()[0]
+    }
+
     /// Whether `[addr, addr + len)` lies in implemented Main RAM, the only
     /// target of atomic instructions.
     pub(crate) fn is_main_ram(&self, addr: u32, len: u32) -> bool {
@@ -1923,6 +1931,7 @@ impl crate::devices::subcpu::SubBus for Bus {
         if Self::overlaps_idc_data(addr, width32) {
             return Beat::Fault;
         }
+        let ram_end = self.main_ram_end();
         let Some(index) = self.find_device_index(addr) else {
             return Beat::Fault;
         };
@@ -1940,7 +1949,7 @@ impl crate::devices::subcpu::SubBus for Bus {
             }
             // Like a DMAC write, the sub-CPU's write to Main RAM invalidates
             // the main L1 index (doc/spec_CPU_cache.md).
-            if addr < 0x0100_0000 {
+            if addr < ram_end {
                 if let Some(cache) = &self.l1_cache {
                     cache.borrow_mut().external_write(addr, width32);
                 }
