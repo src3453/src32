@@ -52,6 +52,9 @@ const TLB_ENTRIES: usize = 16;
 const HINT_BUCKETS: usize = 64;
 const HINT_MASK: u32 = HINT_BUCKETS as u32 - 1;
 const NO_HINT: u8 = u8::MAX;
+/// `TLBINV`s a host translation cache can apply page by page before it has to
+/// drop everything.
+const INVALIDATION_LOG: usize = 8;
 
 const PTE_V: u32 = 1 << 0;
 const PTE_R: u32 = 1 << 1;
@@ -85,11 +88,16 @@ pub struct Vm {
     /// slower, because `lookup` checks the entry it names (and a VPN has at
     /// most one valid entry: the TLB is filled only after a miss).
     hint: [u8; HINT_BUCKETS],
-    /// Not architectural: bumped whenever a translation or a user permission
-    /// may change (TLB fill/flush/invalidate, a write to VCTL, PTBR or a
-    /// region). The relaxed JIT drops the tables of a translated mode when it
-    /// moves.
+    /// Not architectural: counts the events after which software expects a
+    /// translation or a user permission to have changed (TLB flush/invalidate,
+    /// a write to VCTL, PTBR or a region). A TLB fill is not one: a changed
+    /// PTE needs `TLBINV`/`TLBFLUSH` (spec_CPU_vm section 5), so a host cache
+    /// may keep an evicted translation (section 8).
     epoch: u64,
+    /// The last `epoch` that concerned more than one page.
+    full_epoch: u64,
+    /// The page each recent `TLBINV` named, at `epoch % INVALIDATION_LOG`.
+    invalidated: [u32; INVALIDATION_LOG],
 }
 
 impl PartialEq for Vm {
@@ -116,6 +124,8 @@ impl Default for Vm {
             next_victim: 0,
             hint: [NO_HINT; HINT_BUCKETS],
             epoch: 0,
+            full_epoch: 0,
+            invalidated: [0; INVALIDATION_LOG],
         }
     }
 }
@@ -130,12 +140,18 @@ impl Vm {
         self.tlb = [TlbEntry::default(); TLB_ENTRIES];
         self.next_victim = 0;
         self.hint = [NO_HINT; HINT_BUCKETS];
-        self.epoch = self.epoch.wrapping_add(1);
+        self.change_all();
+    }
+
+    fn change_all(&mut self) {
+        self.epoch += 1;
+        self.full_epoch = self.epoch;
     }
 
     fn invalidate(&mut self, va: u32) {
-        self.epoch = self.epoch.wrapping_add(1);
         let vpn = va >> PAGE_SHIFT;
+        self.epoch += 1;
+        self.invalidated[self.epoch as usize % INVALIDATION_LOG] = vpn;
         for entry in self.tlb.iter_mut().filter(|entry| entry.vpn == vpn) {
             entry.valid = false;
         }
@@ -156,8 +172,6 @@ impl Vm {
     }
 
     fn fill(&mut self, entry: TlbEntry) {
-        // The victim's translation leaves the TLB.
-        self.epoch = self.epoch.wrapping_add(1);
         self.hint[(entry.vpn & HINT_MASK) as usize] = self.next_victim as u8;
         self.tlb[self.next_victim] = entry;
         self.next_victim = (self.next_victim + 1) % TLB_ENTRIES;
@@ -520,8 +534,9 @@ impl SystemState {
 
     /// `MTSR`; false for an unknown SR number.
     pub fn write_sr(&mut self, sr: u16, value: u32, reg: &mut [u32; 32]) -> bool {
-        if matches!(sr, SR_VCTL | SR_PTBR) || Self::region_field(sr).is_some() {
-            self.vm.epoch = self.vm.epoch.wrapping_add(1);
+        // PTBR writes are covered by the TLB flush they cause.
+        if sr == SR_VCTL || Self::region_field(sr).is_some() {
+            self.vm.change_all();
         }
         match sr {
             SR_STATUS => self.set_status(value),
@@ -781,6 +796,16 @@ impl SystemState {
     /// (see `Vm::epoch`). Not architectural.
     pub fn translation_epoch(&self) -> u64 {
         self.vm.epoch
+    }
+
+    /// The virtual page numbers invalidated since `translation_epoch` was
+    /// `seen`, or `None` when a host cache has to drop everything.
+    pub fn invalidated_since(&self, seen: u64) -> Option<impl Iterator<Item = u32> + '_> {
+        let count = self.vm.epoch.checked_sub(seen)?;
+        (seen >= self.vm.full_epoch && count <= INVALIDATION_LOG as u64).then(|| {
+            (seen + 1..=self.vm.epoch)
+                .map(|epoch| self.vm.invalidated[epoch as usize % INVALIDATION_LOG])
+        })
     }
 
     /// `translate` without side effects: the physical address when the access

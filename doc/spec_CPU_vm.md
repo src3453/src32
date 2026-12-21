@@ -153,8 +153,9 @@ Trap entry otherwise follows Extension P §6.
   so a translation never changes under an instruction in flight.
 - JIT: native blocks of `jit` run only in untranslated S mode; U mode and S mode
   with `SEN` use the Cached interpreter and therefore the translation path.
-  `jit-relaxed` runs both translated modes natively and drops the tables of a
-  translated mode when a translation may have changed.
+  `jit-relaxed` runs both translated modes natively and drops what it cached
+  about a page at `TLBINV` and everything at a flush or a `PTBR`, `VCTL` or
+  region write, but keeps translations the TLB has merely evicted.
 - The TLB is an architectural resource in the sense that only flush/invalidate
   ordering is specified; an implementation may cache more than 16 entries as
   long as software cannot observe it.

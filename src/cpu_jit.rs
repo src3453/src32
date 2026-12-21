@@ -207,8 +207,8 @@ pub(super) struct JitEngine {
     relaxed_entries: BlockMap<RelaxedEntry>,
     heat: Box<[(u64, u32)]>,
     heat_decayed_at: u128,
-    /// Software TLBs for supervisor (physical = virtual) and user mode. The
-    /// user one is dropped when `SystemState::translation_epoch` moves.
+    /// Software TLBs for supervisor and user mode. A translated one follows
+    /// `SystemState::invalidated_since` (see `forget_translations`).
     fast: [Box<[FastPage]>; 2],
     /// Translation epoch the S-mode and U-mode tables were filled at;
     /// `UNTRANSLATED_EPOCH` for untranslated S mode, which never goes stale.
@@ -296,7 +296,34 @@ impl JitEngine {
         self.relaxed
     }
 
+    /// Drop what a mode's software TLB and dispatch table know about `pages`
+    /// (virtual page numbers), or everything for `None`. TLB replacement is
+    /// not an invalidation, so both may outlive the architectural TLB entry.
+    fn forget_translations(&mut self, mode: usize, pages: Option<impl Iterator<Item = u32>>) {
+        let Some(pages) = pages else {
+            self.fast[mode].fill(FAST_EMPTY);
+            self.dispatch[mode].fill(DISPATCH_EMPTY);
+            return;
+        };
+        for page in pages {
+            let fast = &mut self.fast[mode][page as usize % FAST_SLOTS];
+            if fast.tag == page {
+                *fast = FAST_EMPTY;
+            }
+            // The slots are indexed by instruction address, so the ones a
+            // page can use are contiguous.
+            let words = (RELAXED_PAGE / 4) as usize;
+            let first = (page as usize % (DISPATCH_SLOTS / words)) * words;
+            for slot in &mut self.dispatch[mode][first..first + words] {
+                if slot.pc >> 12 == page {
+                    *slot = DISPATCH_EMPTY;
+                }
+            }
+        }
+    }
+
     pub(super) fn reset(&mut self) {
+        self.fast_epoch = [UNTRANSLATED_EPOCH; 2];
         self.entries.clear();
         self.relaxed_entries.clear();
         self.heat.fill((u64::MAX, 0));
@@ -941,9 +968,12 @@ impl Cpu {
                 UNTRANSLATED_EPOCH
             };
             let jit = self.jit.as_mut().unwrap();
-            if jit.fast_epoch[usize::from(user)] != epoch {
-                jit.fast[usize::from(user)].fill(FAST_EMPTY);
-                jit.dispatch[usize::from(user)].fill(DISPATCH_EMPTY);
+            let seen = jit.fast_epoch[usize::from(user)];
+            if seen != epoch {
+                let pages = (seen != UNTRANSLATED_EPOCH && epoch != UNTRANSLATED_EPOCH)
+                    .then(|| self.sys.invalidated_since(seen))
+                    .flatten();
+                jit.forget_translations(usize::from(user), pages);
                 jit.fast_epoch[usize::from(user)] = epoch;
             }
             let index = (pc >> 2) as usize % DISPATCH_SLOTS;

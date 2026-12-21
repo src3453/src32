@@ -603,6 +603,63 @@ fn relaxed_jit_dispatch_follows_code_remapping() {
 }
 
 #[test]
+fn tlbinv_reaches_translations_the_tlb_already_evicted() {
+    // VA 0x3000 is loaded in a loop, evicted by touching 20 other pages and
+    // then remapped with TLBINV. `jit-relaxed` keeps translations across TLB
+    // eviction, so the TLBINV alone has to drop its copy: one page, or
+    // everything once there are more TLBINVs than it tracks page by page.
+    let user = [
+        addi(2, 0, 0x3000),
+        // VA 0x2004: each pass starts here.
+        addi(3, 0, 0),
+        addi(9, 0, 10),
+        ld(4, 2, 0),
+        r(0x03, 5, 5, 4), // ADD
+        addi(3, 3, 1),
+        i(0x08, 3, 9, -16),
+        addi(6, 0, 0x7000),
+        addi(6, 6, 0x2000), // VA 0x9000
+        addi(3, 0, 0),
+        addi(9, 0, 20),
+        ld(7, 6, 0),
+        addi(6, 6, 0x1000),
+        addi(3, 3, 1),
+        i(0x08, 3, 9, -16),
+        syscall(1),
+        i(0x09, 0, 0, -64), // back to VA 0x2004
+    ];
+    let mut map = standard_map();
+    map.extend((9..29).map(|index| (L2_LOW, index, pte(0x3000, V | R | U))));
+    for others in [0, 12] {
+        let mut handler = vec![
+            addi(20, 20, 1),
+            addi(21, 0, 2),
+            i(0x07, 20, 21, 0), // BEQ to the HALT: patched below
+            addi(22, 0, (L2_LOW + 4 * 3) as i16),
+            addi(23, 0, pte(0x4000, V | R | W | U) as i16),
+            st(23, 22, 0),
+            addi(24, 0, 0x3000),
+            mtsr(SR_TLBINV, 24),
+        ];
+        for page in 0..others {
+            handler.push(addi(24, 0, 0x1000 * (page % 7)));
+            handler.push(mtsr(SR_TLBINV, 24));
+        }
+        handler.push(IRET);
+        handler[2] = i(0x07, 20, 21, 4 * (handler.len() as i16 - 3));
+        handler.push(HALT);
+        for &kind in KINDS {
+            let mut cpu = boot(kind, &user, &handler, &map);
+            cpu.write_mem_u32_be(0x2000, 1);
+            cpu.write_mem_u32_be(0x4000, 100);
+            cpu.run(40_000);
+            assert!(!cpu.is_running(), "{kind:?} pc={:08X}", cpu.pc());
+            assert_eq!(cpu.read_reg(5), 10 + 1000, "{kind:?} others={others}");
+        }
+    }
+}
+
+#[test]
 fn atomic_accesses_are_translated_and_fault_as_writes() {
     // ASWAP R4, [R2], R3
     let aswap = (0x39 << 26) | (0x21 << 20) | (4 << 15) | (2 << 10) | (3 << 5);

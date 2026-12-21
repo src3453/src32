@@ -204,8 +204,12 @@ a looser contract, in supervisor **and user** mode:
   page, its host RAM page and the access kinds the memory helper already
   performed there; it is only filled for whole plain-RAM pages whose
   permission is uniform (a TLB mapping, one region covering the page, or
-  supervisor mode). The user table is dropped whenever a user translation may
-  change: TLB fill/flush/invalidate or any `MTSR`. An inline store that changes
+  supervisor mode). A translated mode's table follows software invalidation, not TLB
+  replacement: `TLBINV` drops that page (everything after more than 8 since
+  the mode last ran natively); `TLBFLUSH` and writes to `PTBR`, `VCTL` or a
+  region drop everything. A translation can therefore stay in use after the
+  16-entry TLB evicted it (spec_CPU_vm section 8), so TLB contents may differ
+  from `cached-relaxed`. An inline store that changes
   memory bumps the page's RAM generation and the Bus effectful-access counter
   as the Bus would. After a run that completed a memory access the Bus
   arbitration state is that of a plain CPU access. Misses use the memory
@@ -213,8 +217,8 @@ a looser contract, in supervisor **and user** mode:
 - Dispatch goes through a 4096-entry cache per mode indexed by virtual PC. A
   slot holds the region function, the entry index and a pointer to its page's
   RAM generation, so a hit needs no translation or lookup and misses as soon
-  as that page changes. The user table is dropped together with the user
-  software TLB.
+  as that page changes. It is invalidated together with the software TLB of
+  its mode.
 
 A start is compiled after 128 visits counted in a direct-mapped table whose
 counts are halved every 2^19 CPU cycles, so only currently hot code is
