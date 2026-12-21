@@ -38,5 +38,13 @@ for t in /usr/dt/appconfig/tttypes/*.ptype; do
 done
 ttsession -s -d :0 >/tmp/ttsession.log 2>&1 &
 sleep 3
-dtsession >/tmp/dtsession.log 2>&1 &
+# Logging out (the panel's Exit) ends dtsession: stop the session's servers and X, which gives the SGC
+# and the VDP back to the text console (the driver restores the console's colors).
+(
+	dtsession >/tmp/dtsession.log 2>&1
+	killall ttsession rpc.cmsd rpcbind 2>/dev/null
+	killall Xsgc 2>/dev/null
+	sleep 2
+	echo "cde.sh: logged out; run cde.sh to start the desktop again" >/dev/tty0
+) &
 echo "cde.sh: started"
