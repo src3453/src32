@@ -8,7 +8,9 @@ mkdir -p /var/run /run /var/tmp /tmp
 rpcbind -f >/tmp/rpcbind.log 2>&1 &
 sleep 1
 . /bin/startx.sh "$@" || exit 1
-export LANG=C
+export LANG=C XLOCALEDIR=/usr/share/X11/locale
+# the front panel's mail control calls strlen(getenv("LOGNAME"))
+export LOGNAME=root USER=root SHELL=/bin/sh MAIL=/var/mail/root
 export TMPDIR=/tmp
 mkdir -p /tmp /var/tmp
 ttsession -s -d :0 >/tmp/ttsession.log 2>&1 &

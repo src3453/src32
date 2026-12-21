@@ -24,3 +24,26 @@ What dtsession needed, in the order the failures showed up (each one is a silent
 Not done: the front panel and workspace switcher (need `/usr/dt/appconfig/types/C/*.fp`, dtwm's FP definition, and
 dtfile/dtstyle actions; the root window stays black), `ksh` (dtsession's startup scripts, dtksh), CDE bitmap fonts,
 locale (`Warning: locale not supported`), 64 MiB RAM.
+
+## Front panel (same day, later)
+dtwm now shows the CDE front panel (clock, calendar, mail, file manager/text editor/print icons, workspaces One-Four,
+exit, printer, style manager, help, trash) and a `dtterm` opened from `cde.sh`'s session sits above it. Order of problems:
+- **Empty generated files.** The build ran `util/tradcpp` (built for the target, cannot run), so every `X.src` -> `X`
+  rule (`dtwm.fp`, `sys.resources`, `sys.dtwmrc`, `sys.session`, 27 `*.dt`) produced a 0-byte file with no error. dtwm and
+  dtsession had been running on built-in defaults. `make-cde.sh` now builds tradcpp for the host (`$X11_ROOT/build/tradcpp_host`)
+  and re-makes every empty generated file (`make GENCPP=...`). Check with `find programs -size 0`.
+- **`%|nls-N-#text#|%` markers** appear raw in labels because no message catalogs exist. `stage-dt.sh` strips them to the
+  default text in the staged `.dt`, `.fp`, `sys.*`, `Dtsession`, `Dtwm` files.
+- **Crash in `FrontPanelCreate`** (null +0x14): `DtWsmGetWorkspaceInfo` uses `XmbTextPropertyToTextList`, which fails
+  with "locale not supported by Xlib" when libX11 cannot find its locale data, and dtwm then dereferences the NULL it
+  returns. Fix: stage `C` and `en_US.UTF-8` of `$PREFIX/share/X11/locale` plus `locale.dir/alias`, `compose.dir`, and set
+  `XLOCALEDIR=/usr/share/X11/locale` (`cde.sh`). Do not just ignore the "locale not supported" warning.
+- **Crash in the mail control** (`strlen(getenv("LOGNAME"))`): `cde.sh` exports LOGNAME/USER/SHELL/MAIL.
+- Front panel data lives in `/usr/dt/appconfig/types/C` (`dtwm.fp`, `*.dt`) and icons in `/usr/dt/appconfig/icons/C`
+  (only `Fp*` and the few `Dt*` that `dtwm.fp` names are staged; all icons are 8 MB).
+- `debug/segv.c` gained `__wrap_sigaction` (link with `-Wl,--wrap=sigaction`) because dtwm installs its own SIGSEGV handler.
+- The 5 rpcbind-less clients stay as they were; dtwm in `~/xsrc32/clients` is currently a build linked with segv.o (relink
+  with `make-cde.sh` before relying on it).
+
+Not done: the panel's actions (dtfile, dtstyle, dtpad... start via ToolTalk/dtspcd, not tried), `ksh`, bitmap CDE fonts,
+64 MiB RAM.

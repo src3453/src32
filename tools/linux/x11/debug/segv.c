@@ -1,5 +1,6 @@
 /* Debug aid: link this object into a guest program and a SIGSEGV prints the registers (PC first) and
- * a frame-pointer chain, so the fault can be looked up in the unstripped binary (llvm-symbolizer). */
+ * the fault address, so the fault can be looked up in the unstripped binary (llvm-nm -C | sort).
+ * Programs that install their own SIGSEGV handler: link with -Wl,--wrap=sigaction, and this one stays. */
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,12 +22,20 @@ static void handler(int sig, siginfo_t *si, void *ctx)
 	_exit(139);
 }
 
+int __real_sigaction(int, const struct sigaction *, struct sigaction *);
+int __wrap_sigaction(int sig, const struct sigaction *act, struct sigaction *old)
+{
+	if (act && (sig == SIGSEGV || sig == SIGBUS || sig == SIGILL))
+		act = 0;
+	return __real_sigaction(sig, act, old);
+}
+
 __attribute__((constructor)) static void segv_init(void)
 {
 	struct sigaction sa = {0};
 	sa.sa_sigaction = handler;
 	sa.sa_flags = SA_SIGINFO;
-	sigaction(SIGSEGV, &sa, 0);
-	sigaction(SIGBUS, &sa, 0);
-	sigaction(SIGILL, &sa, 0);
+	__real_sigaction(SIGSEGV, &sa, 0);
+	__real_sigaction(SIGBUS, &sa, 0);
+	__real_sigaction(SIGILL, &sa, 0);
 }
