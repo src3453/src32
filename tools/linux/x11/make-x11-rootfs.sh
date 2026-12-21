@@ -16,6 +16,8 @@ STRIP=$LLVM_BIN/llvm-strip
 mkdir -p "$OUT"
 
 "$here_x11/build-clients.sh" >/dev/null
+"$SRC32_CC" -c -O1 -w "$linux/init/pcgmode.c" -o "$OUT/pcgmode.o"
+"$SRC32_CC" "$OUT/pcgmode.o" -o "$OUT/pcgmode"
 # The CDE programs the front panel and its actions start (built by make-cde.sh). dtexec runs every
 # COMMAND action: without it nothing on the panel starts, not even a terminal. CDE_APPS=0 leaves the
 # large applications out (a smaller initramfs).
@@ -47,6 +49,10 @@ for c in "$X11_ROOT"/clients/*; do case $c in *.o) ;; *) "$STRIP" -o "$OUT/$(bas
       *) echo "file /bin/$(basename "$c") $OUT/$(basename "$c") 755 0 0" ;;
     esac
   done
+  # the console tools and the double width font (pcgmode 2 shows Japanese; as make-demo-rootfs.sh)
+  echo "file /bin/pcgmode $OUT/pcgmode 755 0 0"
+  echo "dir /lib 755 0 0"; echo "dir /lib/firmware 755 0 0"; echo "dir /lib/firmware/cpt32 755 0 0"
+  echo "file /lib/firmware/cpt32/unifont-bmp.chr $linux/../../assets/unifont-bmp.chr 644 0 0"
   echo "file /bin/startx.sh $here_x11/rootfs/startx.sh 755 0 0"
   echo "file /bin/x11test.sh $here_x11/rootfs/x11test.sh 755 0 0"
   echo "file /bin/cde.sh $here_x11/rootfs/cde.sh 755 0 0"
