@@ -38,6 +38,22 @@ class AssembleTests(unittest.TestCase):
         self.assertEqual(disk[mkdisk.ROOT_LBA * 512:], b"\x02" * 4096)
         self.assertEqual(disk[:446], mkdisk.build(b"\x01" * 1000)[:446])
 
+    def test_swap_partition_follows_the_root_and_is_formatted(self):
+        disk = mkdisk.build(b"\x01" * 1000, root_bytes=b"\x02" * 4096, swap_mib=1)
+        entry = disk[462:478]
+        start = int.from_bytes(entry[8:12], "little")
+        self.assertEqual((entry[0], entry[4]), (0, 0x82))
+        self.assertEqual(start, mkdisk.ROOT_LBA + mkdisk.ALIGN)
+        self.assertEqual(int.from_bytes(entry[12:16], "little"), 2048)
+        area = disk[start * 512:]
+        self.assertEqual(len(area), 1 << 20)
+        self.assertEqual(area[1024:1036], bytes.fromhex("00000001000000ff00000000"))
+        self.assertEqual(area[4086:4096], b"SWAPSPACE2")
+
+    def test_swap_needs_a_root_partition(self):
+        with self.assertRaises(ValueError):
+            mkdisk.build(b"\x01", swap_mib=1)
+
     def test_rejects_an_image_the_loader_cannot_take(self):
         with self.assertRaises(ValueError):
             mkdisk.build(bytes(mkdisk.MAX_IMAGE + 1))
