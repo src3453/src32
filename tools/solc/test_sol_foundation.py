@@ -179,8 +179,11 @@ def _harness_asm(image):
         (b["load_address"], b["load_address"] + len(b["data"]), b["perm"]) for b in image["blocks"]]
     lines = [".ORG 0", "    LDIH R28, 0x000F", "    LDIL R28, 0x0000",
              "    LDIH R13, 0xFFFF", "    LDIL R13, 0x0000"]
-    for offset, label in ((4, "fault"), (8, "fault"), (12, "syscall")):
-        lines += [f"    LDIH R14, {label}", f"    LDIL R14, {label}", f"    ST R14, [R13 + {offset}]"]
+    # Each exception slot holds one instruction (SRC32 Revision 4.0): JR R30 (0x2FC00000).
+    # All slots share the S bank's R30, so the stub tells SYSCALL apart by CAUSE.
+    lines += ["    LDIH R14, 0x2FC0", "    LDIL R14, 0x0000"]
+    lines += [f"    ST R14, [R13 + {offset}]" for offset in (4, 8, 12)]
+    lines += ["    LDIH R30, trap", "    LDIL R30, trap"]
     for index, (start, end, perm) in enumerate(regions):
         for name, value in (("START", start), ("END", end), ("FLAGS", perm)):
             lines += [f"    LDIH R1, 0x{value >> 16:04X}", f"    LDIL R1, 0x{value & 0xFFFF:04X}",
@@ -193,7 +196,11 @@ def _harness_asm(image):
               "    IRET",
               "fault:", "    MFSR R1, CAUSE", "    HALT",
               # Preserve every register except R1, as the Foundation ABI requires.
-              "syscall:", "    ADDI R28, R28, -8", "    ST R13, [R28 + 0]", "    ST R14, [R28 + 4]",
+              "trap:", "    ADDI R28, R28, -8", "    ST R13, [R28 + 0]", "    ST R14, [R28 + 4]",
+              "    MFSR R13, CAUSE", "    LDIH R14, 0xFFFF", "    LDIL R14, 0x0000", "    AND R13, R13, R14",
+              "    LDIH R14, 0x8003", "    LDIL R14, 0x0000", "    BEQ R13, R14, syscall",
+              "    JMP fault",
+              "syscall:",
               "    MFSR R13, CAUSE", "    ADDI R14, R0, 0xFF", "    AND R13, R13, R14",
               "    ADDI R14, R0, 0x11", "    BEQ R13, R14, sys_exit",
               "    ADDI R14, R0, 0x0C", "    BEQ R13, R14, sys_zero",

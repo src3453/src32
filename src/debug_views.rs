@@ -1029,13 +1029,18 @@ impl DebugViews {
                     ui.text_colored(HEADING, RATE_NAMES[index]);
                     let frame = frame.unwrap_or_default();
                     for (label, ratio) in [("Frame", frame), ("Total", total)] {
-                        match ratio.percent() {
-                            Some(percent) => {
-                                ProgressBar::new((percent / 100.0) as f32)
-                                    .size([200.0, 14.0])
-                                    .overlay_text(format!("{percent:.3}%"))
-                                    .build(ui);
-                                ui.same_line();
+                        // A frame without accesses keeps the bar so the
+                        // rows below do not move.
+                        let percent = ratio.percent();
+                        ProgressBar::new((percent.unwrap_or(0.0) / 100.0) as f32)
+                            .size([200.0, 14.0])
+                            .overlay_text(
+                                percent.map_or_else(|| "-".to_string(), |p| format!("{p:.3}%")),
+                            )
+                            .build(ui);
+                        ui.same_line();
+                        match percent {
+                            Some(_) => {
                                 ui.text(format!("{label}: {} / {}", ratio.hits, ratio.total));
                             }
                             None => ui.text_disabled(format!("{label}: no accesses")),
