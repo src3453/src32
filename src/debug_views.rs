@@ -454,8 +454,77 @@ impl Rates {
     }
 }
 
+/// `now` with every running total counted from `base`. Gauges (cached blocks,
+/// code bytes) and the SDRAM maximum stall keep their current values.
+fn counters_since(now: &CpuCounters, base: &CpuCounters) -> CpuCounters {
+    let mut out = *now;
+    out.cycles = now.cycles.saturating_sub(base.cycles);
+    out.instructions = now.instructions.saturating_sub(base.instructions);
+    out.spin_skipped_cycles = now
+        .spin_skipped_cycles
+        .saturating_sub(base.spin_skipped_cycles);
+    if let (Some((hits, misses)), Some((h, m))) = (&mut out.decode_cache, base.decode_cache) {
+        *hits = hits.saturating_sub(h);
+        *misses = misses.saturating_sub(m);
+    }
+    if let (Some(l1), Some(old)) = (&mut out.l1, base.l1) {
+        // The L1 counters are 32-bit and wrap.
+        *l1 = (
+            l1.0.wrapping_sub(old.0),
+            l1.1.wrapping_sub(old.1),
+            l1.2.wrapping_sub(old.2),
+            l1.3.wrapping_sub(old.3),
+        );
+    }
+    if let (Some((stalls, flushes)), Some((s, f))) = (&mut out.pipeline, base.pipeline) {
+        *stalls = stalls.saturating_sub(s);
+        *flushes = flushes.saturating_sub(f);
+    }
+    if let (Some(jit), Some(old)) = (&mut out.jit, base.jit) {
+        jit.batch_compilations = jit
+            .batch_compilations
+            .saturating_sub(old.batch_compilations);
+        jit.native_batches = jit.native_batches.saturating_sub(old.native_batches);
+        jit.batched_instructions = jit
+            .batched_instructions
+            .saturating_sub(old.batched_instructions);
+        jit.compilations = jit.compilations.saturating_sub(old.compilations);
+        jit.compile_time = jit.compile_time.saturating_sub(old.compile_time);
+        jit.compile_failures = jit.compile_failures.saturating_sub(old.compile_failures);
+        jit.native_instructions = jit
+            .native_instructions
+            .saturating_sub(old.native_instructions);
+        jit.fallback_cycles = jit.fallback_cycles.saturating_sub(old.fallback_cycles);
+        jit.invalidations = jit.invalidations.saturating_sub(old.invalidations);
+        jit.cache_resets = jit.cache_resets.saturating_sub(old.cache_resets);
+        jit.memory_helper_calls = jit
+            .memory_helper_calls
+            .saturating_sub(old.memory_helper_calls);
+        jit.fast_page_fills = jit.fast_page_fills.saturating_sub(old.fast_page_fills);
+    }
+    if let (Some(stats), Some(old)) = (&mut out.dispatch, base.dispatch) {
+        stats.issue_cycles = stats.issue_cycles.saturating_sub(old.issue_cycles);
+        stats.grouped_cycles = stats.grouped_cycles.saturating_sub(old.grouped_cycles);
+        stats.splits = stats.splits.saturating_sub(old.splits);
+        stats.stall_cycles = stats.stall_cycles.saturating_sub(old.stall_cycles);
+    }
+    if let (Some(sdram), Some(old)) = (&mut out.sdram, base.sdram) {
+        for (stats, old) in [
+            (&mut sdram.reads, old.reads),
+            (&mut sdram.writes, old.writes),
+            (&mut sdram.fills, old.fills),
+        ] {
+            stats.count = stats.count.saturating_sub(old.count);
+            stats.stall_cycles = stats.stall_cycles.saturating_sub(old.stall_cycles);
+        }
+    }
+    out
+}
+
 #[derive(Default)]
 struct CpuView {
+    /// Counters at the last "Reset totals"; `None` counts from CPU reset.
+    baseline: Option<CpuCounters>,
     now: Option<CpuCounters>,
     frame: Rates,
     history: [VecDeque<f32>; 6],
@@ -464,7 +533,8 @@ struct CpuView {
 impl CpuView {
     fn sample(&mut self, counters: CpuCounters) {
         // A counter that went backwards means the CPU was reset.
-        if self.now.is_some_and(|old| counters.cycles < old.cycles) {
+        let earlier = self.now.or(self.baseline);
+        if earlier.is_some_and(|old| counters.cycles < old.cycles) {
             *self = Self::default();
         }
         let advanced = self.now.is_none_or(|old| counters.cycles != old.cycles);
@@ -481,6 +551,15 @@ impl CpuView {
             }
         }
         self.now = Some(counters);
+    }
+
+    /// The counters the totals show.
+    fn totals(&self) -> Option<CpuCounters> {
+        let now = self.now?;
+        Some(match &self.baseline {
+            Some(base) => counters_since(&now, base),
+            None => now,
+        })
     }
 }
 
@@ -673,7 +752,11 @@ impl DebugViews {
         if visible.cpu {
             self.cpu.sample(cpu.counters());
         } else {
-            self.cpu = CpuView::default();
+            // The totals keep their starting point while the window is closed.
+            self.cpu = CpuView {
+                baseline: self.cpu.baseline,
+                ..CpuView::default()
+            };
         }
     }
 
@@ -1005,12 +1088,21 @@ impl DebugViews {
     }
 
     fn draw_cpu(&mut self, ui: &Ui, open: &mut bool) {
-        let view = &self.cpu;
+        let view = &mut self.cpu;
         ui.window("CPU Cache / JIT Statistics")
             .opened(open)
             .size([620.0, 640.0], Condition::FirstUseEver)
             .build(|| {
-                let Some(now) = view.now else {
+                if ui.button("Reset totals") {
+                    view.baseline = view.now;
+                }
+                if view.baseline.is_some() {
+                    ui.same_line();
+                    if ui.button("Count from CPU reset") {
+                        view.baseline = None;
+                    }
+                }
+                let Some(now) = view.totals() else {
                     return;
                 };
                 ui.text(format!(
@@ -1393,6 +1485,19 @@ mod tests {
         assert_eq!(view.history[0].len(), 2);
         view.sample(counters(10, (1, 1)));
         assert_eq!(view.history[0].len(), 1);
+    }
+
+    #[test]
+    fn reset_totals_count_from_the_button_until_a_cpu_reset() {
+        let mut view = CpuView::default();
+        view.sample(counters(100, (50, 50)));
+        view.baseline = view.now;
+        view.sample(counters(130, (70, 60)));
+        let totals = view.totals().unwrap();
+        assert_eq!(totals.instructions, 30);
+        assert_eq!(totals.decode_cache, Some((20, 10)));
+        view.sample(counters(5, (1, 1)));
+        assert_eq!(view.totals().unwrap().instructions, 5);
     }
 
     #[test]
