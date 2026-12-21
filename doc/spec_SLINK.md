@@ -130,7 +130,7 @@ HELLO の PAYLOAD（16 byte）。HELLO_ACK も同じ配置です。
 |---:|---:|---|---|
 | 0 | 4 | SESSION | 送る側が選ぶ 0 以外の乱数。HELLO_ACK はボードの値 |
 | 4 | 4 | PEER | HELLO では 0。HELLO_ACK では受け取った SESSION |
-| 8 | 1 | ROLE | 1 ホスト、2 BIOS モニター、3 Foundation |
+| 8 | 1 | ROLE | 1 ホスト、2 BIOS モニター、3 Foundation、4 Linux（§15） |
 | 9 | 1 | FLAGS | 0（予約） |
 | 10 | 2 | RXBUF | 送る側が一度に受け取れる回線上の byte 数（1325 以上。ボードは受信 FIFO の深さ） |
 | 12 | 4 | CHANNELS | bit `c` = チャネル `c` を扱える |
@@ -471,3 +471,19 @@ FILE ポートは、接続した側が起動ごとのトークンと LF を送�
 |---|---|---|
 | BIOS の SLINK 対応 | BIOS も切り替えと MONITOR を持つ | BIOS は従来コマンドだけにする（ROM と移行の作業が減る。§9 は不要になる） |
 | ファイル転送の形式 | CFP をボード上のサーバーとして使う | SLINK 専用の簡単な get／put |
+
+## 15. CPT32 Linux
+
+CPT32 Linux のカーネル（`drivers/tty/serial/cpt32_slink.c`、`CONFIG_SERIAL_CPT32_SLINK`）は、§3〜§8 のボード側を実装しています。`slinkd` はそのまま使えます。HELLO_ACK の ROLE は 4、CHANNELS は 0、1、2、6、7 と、CNET カードがないときの 3 です。
+
+| チャネル | Linux 側 |
+|---|---|
+| CONSOLE | `ttyCPT0`（互換モードと同じ端末）。WINSIZE は端末の大きさに反映する |
+| LOG | カーネルのログ（printk）。互換モードでは端末と同じ回線に出る |
+| CNET | `cnet0`（[IP over CNET](spec_NET_IP.md)）の下位層 |
+| AUX | `ttySLINK0`（raw の tty） |
+| PERIPH | PeC と同じキーボード、マウス、ゲームパッドの入力デバイス。MOUSE（絶対位置）は使わない。TIME はシステム時刻と RTC を合わせる |
+| FILE | 未実装。CHANNELS に立てない |
+
+- CONSOLE と AUX のクレジットは、tty の受信バッファの空きで進めます。読み手がいない間は止まり、入力は捨てません（§7.1 の 50 tick の規則は使いません）。
+- `RX_DEPTH` が 4096 未満のハードウェアでは、SLINK を使わず通常の UART として動きます。

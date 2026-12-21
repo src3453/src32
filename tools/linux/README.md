@@ -1,6 +1,6 @@
 # Linux on SRC32 / CPT32
 
-Linux 6.18 with `arch/src32` (MMU, big-endian, UP). The kernel tree is not in this repository: it is a Linux clone with the `src32` branch (`arch/src32`, `drivers/irqchip/irq-cpt32.c`, `drivers/clocksource/timer-cpt32.c`, `drivers/tty/serial/cpt32_uart.c`).
+Linux 6.18 with `arch/src32` (MMU, big-endian, UP). The kernel tree is not in this repository: it is a Linux clone with the `src32` branch (`arch/src32`, `drivers/irqchip/irq-cpt32.c`, `drivers/clocksource/timer-cpt32.c`, `drivers/tty/serial/cpt32_uart.c`, and the drivers below).
 
 - Needs an LLVM with the SRC32 target (branch `src32` of llvm-project) built on Linux/WSL, plus a `bin/clang.cfg` containing `--target=src32` (Kconfig probes clang without a target).
 - `build.sh` builds `init/` (a freestanding self test and shell) as the initramfs and the kernel `Image`.
@@ -41,6 +41,17 @@ VPU: `drivers/misc/cpt32-vpu.c` is `/dev/vpu` (`vpu@80030000`, uapi `include/uap
 libgl: `gl/build.sh` builds `foundation/lib/gl` unchanged as a static `libgl.a` for the musl port, plus `gldemo` (a copy of `foundation/bin/gldemo.c`). `gl/shim/foundation/fnd.h` shadows libfnd's header and `gl/fnd_linux.c` emulates the `fnd_call` requests of `/dev/vpu` over `write`, `ioctl` and the mmap'ed heap, so `<foundation/vpu.h>` and libgl need no change. The console calls do nothing and `/dev/fb0` is "not found" (no VSync wait yet). Run `/bin/gldemo -t` (fixed function) or `-s` (GLSL) as the self test with `-- --dump-framebuffer X.ppm`, then `python gl/check_picture.py X.ppm [-s]`, which holds the pixel checks of `foundation/tests/gl`; both pass.
 
 SGC: `drivers/misc/cpt32-sgc.c` is `/dev/sgc` (`sgc@80010000`, uapi `include/uapi/linux/cpt32_sgc.h`), following Foundation's `/dev/sgc`: `write()` sends 2D command words (waits for FIFO room, `EAGAIN` with `O_NONBLOCK`); ioctls reset, clear the FIFO, set the output GP, set up sprites (`SPRITE_INIT`, `SAT_WRITE`, `PATTERN_WRITE`), set resolution, double buffer and flip, switch to INDEX8 planes, point the FIFO at an offscreen target in the window pool, set the clip, write the pool and the VDP CLUT; `mmap()` maps the window pool (VRAM 0x240000-0x3FFFFF) so a program draws its INDEX8 surfaces directly and lets the FIFO do the primitives and BLIT. Single open. `cpt32-vdp.c` (`cpt32_vdp_acquire/release`) is the shared claim on the VDP graphics mode used by VPU and SGC (fb still does its own). `sgc/build.sh` builds `foundation/lib/sgc` (libsgc) unchanged as `libsgc.a` on the same `fnd/` shim as libgl, plus `sgctest`; `sgc/check_picture.py` checks its `--dump-framebuffer`.
+
+SLINK: `drivers/tty/serial/cpt32_slink.c` (`doc/spec_SLINK.md` §15) adds the framed link to the UART driver. The line starts as the plain serial console; when `slinkd` (`tools/slink`) switches it, it carries the terminal (`ttyCPT0`), the kernel log, a raw second port (`/dev/ttySLINK0`, slinkd's AUX port), the host's keyboard, mouse, pads and clock, and CNET, all at once. When slinkd leaves, it is the plain console again. File transfer (FILE) is not done. The testbench serves the UART with `--uart-tcp 127.0.0.1:PORT`; then `python tools/slink/slinkd.py --port tcp:127.0.0.1:PORT --slink --interactive`.
+
+Network: `drivers/net/cpt32/` is `cnet0`, IPv4 over CNET datagrams (`doc/spec_NET_IP.md`; MTU 1024, ARP, no IPv6 or multicast). It uses the CNET expansion card if one is in any slot (`examples/wasm-cnet`, `network_segment` and `expansion_card` in `config.yaml`), otherwise SLINK, where slinkd needs `--peer` or `--multicast`. The carrier is on once the node number is acquired. There is no address assignment and no gateway to other networks yet: machines on one CNET segment reach each other.
+
+```sh
+ifconfig cnet0 10.0.0.1 netmask 255.255.255.0 up   # 10.0.0.2 on the other machine
+ping 10.0.0.2
+```
+
+`test_net.py` runs a SLINK machine and a card machine against each other and checks the frames with a peer in Python (`SRC32_LINUX_NET_IMAGE`, a BusyBox Image without the self test).
 
 The interactive system: `musl/make-demo-rootfs.sh` (after `build-musl.sh` and `build-busybox.sh`) builds vputest, sgctest and gldemo, adds them and `/etc/motd` to the BusyBox root file system (`make-rootfs.sh` takes `EXTRA`, a file of more cpio lines) and builds the kernel `Image` with it (`~/linux-src32-build/arch/src32/boot/Image`). BusyBox ash is `/bin/sh` on the UART and on the PCG screen (tty0); `python run.py IMAGE -i` talks to the UART shell. Checked by typing `sgctest`, `vputest` and `gldemo -s` into that shell (all pass in one session).
 
