@@ -626,6 +626,7 @@ mod tests {
         let mut c = CowOverlay::open(base(), &p, 1, 512).unwrap();
         assert!(c.write_block(2, &[0; 512]).is_err());
         drop(c);
-        std::fs::remove_file(p).unwrap();
+        // A rejected write does not create the overlay file.
+        assert!(!p.exists());
     }
 }

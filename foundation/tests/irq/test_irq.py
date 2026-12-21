@@ -19,7 +19,8 @@ class IrqTests(unittest.TestCase):
         test_toolchain.ToolchainTests.setUpClass()
         foundation = ROOT / 'foundation'
         sources = [foundation / 'tests/irq/user.c', foundation / 'tests/irq/main.c',
-                   *sorted((foundation / 'kernel').glob('*.c'))]
+                   # minimal.c replaces drivers in a --game kernel; here they are all linked.
+                   *sorted(p for p in (foundation / 'kernel').glob('*.c') if p.name != 'minimal.c')]
         with tempfile.TemporaryDirectory(prefix='foundation-irq-') as tmp:
             work = Path(tmp)
             (work / 'config.yaml').write_text('memory:\n  ram_mib: 16\n', encoding='utf-8')

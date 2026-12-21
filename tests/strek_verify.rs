@@ -33,6 +33,7 @@ fn type_key(sender: &UnboundedSender<HostInputEvent>, usage: u8) {
 }
 
 #[test]
+#[ignore = "needs ../Tiny-Basic/samples/strek-tb.bas, which is not part of this repository"]
 fn strek_loads_and_starts_game() {
     let bas = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),

@@ -1,7 +1,7 @@
 # sol から libfnd を使う
 
 `main.sol` と `child.sol` は Foundation の U-mode プログラムです。
-実際の C libfnd を WAL `fnd` 1.1 として import し、IPC 経由でサービスを使います。
+実際の C libfnd を静的にリンクし、IPC 経由でサービスを使います（イメージの `/lib/fnd.1.wal` は WAX v4 だけなので、sol の WAX v3 は import できません）。
 main は slot 5、子は slot 6 に配置します。同じ固定アドレスの slot のプログラムを
 親子として同時には実行できません。
 
@@ -48,5 +48,5 @@ API とビルダーの契約は [sol/foundation/README.md](../../sol/foundation/
 python -m pytest tools/solc/test_sol_libfnd.py -q
 ```
 
-このテストは実カーネルと WAL をビルドし、Scalar と Pipeline で各3回連続起動します。
+このテストは実カーネルをビルドし、Scalar と Pipeline で各3回連続起動します。
 コンパイラだけのテストを除き、Clang と `src32_testbench` が必要です。

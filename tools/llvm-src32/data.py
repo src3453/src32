@@ -198,6 +198,10 @@ def parse_type(text: str, module) -> tuple[object, str]:
         except RuntimeError as exc:
             context.close()
             raise CompileError(f"unsupported LLVM type {spelling}: {exc}") from exc
+        # Never dispose the context: the garbage collector may finalize it before
+        # the carrier module that lives in it, which corrupts the heap (seen as
+        # a crash when a program that called compile_module() is collected).
+        context.detach()
         cache[spelling] = (typ, owner, context)
     return cache[spelling][0], rest
 

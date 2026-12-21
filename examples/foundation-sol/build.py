@@ -22,17 +22,6 @@ def main():
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    lib = ROOT / "foundation/lib/fnd"
-    wal = out / "sample-fnd.wal"
-    command = [sys.executable, str(ROOT / "tools/llvm-src32/driver.py"),
-               *[str(lib / name) for name in ("start.c", "mem.c", "proc.c", "rename.c", "volume.c", "strerror.c")],
-               "-I", str(ROOT / "foundation/include"), "-I", str(ROOT / "sdk/cpt32/include"),
-               "-O1", "--wal", "--image-id", "fnd", "--abi-version", "1.1", "--exports", str(lib / "fnd.exports"),
-               "-o", str(wal)]
-    if args.clang:
-        command += ["--clang", args.clang]
-    subprocess.run(command, check=True)
-
     fixtures = out / "sample-root/data/sol-fixtures"
     fixtures.mkdir(parents=True, exist_ok=True)
     for i in range(64):
@@ -45,8 +34,9 @@ def main():
     # Keep intermediate .a/.ll outside --root, which installs every file.
     for name, source, org in (("sol-demo", "main.sol", 0x800000),
                               ("sol-child", "child.sol", 0xc00000)):
-        image = build(HERE / source, out / "guests" / f"{name}.wax", clang=args.clang, org=org,
-                      import_wal=wal)
+        # libfnd is linked statically: a WAX v3 guest cannot import the image's
+        # /lib/fnd.1.wal, which is WAX v4.
+        image = build(HERE / source, out / "guests" / f"{name}.wax", clang=args.clang, org=org)
         dest = out / "sample-root/bin" / image.name
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(image.read_bytes())

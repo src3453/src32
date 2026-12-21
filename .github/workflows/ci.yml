@@ -70,49 +70,15 @@ jobs:
           cargo build --manifest-path examples/wasm-cnet/Cargo.toml --release --target wasm32-unknown-unknown
       # lib の単体テストは外部リポジトリ (s3w2_core) の golden ファイルを include するため
       # CI ではビルドできない。tests/ の統合テストだけを実行する。
-      # strek_* と tb_load_live は既知の失敗/外部ファイル依存なので known-failures ジョブへ回す。
+      # リポジトリ外のファイルが要るテストは #[ignore] にしてある。
       - name: Integration tests
         run: |
           set -e
           args=()
           for f in tests/*.rs; do
-            name=$(basename "$f" .rs)
-            case "$name" in
-              strek_micro|strek_smoke|strek_verify|tb_load_live) continue ;;
-            esac
-            args+=(--test "$name")
+            args+=(--test "$(basename "$f" .rs)")
           done
           cargo test --no-fail-fast "${args[@]}"
-
-  # 失敗が既知のテスト。ステップ単位の continue-on-error なので PR のチェックは緑のまま、
-  # 結果はこのジョブのログ (Known-failing tests ステップ) で確認できる。
-  known-failures:
-    name: Rust known failures (non-blocking)
-    needs: rust
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v5
-      - name: Install system packages
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ci
-      - uses: actions/setup-python@v6
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-      - name: Build sol guest images
-        run: |
-          set -e
-          mkdir -p target/guests
-          python3 tools/solc/solc.py compile dos.sol -o target/guests/dos.a
-          python3 tools/asm/asm.py target/guests/dos.a -o dos.bin
-          python3 tools/solc/solc.py compile tinybasic.sol -o target/guests/tinybasic.a
-          python3 tools/asm/asm.py target/guests/tinybasic.a -o tinybasic.bin
-      - name: Known-failing tests
-        continue-on-error: true
-        run: |
-          cargo test --no-fail-fast --test strek_micro --test strek_smoke --test tb_load_live
 
   # LLVM/SRC32 ツールチェーンと Foundation の受け入れテスト (test_toolchain.py)。
   # Clang は llvmlite が組み込んでいる LLVM と同じメジャーバージョンを使う

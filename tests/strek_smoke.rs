@@ -2,12 +2,12 @@
 use cpt32::bus::{Bus, connect_devices_with_vdp};
 use cpt32::cpu::{CYCLES_PER_FRAME, Cpu};
 use cpt32::devices::pec::idc::idc::{Idc, connect_idc};
-use cpt32::devices::pec::pec::{HostInputEvent, connect_pec_input};
+use cpt32::devices::pec::pec::PeCInputHandle;
+use cpt32::devices::pec::pec::{HostInputEvent, connect_pec_input_sync};
 use cpt32::devices::pec::rng::connect_rng;
 use cpt32::devices::vdp::vdp::{VDP_VRAM_BASE, Vdp};
 use std::cell::RefCell;
 use std::rc::Rc;
-use tokio::sync::mpsc::UnboundedSender;
 
 fn read_text_plane(cpu: &mut Cpu) -> String {
     let mut text = String::new();
@@ -25,16 +25,12 @@ fn read_text_plane(cpu: &mut Cpu) -> String {
     text
 }
 
-fn type_key(sender: &UnboundedSender<HostInputEvent>, usage: u8) {
-    sender
-        .send(HostInputEvent::Key { usage, down: true })
-        .unwrap();
-    sender
-        .send(HostInputEvent::Key { usage, down: false })
-        .unwrap();
+fn type_key(sender: &PeCInputHandle, usage: u8) {
+    sender.send(HostInputEvent::Key { usage, down: true });
+    sender.send(HostInputEvent::Key { usage, down: false });
 }
 
-fn setup(name: &str, bas: &[u8]) -> (Cpu, Rc<RefCell<Vdp>>, UnboundedSender<HostInputEvent>) {
+fn setup(name: &str, bas: &[u8]) -> (Cpu, Rc<RefCell<Vdp>>, PeCInputHandle) {
     let root = std::env::temp_dir().join(format!("tb-probe-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("disk0.bas"), bas).unwrap();
@@ -46,7 +42,7 @@ fn setup(name: &str, bas: &[u8]) -> (Cpu, Rc<RefCell<Vdp>>, UnboundedSender<Host
     .unwrap();
     let drives = Idc::load_drives(&config).unwrap();
     let mut bus = Bus::new();
-    let input = connect_pec_input(&mut bus);
+    let input = connect_pec_input_sync(&mut bus);
     connect_rng(&mut bus);
     let vdp = connect_devices_with_vdp(&mut bus);
     connect_idc(&mut bus, drives);
@@ -80,6 +76,7 @@ fn probe_rnd() {
 
 // Probe 2: TRON trace of the Star Trek sample to find where it is stuck.
 #[test]
+#[ignore = "reads a local Tiny-Basic checkout that is not part of this repository"]
 fn probe_strek_tron() {
     let bas = std::fs::read("/Users/src3453/remote/Tiny-Basic/samples/strek-tb.bas").unwrap();
     let (mut cpu, vdp, input) = setup("strek", &bas);

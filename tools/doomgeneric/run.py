@@ -73,7 +73,7 @@ def main(argv=None):
     disk = boot / "foundation.img"
     install(disk, out / "doom.wax", args.wad.resolve(), slim=tang and args.root_drive == "ramdisk")
     config = ("cpu:\n  microarchitecture: cached-relaxed\n"
-              "memory:\n  ram_mib: 64\n  vram_mib: 4\n"
+              "memory:\n  ram_mib: 64\n  vram_mib: 8\n"
               f"pcg:\n  font: {json.dumps(str(ROOT / 'assets/UNSCII.F08'))}\n"
               f"disk:\n  - slot: 0\n    type: hdd\n    image: {json.dumps(str(disk))}\n"
               "    read_only: false\n")

@@ -89,7 +89,7 @@ def prepare(name, disk, card, port, peer_port, gui):
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "disk.img").write_bytes(disk)
     shutil.copyfile(card, directory / "cnet.cpt32card")
-    config = "memory:\n  ram_mib: 16\n  vram_mib: 4\n"
+    config = "memory:\n  ram_mib: 16\n  vram_mib: 8\n"
     if gui:
         config = "cpu:\n  microarchitecture: cached-relaxed\n" + config
         config += f"pcg:\n  font: {json.dumps(str(ROOT / 'assets/UNSCII.F08'))}\n"

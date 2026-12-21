@@ -1,10 +1,10 @@
 //! Micro-tests for the strek-tb.bas failure shape (temporary).
 use cpt32::bus::{Bus, connect_devices_with_vdp};
 use cpt32::cpu::{CYCLES_PER_FRAME, Cpu};
-use cpt32::devices::pec::pec::{HostInputEvent, connect_pec_input};
+use cpt32::devices::pec::pec::PeCInputHandle;
+use cpt32::devices::pec::pec::{HostInputEvent, connect_pec_input_sync};
 use cpt32::devices::pec::rng::connect_rng;
 use cpt32::devices::vdp::vdp::VDP_VRAM_BASE;
-use tokio::sync::mpsc::UnboundedSender;
 
 fn read_text_plane(cpu: &mut Cpu) -> String {
     let mut text = String::new();
@@ -22,34 +22,26 @@ fn read_text_plane(cpu: &mut Cpu) -> String {
     text
 }
 
-fn type_key(sender: &UnboundedSender<HostInputEvent>, usage: u8) {
-    sender
-        .send(HostInputEvent::Key { usage, down: true })
-        .unwrap();
-    sender
-        .send(HostInputEvent::Key { usage, down: false })
-        .unwrap();
+fn type_key(sender: &PeCInputHandle, usage: u8) {
+    sender.send(HostInputEvent::Key { usage, down: true });
+    sender.send(HostInputEvent::Key { usage, down: false });
 }
 
-fn type_shifted(sender: &UnboundedSender<HostInputEvent>, usage: u8) {
+fn type_shifted(sender: &PeCInputHandle, usage: u8) {
     const LEFT_SHIFT: u8 = 225;
-    sender
-        .send(HostInputEvent::Key {
-            usage: LEFT_SHIFT,
-            down: true,
-        })
-        .unwrap();
+    sender.send(HostInputEvent::Key {
+        usage: LEFT_SHIFT,
+        down: true,
+    });
     type_key(sender, usage);
-    sender
-        .send(HostInputEvent::Key {
-            usage: LEFT_SHIFT,
-            down: false,
-        })
-        .unwrap();
+    sender.send(HostInputEvent::Key {
+        usage: LEFT_SHIFT,
+        down: false,
+    });
 }
 
 // type an ASCII string via HID (supports what these micro-tests need)
-fn type_str(sender: &UnboundedSender<HostInputEvent>, s: &str) {
+fn type_str(sender: &PeCInputHandle, s: &str) {
     for c in s.chars() {
         match c {
             'a'..='z' => type_key(sender, (c as u8) - b'a' + 4),
@@ -78,7 +70,7 @@ fn type_str(sender: &UnboundedSender<HostInputEvent>, s: &str) {
 
 fn run_basic(prog_lines: &[&str]) -> String {
     let mut bus = Bus::new();
-    let input = connect_pec_input(&mut bus);
+    let input = connect_pec_input_sync(&mut bus);
     connect_rng(&mut bus);
     let vdp = connect_devices_with_vdp(&mut bus);
     let mut cpu = Cpu::new(bus);
@@ -157,7 +149,7 @@ fn reroll_shape_reroll() {
 fn debug_long_line_storage() {
     // type ONE long line, then LIST to see exactly what got stored
     let mut bus = Bus::new();
-    let input = connect_pec_input(&mut bus);
+    let input = connect_pec_input_sync(&mut bus);
     connect_rng(&mut bus);
     let vdp = connect_devices_with_vdp(&mut bus);
     let mut cpu = Cpu::new(bus);

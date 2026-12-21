@@ -166,8 +166,9 @@ class PlayerTests(unittest.TestCase):
     def test_stop_and_kill_reopen(self):
         for stop in ('q', '\\C', '\\e'):
             with self.subTest(stop=stop):
+                # long.wav plays for 3 s (180 frames): stop it well before that.
                 rows = self.screen('wavplay long.wav\\n', stop, 'wavplay stereo.wav\\n',
-                                   at_frames=[30, 280, 350], audio=True,
+                                   at_frames=[30, 130, 350], audio=True,
                                    final=[(0x80020803, 0), (0x80020823, 0)])
                 self.assertIn('wavplay: complete', rows)
                 if stop != '\\C':

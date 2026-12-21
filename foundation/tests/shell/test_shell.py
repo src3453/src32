@@ -564,11 +564,12 @@ class ShellTests(unittest.TestCase):
         # MEM depends on the build. After spawn, fnd__exec frees its images
         # before the shell calls wait. A time-slice expiry in that cleanup
         # lets ps snapshot the ready shell (RUN) before it blocks in wait.
-        # The pipe, netfs, GUI and SLINK file services are pids 4 to 7 and
+        # The pipe, pty, netfs, GUI and SLINK file services are pids 4 to 8 and
         # shift the later pids.
-        pipe = [r'    4      0 BLOCK    1 +[1-9][0-9]*K pipe', r'    5      0 BLOCK    1 +[1-9][0-9]*K netfs',
-                r'    6      0 BLOCK    1 +[1-9][0-9]*K guisrv',
-                r'    7      0 BLOCK    2 +[1-9][0-9]*K slinkfsd']
+        pipe = [r'    4      0 BLOCK    1 +[1-9][0-9]*K pipe', r'    5      0 BLOCK    1 +[1-9][0-9]*K pty',
+                r'    6      0 BLOCK    1 +[1-9][0-9]*K netfs',
+                r'    7      0 BLOCK    1 +[1-9][0-9]*K guisrv',
+                r'    8      0 BLOCK    2 +[1-9][0-9]*K slinkfsd']
         shift = len(pipe)
         patterns = [r'    1      0 BLOCK    1 +[1-9][0-9]*K console',
                     r'    2      0 BLOCK    1 +[1-9][0-9]*K disk',
@@ -589,9 +590,9 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(rows[5:7], [self.mem_line(4096),
                                     '  CPU%   PID PARENT STATE PRIO     MEM NAME'])
         # /bin/top runs beside the services, init and the shell, busiest first.
-        shift = 4 # the pipe, netfs, guisrv and slinkfsd services
+        shift = 5  # the pipe, pty, netfs, guisrv and slinkfsd services
         names = sorted(row.split()[-1] for row in rows[7:13 + shift])
-        self.assertEqual(names, sorted(['console', 'disk', 'fs', 'init', 'pipe', 'netfs', 'guisrv', 'slinkfsd', 'shell', 'top']))
+        self.assertEqual(names, sorted(['console', 'disk', 'fs', 'init', 'pipe', 'pty', 'netfs', 'guisrv', 'slinkfsd', 'shell', 'top']))
         for row in rows[7:13 + shift]:
             self.assertRegex(row, r'^ +\d+\.\d% +\d+ +\d+ (RUN  |BLOCK) +[12] +[1-9][0-9]*K \w+$')
         self.assertEqual(rows[13 + shift:], ['/> echo done', 'done', '/>'])
@@ -604,7 +605,15 @@ class ShellTests(unittest.TestCase):
 
     def test_top_multiple_snapshots(self):
         rows = self.screen('top -n 2\\n')
-        self.assertEqual(rows.count('top - CPU (q/Ctrl+C to quit)'), 2)
+        # Two snapshots are taller than the 30-row screen, so the command line
+        # and the first header scroll off. What stays is the end of the first
+        # snapshot's process table followed by the whole second snapshot.
+        process = r'^ +\d+\.\d% +\d+ +\d+ (RUN  |BLOCK) +[12] +[1-9][0-9]*K \w+$'
+        self.assertEqual(rows.count('top - CPU (q/Ctrl+C to quit)'), 1, rows)
+        header = rows.index('top - CPU (q/Ctrl+C to quit)')
+        self.assertGreater(header, 0, rows)
+        self.assertRegex(rows[header - 1], process)
+        self.assertRegex(rows[-2], process)
         self.assertEqual(rows[-1], '/>')
 
     def test_top_refresh_and_quit(self):

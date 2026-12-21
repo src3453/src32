@@ -129,7 +129,7 @@ class GuestTests(unittest.TestCase):
 
     def test_devices_and_held_keys(self):
         text = self.run_guest([(30, 'chipdev keys\\n'), (360, 'echo devices=$?\\n')],
-                              keys=['240:30:1','240:31:1','270:30:0','290:31:0'])
+                              keys=['150:30:1','150:31:1','170:30:0','190:31:0'])
         self.assertIn('chip8 devices passed', text)
         self.assertIn('devices=0', text)
 

@@ -229,6 +229,15 @@ fn is_cartridge_path(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("cpt32pkg"))
 }
 
+/// Runtime config the guest machine is built from. Unit tests use a path that
+/// does not exist, so a developer's local `config.yaml` (BIOS, disks) cannot
+/// change what they build.
+const MACHINE_CONFIG: &str = if cfg!(test) {
+    "target/unit-test-no-config.yaml"
+} else {
+    "config.yaml"
+};
+
 fn build_guest_machine(
     program_path: &Path,
     music_stream: Option<&Path>,
@@ -242,10 +251,10 @@ fn build_guest_machine(
     };
     let mut bus = Bus::new();
     let input_sender = connect_pec_input(&mut bus);
-    let (ram_size, vram_size) = memory_sizes_from_config(Path::new("config.yaml"))?;
+    let (ram_size, vram_size) = memory_sizes_from_config(Path::new(MACHINE_CONFIG))?;
     connect_ram_with_size(&mut bus, ram_size);
     cpt32::bus::connect_bmc_dmac(&mut bus);
-    cpt32::devices::subcpu::connect_subcpu_from_config(Path::new("config.yaml"), &mut bus)?;
+    cpt32::devices::subcpu::connect_subcpu_from_config(Path::new(MACHINE_CONFIG), &mut bus)?;
     match TCP_UART.get() {
         Some(uart) => connect_uart_handle(&mut bus, uart),
         None => {
@@ -277,7 +286,7 @@ fn build_guest_machine(
         let idc = cpt32::devices::pec::idc::idc::connect_idc(&mut bus, drives);
         // Cartridge disks carry no sound assignment, so only the kind
         // defaults apply. A broken sound setup only warns, never fails boot.
-        match cpt32::devices::pec::idc::idc::Idc::load_sound_config(Path::new("config.yaml")) {
+        match cpt32::devices::pec::idc::idc::Idc::load_sound_config(Path::new(MACHINE_CONFIG)) {
             Ok(sound) => idc.borrow_mut().apply_sound_config(&sound),
             Err(error) => tracing::warn!(%error, "IDC audio: ignoring sound configuration"),
         }
@@ -286,7 +295,7 @@ fn build_guest_machine(
         connect_idc_from_config(&mut bus)?
     };
     let sound =
-        connect_sound_with_version(&mut bus, sgu_version_from_config(Path::new("config.yaml"))?);
+        connect_sound_with_version(&mut bus, sgu_version_from_config(Path::new(MACHINE_CONFIG))?);
     let (sgu, si22) = (sound.sgus, sound.si22);
     let program = match cartridge.as_ref() {
         Some(cartridge) => cartridge.program.as_slice(),
@@ -307,9 +316,9 @@ fn build_guest_machine(
     let vdp = connect_vdp_with_timing(
         &mut bus,
         vram_size,
-        cpt32::devices::gpu_timing::gpu_timing_from_config(Path::new("config.yaml"))?,
+        cpt32::devices::gpu_timing::gpu_timing_from_config(Path::new(MACHINE_CONFIG))?,
     );
-    if let Some(gpu) = cpt32::devices::vpu::vpu::gpu_from_config(Path::new("config.yaml"))? {
+    if let Some(gpu) = cpt32::devices::vpu::vpu::gpu_from_config(Path::new(MACHINE_CONFIG))? {
         vdp.borrow().set_vpu_gpu(gpu);
     }
     if let Some(font_path) = pcg_font_path_from_config("font")? {
@@ -339,14 +348,14 @@ fn build_guest_machine(
         })
         .collect();
     cpt32::devices::expansion::load_expansion_cards_from_bytes(plugins, &mut bus)?;
-    let entry = match cpt32::devices::bios::load_bios(Path::new("config.yaml"), &mut bus)? {
+    let entry = match cpt32::devices::bios::load_bios(Path::new(MACHINE_CONFIG), &mut bus)? {
         Some(bios_entry) => bios_entry,
         None => entry,
     };
     let title = cartridge
         .as_ref()
         .map(|cartridge| format!("{BUILD_TITLE} — {}", cartridge.title));
-    let mut cpu = AnyCpu::new_configured(cpu_kind, bus, Path::new("config.yaml"))?;
+    let mut cpu = AnyCpu::new_configured(cpu_kind, bus, Path::new(MACHINE_CONFIG))?;
     cpu.set_pc(entry);
     Ok(GuestMachine {
         cpu,
@@ -376,13 +385,13 @@ fn build_raw_guest(
         )
     })?;
     let entry = load_program_data(&data, music_stream, &mut bus)?;
-    let (_, vram_size) = memory_sizes_from_config(Path::new("config.yaml"))?;
+    let (_, vram_size) = memory_sizes_from_config(Path::new(MACHINE_CONFIG))?;
     let vdp = connect_vdp_with_timing(
         &mut bus,
         vram_size,
-        cpt32::devices::gpu_timing::gpu_timing_from_config(Path::new("config.yaml"))?,
+        cpt32::devices::gpu_timing::gpu_timing_from_config(Path::new(MACHINE_CONFIG))?,
     );
-    if let Some(gpu) = cpt32::devices::vpu::vpu::gpu_from_config(Path::new("config.yaml"))? {
+    if let Some(gpu) = cpt32::devices::vpu::vpu::gpu_from_config(Path::new(MACHINE_CONFIG))? {
         vdp.borrow().set_vpu_gpu(gpu);
     }
     if let Some(font_path) = pcg_font_path_from_config("font")? {
@@ -400,12 +409,12 @@ fn build_raw_guest(
                 )
             })?;
     }
-    cpt32::devices::expansion::load_expansion_cards(Path::new("config.yaml"), &mut bus)?;
-    let entry = match cpt32::devices::bios::load_bios(Path::new("config.yaml"), &mut bus)? {
+    cpt32::devices::expansion::load_expansion_cards(Path::new(MACHINE_CONFIG), &mut bus)?;
+    let entry = match cpt32::devices::bios::load_bios(Path::new(MACHINE_CONFIG), &mut bus)? {
         Some(bios_entry) => bios_entry,
         None => entry,
     };
-    let mut cpu = AnyCpu::new_configured(cpu_kind, bus, Path::new("config.yaml"))?;
+    let mut cpu = AnyCpu::new_configured(cpu_kind, bus, Path::new(MACHINE_CONFIG))?;
     cpu.set_pc(entry);
     Ok(GuestMachine {
         cpu,
@@ -3586,7 +3595,7 @@ mod input_tests {
         assert!(
             memory_sizes_from_yaml("memory:\n  vram_mib: 129\n")
                 .unwrap_err()
-                .contains("4 and 128 MiB")
+                .contains("8 and 128 MiB")
         );
     }
 

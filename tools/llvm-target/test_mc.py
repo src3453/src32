@@ -16,9 +16,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
-from elfutil import Elf32BE  # noqa: E402
+from elfutil import Elf32BE, which_src32  # noqa: E402
 
-LLVM_MC = os.environ.get("SRC32_LLVM_MC") or shutil.which("llvm-mc")
+LLVM_MC = os.environ.get("SRC32_LLVM_MC") or which_src32("llvm-mc")
 EM_SRC32 = 0x5332
 
 R_SRC32 = {
@@ -66,7 +66,7 @@ class McMatchesAsmPy(unittest.TestCase):
         self.assertEqual(actual, expected)
 
 
-OBJDUMP = os.environ.get("SRC32_LLVM_OBJDUMP") or shutil.which("llvm-objdump")
+OBJDUMP = os.environ.get("SRC32_LLVM_OBJDUMP") or which_src32("llvm-objdump")
 
 
 def disassemble(obj: bytes, start: int, stop: int, cpu: str, extra=()) -> list[str]:

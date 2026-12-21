@@ -99,10 +99,16 @@ class LoaderTests(unittest.TestCase):
         cc = os.environ.get("CC") or shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
         if not cc:
             raise unittest.SkipTest("no host C compiler (set CC)")
-        cls.temp = tempfile.TemporaryDirectory(prefix="wax-loader-")
+        # ignore_cleanup_errors: Windows cannot delete the DLL while ctypes still maps it.
+        cls.temp = tempfile.TemporaryDirectory(prefix="wax-loader-", ignore_cleanup_errors=True)
         suffix = ".dll" if os.name == "nt" else ".so"
         library = Path(cls.temp.name) / ("waxhost" + suffix)
-        subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1", "-shared", "-fPIC",
+        # MSVC-target Clang rejects -fPIC and exports only what the linker is told to.
+        platform = ["-fPIC"]
+        if os.name == "nt":
+            platform = [f"-Wl,/export:host_{name}" for name in (
+                "base_addr", "diag_name", "inspect", "load_error", "plan", "set_load_base", "set_no_work", "v4")]
+        subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1", "-shared", *platform,
                         "-I", str(ROOT / "foundation/include"), str(ROOT / "foundation/kernel/wax.c"),
                         str(HERE / "host.c"), "-o", str(library)], check=True)
         cls.lib = ctypes.CDLL(str(library))

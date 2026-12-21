@@ -3,7 +3,9 @@
 Only what the tests need: sections by name, symbols and RELA relocations.
 """
 
+import shutil
 import struct
+import subprocess
 from dataclasses import dataclass
 
 
@@ -71,3 +73,13 @@ class Elf32BE:
             offset, info, addend = struct.unpack(">IIi", rela.data[i:i + 12])
             out.append(Rela(offset, info >> 8, info & 0xFF, addend))
         return out
+
+
+def which_src32(tool):
+    """A tool found on PATH, only if it is a build with the SRC32 target (stock LLVM has none)."""
+    path = shutil.which(tool)
+    if not path:
+        return None
+    query = "--print-targets" if tool == "clang" else "--version"
+    result = subprocess.run([path, query], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    return path if "src32" in result.stdout else None

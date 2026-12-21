@@ -16,10 +16,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
-from elfutil import Elf32BE  # noqa: E402
+from elfutil import Elf32BE, which_src32  # noqa: E402
 
-LLVM_MC = os.environ.get("SRC32_LLVM_MC") or shutil.which("llvm-mc")
-LLD = os.environ.get("SRC32_LLD") or shutil.which("ld.lld")
+LLVM_MC = os.environ.get("SRC32_LLVM_MC") or which_src32("llvm-mc")
+LLD = os.environ.get("SRC32_LLD") or which_src32("ld.lld")
 TESTBENCH = os.environ.get("SRC32_TESTBENCH") or str(ROOT / "target" / "release" / "src32_testbench.exe")
 if not Path(TESTBENCH).exists():
     TESTBENCH = str(ROOT / "target" / "release" / "src32_testbench")

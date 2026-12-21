@@ -17,12 +17,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from elfutil import which_src32
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 RT = HERE / "rt"
-CLANG = os.environ.get("SRC32_CLANG") or shutil.which("clang")
+CLANG = os.environ.get("SRC32_CLANG") or which_src32("clang")
 OBJCOPY = os.environ.get("SRC32_OBJCOPY") or shutil.which("llvm-objcopy") or str(Path(CLANG or "clang").with_name("llvm-objcopy" + (".exe" if os.name == "nt" else "")))
-LLD = os.environ.get("SRC32_LLD") or shutil.which("ld.lld")
+LLD = os.environ.get("SRC32_LLD") or which_src32("ld.lld")
 TESTBENCH = os.environ.get("SRC32_TESTBENCH") or str(ROOT / "target" / "release" / "src32_testbench.exe")
 if not Path(TESTBENCH).exists():
     TESTBENCH = str(ROOT / "target" / "release" / "src32_testbench")

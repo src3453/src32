@@ -157,7 +157,7 @@ def session(args, built: dict, label: str, jobs: list[tuple[str, str, str]], ext
     directory.mkdir(parents=True)
     (directory / "disk.img").write_bytes(bytes(volume.img))
     (directory / "config.yaml").write_text(
-        "memory:\n  ram_mib: 16\n  vram_mib: 4\n"
+        "memory:\n  ram_mib: 16\n  vram_mib: 8\n"
         'disk:\n  - slot: 0\n    type: "hdd"\n    image: "disk.img"\n    read_only: false\n', encoding="utf-8")
     run([str(args.testbench), str(built["image"]), "42", "--cpu", cpu or args.cpu, "--frames", str(args.frames),
          "--allow-running", "--dump-pcg", "--type", "300=bench\\n"], cwd=directory, timeout=7200)

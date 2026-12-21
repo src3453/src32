@@ -49,7 +49,8 @@ def random_text(rng, n):
 class HostTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.temp = tempfile.TemporaryDirectory(prefix="code-host-")
+        # Windows cannot delete the DLL while ctypes still maps it.
+        cls.temp = tempfile.TemporaryDirectory(prefix="code-host-", ignore_cleanup_errors=True)
         cls.addClassCleanup(cls.temp.cleanup)
         path = Path(cls.temp.name) / ("code.dll" if os.name == "nt" else "code.so")
         command = [CLANG, "-shared", "-O2", "-I", ROOT / "foundation/include", LIB / "code.c", "-o", path]

@@ -1,6 +1,7 @@
 """Real sched.c accounting against a deterministic MMIO clock (host CC)."""
 import ctypes
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -12,9 +13,18 @@ ROOT = Path(__file__).resolve().parents[3]
 class CpuAccountingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.temp = tempfile.TemporaryDirectory(prefix='foundation-cpu-')
+        # ignore_cleanup_errors: Windows cannot delete the DLL while ctypes still maps it.
+        cls.temp = tempfile.TemporaryDirectory(prefix='foundation-cpu-', ignore_cleanup_errors=True)
         lib = Path(cls.temp.name) / 'cpu.so'
-        subprocess.run([os.environ.get('CC', 'cc'), '-shared', '-fPIC', '-O2',
+        cc = os.environ.get('CC') or shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
+        if not cc:
+            raise unittest.SkipTest('no host C compiler (set CC)')
+        platform = ['-fPIC']
+        if os.name == 'nt':  # MSVC-target Clang rejects -fPIC and exports only what it is told to
+            platform = ['-Wl,/export:' + name for name in (
+                'test_reset', 'test_clock', 'test_context', 'test_cycles',
+                'sched_cpu_enter', 'sched_cpu_leave', 'sched_cpu_snapshot')]
+        subprocess.run([cc, '-shared', *platform, '-O2',
                         '-I', str(ROOT / 'foundation/kernel'),
                         '-I', str(ROOT / 'foundation/include'),
                         '-I', str(ROOT / 'sdk/cpt32/include'),

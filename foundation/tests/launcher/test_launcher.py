@@ -114,7 +114,8 @@ class BuildSelectionTests(unittest.TestCase):
             root = Path(tmp)
             (root / "assets").mkdir()
             (root / "assets/UNSCII.F08").write_bytes(bytes(2048))
-            argv = ["run.py", "--build-only", "--commands", "ls,cat", "--libs", ""]
+            # -j: without it run.py counts cores through subprocess (patched here) on Windows.
+            argv = ["run.py", "--build-only", "-j", "1", "--commands", "ls,cat", "--libs", ""]
             with patch.object(run, "ROOT", root), patch.object(run.sys, "argv", argv), \
                     patch.object(run.subprocess, "run") as sub:
                 self.assertEqual(run.main(), 0)

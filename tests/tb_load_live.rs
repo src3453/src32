@@ -2,10 +2,10 @@
 use cpt32::bus::{Bus, connect_devices_with_vdp};
 use cpt32::cpu::{CYCLES_PER_FRAME, Cpu};
 use cpt32::devices::pec::idc::idc::{Idc, connect_idc};
-use cpt32::devices::pec::pec::{HostInputEvent, connect_pec_input};
+use cpt32::devices::pec::pec::PeCInputHandle;
+use cpt32::devices::pec::pec::{HostInputEvent, connect_pec_input_sync};
 use cpt32::devices::pec::rng::connect_rng;
 use cpt32::devices::vdp::vdp::VDP_VRAM_BASE;
-use tokio::sync::mpsc::UnboundedSender;
 
 fn read_text_plane(cpu: &mut Cpu) -> String {
     let mut text = String::new();
@@ -20,22 +20,18 @@ fn read_text_plane(cpu: &mut Cpu) -> String {
     text
 }
 
-fn type_key(sender: &UnboundedSender<HostInputEvent>, usage: u8) {
-    sender
-        .send(HostInputEvent::Key { usage, down: true })
-        .unwrap();
-    sender
-        .send(HostInputEvent::Key { usage, down: false })
-        .unwrap();
+fn type_key(sender: &PeCInputHandle, usage: u8) {
+    sender.send(HostInputEvent::Key { usage, down: true });
+    sender.send(HostInputEvent::Key { usage, down: false });
 }
 
 fn boot() -> (
     Cpu,
     std::rc::Rc<std::cell::RefCell<cpt32::devices::vdp::vdp::Vdp>>,
-    UnboundedSender<HostInputEvent>,
+    PeCInputHandle,
 ) {
     let mut bus = Bus::new();
-    let input = connect_pec_input(&mut bus);
+    let input = connect_pec_input_sync(&mut bus);
     connect_rng(&mut bus);
     let vdp = connect_devices_with_vdp(&mut bus);
     let root = std::env::temp_dir().join(format!("tb-loadlive-{}", std::process::id()));
@@ -57,7 +53,7 @@ fn boot() -> (
 fn run_frames(
     cpu: &mut Cpu,
     vdp: &std::cell::RefCell<cpt32::devices::vdp::vdp::Vdp>,
-    input: &UnboundedSender<HostInputEvent>,
+    input: &PeCInputHandle,
     text: &str,
     frames: usize,
 ) {
@@ -69,19 +65,15 @@ fn run_frames(
             ' ' => type_key(input, 44),
             '\n' => type_key(input, 40),
             '*' => {
-                input
-                    .send(HostInputEvent::Key {
-                        usage: 225,
-                        down: true,
-                    })
-                    .unwrap();
+                input.send(HostInputEvent::Key {
+                    usage: 225,
+                    down: true,
+                });
                 type_key(input, 37);
-                input
-                    .send(HostInputEvent::Key {
-                        usage: 225,
-                        down: false,
-                    })
-                    .unwrap();
+                input.send(HostInputEvent::Key {
+                    usage: 225,
+                    down: false,
+                });
             }
             _ => panic!("bad char {c}"),
         }
@@ -135,7 +127,7 @@ fn tb_repl_alive_after_load_pipelined() {
     .unwrap();
     let drives = Idc::load_drives(&root.join("config.yaml")).unwrap();
     let mut bus = Bus::new();
-    let input = connect_pec_input(&mut bus);
+    let input = connect_pec_input_sync(&mut bus);
     connect_rng(&mut bus);
     let vdp = connect_devices_with_vdp(&mut bus);
     connect_idc(&mut bus, drives);
@@ -184,19 +176,15 @@ fn tb_repl_alive_after_load_pipelined() {
             '1'..='9' => type_key(&input, (c as u8) - b'1' + 30),
             ' ' => type_key(&input, 44),
             '*' => {
-                input
-                    .send(HostInputEvent::Key {
-                        usage: 225,
-                        down: true,
-                    })
-                    .unwrap();
+                input.send(HostInputEvent::Key {
+                    usage: 225,
+                    down: true,
+                });
                 type_key(&input, 37);
-                input
-                    .send(HostInputEvent::Key {
-                        usage: 225,
-                        down: false,
-                    })
-                    .unwrap();
+                input.send(HostInputEvent::Key {
+                    usage: 225,
+                    down: false,
+                });
             }
             '\n' => type_key(&input, 40),
             _ => panic!("bad"),
@@ -264,7 +252,7 @@ fn tb_repl_accepts_input_after_full_size_load() {
     .unwrap();
     let drives = Idc::load_drives(&root.join("config.yaml")).unwrap();
     let mut bus = Bus::new();
-    let input = connect_pec_input(&mut bus);
+    let input = connect_pec_input_sync(&mut bus);
     connect_rng(&mut bus);
     let vdp = connect_devices_with_vdp(&mut bus);
     connect_idc(&mut bus, drives);
@@ -325,7 +313,7 @@ fn tb_repl_accepts_input_after_full_size_load_pipelined() {
     .unwrap();
     let drives = Idc::load_drives(&root.join("config.yaml")).unwrap();
     let mut bus = Bus::new();
-    let input = connect_pec_input(&mut bus);
+    let input = connect_pec_input_sync(&mut bus);
     connect_rng(&mut bus);
     let vdp = connect_devices_with_vdp(&mut bus);
     connect_idc(&mut bus, drives);
@@ -340,24 +328,20 @@ fn tb_repl_accepts_input_after_full_size_load_pipelined() {
         cpu.run(CYCLES_PER_FRAME as usize);
     }
     type_pipeline_text(&mut cpu, &vdp, &input, "load");
-    input
-        .send(HostInputEvent::Key {
-            usage: 40,
-            down: true,
-        })
-        .unwrap();
+    input.send(HostInputEvent::Key {
+        usage: 40,
+        down: true,
+    });
     // Match the GUI: Enter key-up may arrive while the synchronous LOAD scan
     // is still executing, after key-down has already started the command.
     vdp.borrow_mut().tick();
     cpu.set_irq_source(0, true);
     cpu.set_irq_source(0, false);
     cpu.run(CYCLES_PER_FRAME as usize);
-    input
-        .send(HostInputEvent::Key {
-            usage: 40,
-            down: false,
-        })
-        .unwrap();
+    input.send(HostInputEvent::Key {
+        usage: 40,
+        down: false,
+    });
     vdp.borrow_mut().tick();
     cpu.set_irq_source(0, true);
     cpu.set_irq_source(0, false);
@@ -412,7 +396,7 @@ fn tb_repl_accepts_input_after_list_and_run() {
 #[test]
 fn tb_repl_accepts_input_after_list_and_run_pipelined() {
     let mut bus = Bus::new();
-    let input = connect_pec_input(&mut bus);
+    let input = connect_pec_input_sync(&mut bus);
     connect_rng(&mut bus);
     let vdp = connect_devices_with_vdp(&mut bus);
     let mut cpu = cpt32::cpu_select::AnyCpu::new(cpt32::cpu_select::CpuKind::Pipelined, bus);
@@ -473,12 +457,13 @@ fn wait_pipeline_halted(
     );
 }
 #[test]
+#[ignore = "needs a local config.yaml whose HDD holds strek-tb.bas"]
 fn tb_repl_accepts_input_after_configured_hdd_load() {
     let config = concat!(env!("CARGO_MANIFEST_DIR"), "/config.yaml");
     let drives =
         Idc::load_drives(std::path::Path::new(config)).expect("configured HDD could not be opened");
     let mut bus = Bus::new();
-    let input = connect_pec_input(&mut bus);
+    let input = connect_pec_input_sync(&mut bus);
     connect_rng(&mut bus);
     let vdp = connect_devices_with_vdp(&mut bus);
     connect_idc(&mut bus, drives);
@@ -499,19 +484,15 @@ fn tb_repl_accepts_input_after_configured_hdd_load() {
                 ' ' => type_key(&input, 44),
                 '\n' => type_key(&input, 40),
                 '*' => {
-                    input
-                        .send(HostInputEvent::Key {
-                            usage: 225,
-                            down: true,
-                        })
-                        .unwrap();
+                    input.send(HostInputEvent::Key {
+                        usage: 225,
+                        down: true,
+                    });
                     type_key(&input, 37);
-                    input
-                        .send(HostInputEvent::Key {
-                            usage: 225,
-                            down: false,
-                        })
-                        .unwrap();
+                    input.send(HostInputEvent::Key {
+                        usage: 225,
+                        down: false,
+                    });
                 }
                 _ => panic!("unsupported char {c}"),
             }
@@ -572,7 +553,7 @@ fn tb_repl_accepts_input_after_configured_hdd_load() {
 fn type_pipeline_text(
     cpu: &mut cpt32::cpu_select::AnyCpu,
     vdp: &std::cell::RefCell<cpt32::devices::vdp::vdp::Vdp>,
-    input: &UnboundedSender<HostInputEvent>,
+    input: &PeCInputHandle,
     text: &str,
 ) {
     for c in text.chars() {
