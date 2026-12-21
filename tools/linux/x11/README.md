@@ -108,3 +108,13 @@ tree: CDE needs an in-tree build) and `make-cde.sh [-C dir]` build ToolTalk, DtS
 `dtwm`, `dtsession`, `dtterm`, `dtfile`, `dtstyle`, `dtpad`, `dtcm`, `dtmail`, `dtcalc`, `dtaction` for src32. Not built:
 dtksh (ksh93 does not build with the host gcc), dtappbuilder (needs UIL), dtinfo, dtprintinfo, dtdocbook, dtlogin.
 Nothing of CDE has run in the guest yet.
+
+### The front panel's applications
+
+`make-x11-rootfs.sh` takes dtexec, dtaction, dtfile, dtpad, dtstyle, dtcalc, dtcm, dtmail, dticon and
+rpc.cmsd from the tree of `make-cde.sh`. dtexec runs every COMMAND action (Terminal ...); dtfile and dtpad
+are started by ToolTalk from the process types that `cde.sh` compiles with `tt_type_comp`. These programs
+are about 60 MB, so use the disk image (`../make-disk.sh ~/busybox-x11/rootfs.list`);
+`CDE_APPS=0` leaves out all but the desktop, dtterm and dtexec for the initramfs `Image`.
+Not there: printing (DtPrint), the help viewer and volumes, Information Manager.
+
