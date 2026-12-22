@@ -1,5 +1,4 @@
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -8,10 +7,13 @@ use crate::cartridge::{CartridgeDisk, CartridgeDiskKind, CartridgeDiskMode};
 use crate::cow::{BaseImage, CowOverlay};
 
 use super::audio::IdcAudio;
+use super::host_image::HostImage;
 pub const IDC_BASE: u32 = 0x8004_1000;
 pub const IDC_SIZE: u32 = 0x1000;
 pub const IDC_DATA_ADDRESS: u32 = IDC_BASE + 0x24;
 const SECTOR_SIZE: usize = 512;
+/// Sectors moved between two looks at what to read ahead (32 KiB).
+const PREFETCH_INTERVAL: u32 = 64;
 const MAX_SECTOR_COUNT: u32 = 8_388_607;
 const CYCLES_PER_SECOND: u128 = 48_000_000;
 const CYCLES_PER_MILLISECOND: u128 = 48_000;
@@ -78,7 +80,7 @@ impl IncompleteSectorPolicy {
 }
 
 enum DriveImage {
-    File(File),
+    File(HostImage),
     Bytes(Arc<[u8]>),
     Cow(CowOverlay),
 }
@@ -108,14 +110,9 @@ impl Drive {
         let tail = self.partial_tail(lba);
         match &mut self.image {
             DriveImage::File(image) => {
-                image.seek(SeekFrom::Start(offset))?;
-                match tail {
-                    None => image.read_exact(buffer),
-                    Some(tail) => {
-                        buffer.fill(0);
-                        image.read_exact(&mut buffer[..tail])
-                    }
-                }
+                let stored = tail.unwrap_or(SECTOR_SIZE);
+                buffer[stored..].fill(0);
+                image.read(offset, &mut buffer[..stored])
             }
             DriveImage::Bytes(image) => {
                 let start = offset as usize;
@@ -143,31 +140,7 @@ impl Drive {
         // so writes never extend the image beyond its loaded length.
         let committed = self.partial_tail(lba).unwrap_or(SECTOR_SIZE);
         match &mut self.image {
-            DriveImage::File(image) => {
-                let mut original = [0; SECTOR_SIZE];
-                image.seek(SeekFrom::Start(offset))?;
-                image.read_exact(&mut original[..committed])?;
-                image.seek(SeekFrom::Start(offset))?;
-                if let Err(error) = image
-                    .write_all(&buffer[..committed])
-                    .and_then(|()| image.flush())
-                {
-                    let rollback = image
-                        .seek(SeekFrom::Start(offset))
-                        .and_then(|_| image.write_all(&original[..committed]))
-                        .and_then(|()| image.flush());
-                    if let Err(rollback_error) = rollback {
-                        return Err(std::io::Error::new(
-                            error.kind(),
-                            format!(
-                                "{error}; restoring the uncommitted sector failed: {rollback_error}"
-                            ),
-                        ));
-                    }
-                    return Err(error);
-                }
-                Ok(())
-            }
+            DriveImage::File(image) => image.write(offset, &buffer[..committed]),
             DriveImage::Bytes(_) => Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "image is read-only",
@@ -175,6 +148,23 @@ impl Drive {
             DriveImage::Cow(image) => image
                 .write_block(u64::from(lba), buffer)
                 .map_err(cow_io_error),
+        }
+    }
+
+    /// Announce that sectors `lba..lba + count` are about to be accessed.
+    fn prefetch(&mut self, lba: u32, count: u32) {
+        if let DriveImage::File(image) = &mut self.image {
+            let start = u64::from(lba) * SECTOR_SIZE as u64;
+            image.prefetch(start..start + u64::from(count) * SECTOR_SIZE as u64);
+        }
+    }
+
+    /// Wait until the sectors written so far are in the image file.
+    fn flush(&mut self) -> std::io::Result<()> {
+        match &mut self.image {
+            DriveImage::File(image) => image.flush(),
+            // A COW overlay commits every block by itself.
+            DriveImage::Bytes(_) | DriveImage::Cow(_) => Ok(()),
         }
     }
 }
@@ -564,6 +554,12 @@ impl Idc {
                     image_path.display()
                 ))
             })?;
+            let image = HostImage::new(image, length).map_err(|error| {
+                slot_error(&format!(
+                    "cannot start I/O for image {}: {error}",
+                    image_path.display()
+                ))
+            })?;
             drives[slot] = Some(Drive {
                 kind,
                 image: DriveImage::File(image),
@@ -823,6 +819,16 @@ impl Idc {
                 };
                 self.audio.notify_sector_tick(slot, lba, self.cycle);
                 if complete {
+                    // DONE promises that the image file holds the data.
+                    let flushed = self.drives[slot]
+                        .as_mut()
+                        .expect("active IDC command has a drive")
+                        .flush();
+                    if flushed.is_err() {
+                        let channel = self.active.as_ref().and_then(|active| active.dma_channel);
+                        self.finish_error(6);
+                        return channel;
+                    }
                     self.finish_success();
                 } else {
                     self.update_next_deadline();
@@ -1157,11 +1163,23 @@ impl Idc {
             abort_requested: false,
         });
         self.update_next_deadline();
+        self.prefetch();
         let start_lba = self.lba;
         let sector_count = self.sector_count;
         let cycle = self.cycle;
         self.audio
             .notify_transfer_start(slot, start_lba, sector_count, cycle);
+    }
+
+    /// Have the sectors that the active command reaches next read in the
+    /// background, so that the first is normally there after the seek latency.
+    fn prefetch(&mut self) {
+        if let Some(active) = self.active.as_ref()
+            && let Some(drive) = self.drives[active.slot].as_mut()
+        {
+            let done = active.completed_sectors;
+            drive.prefetch(active.start_lba + done, active.sector_count - done);
+        }
     }
 
     fn update_next_deadline(&mut self) {
@@ -1181,6 +1199,9 @@ impl Idc {
             .as_mut()
             .expect("active IDC command")
             .next_deadline_cycle = deadline;
+        if completed_sectors != 0 && completed_sectors % PREFETCH_INTERVAL == 0 {
+            self.prefetch();
+        }
     }
 
     fn identify(&mut self) {
@@ -1212,7 +1233,14 @@ impl Idc {
     }
 
     fn finish_error(&mut self, code: u32) {
-        self.active = None;
+        if let Some(active) = self.active.take()
+            && active.direction == DmaDirection::MemoryToDevice
+            && let Some(drive) = self.drives[active.slot].as_mut()
+            && let Err(error) = drive.flush()
+        {
+            // The command already fails; its committed sectors were kept here.
+            tracing::warn!(%error, "IDC: writing the disk image failed");
+        }
         self.error_code = code;
         self.error = true;
         if self.irq_enable & 2 != 0 {
@@ -1920,11 +1948,15 @@ mod tests {
         let drive = Drive {
             kind: DriveType::Hdd,
             image: DriveImage::File(
-                OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(&image_path)
-                    .unwrap(),
+                HostImage::new(
+                    OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(&image_path)
+                        .unwrap(),
+                    SECTOR_SIZE as u64 * 2,
+                )
+                .unwrap(),
             ),
             capacity_sectors: 2,
             trailing_bytes: 0,
@@ -1988,6 +2020,26 @@ mod tests {
             .unwrap();
         assert_eq!(sector, [0x5A; SECTOR_SIZE]);
         assert_ne!(idc.status() & STATUS_DONE, 0);
+        // DONE means that the file has the data, not only the cache.
+        let written = fs::read(&image_path).unwrap();
+        assert_eq!(written[..SECTOR_SIZE], [0xA5; SECTOR_SIZE]);
+        assert_eq!(written[SECTOR_SIZE..], [0x5A; SECTOR_SIZE]);
+
+        // An aborted WRITE keeps the sector it committed.
+        idc.sector_count = 2;
+        idc.execute_command(2);
+        for _ in 0..SECTOR_SIZE {
+            idc.write_data_byte(0x77);
+        }
+        for _ in 0..SECTOR_SIZE {
+            idc.tick();
+        }
+        idc.write_data_byte(0x88);
+        idc.execute_command(4);
+        assert_eq!(idc.error_code, 5);
+        let written = fs::read(&image_path).unwrap();
+        assert_eq!(written[..SECTOR_SIZE], [0x77; SECTOR_SIZE]);
+        assert_eq!(written[SECTOR_SIZE..], [0x5A; SECTOR_SIZE]);
         drop(idc);
         fs::remove_dir_all(root).unwrap();
     }

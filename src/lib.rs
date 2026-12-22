@@ -81,6 +81,7 @@ pub mod devices {
         pub mod timing;
         pub mod idc {
             pub mod audio;
+            mod host_image;
             pub mod idc;
         }
     }
