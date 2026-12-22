@@ -1,6 +1,6 @@
 # CPT32 Linux の Lynx（HTTPS 対応） (#258)
 
-- 実体は `cpt32-linux-tools/lynx/`（`fetch.sh` → `build.sh` → `make-lynx-disk.sh` か `add-to-disk.sh`）。ncurses、OpenSSL、zlib を静的リンクする。使い方と注意は同じ場所の `README.md`。
+- 実体は `cpt32-linux-tools/lynx/`（`fetch.sh` → `build.sh` → `make-lynx-disk.sh` か `boot/add-to-disk.sh`）。ncurses、OpenSSL、zlib を静的リンクする。使い方と注意は同じ場所の `README.md`。
 - 落とし穴:
   - OpenSSL は既定で `-fPIC` を付ける。SRC32 の PIC コードは大きく、`curve25519.c` が "branch offset out of range" になる。`no-pic` で通る。
   - `src32-cc` は `-nostdinc` なので `<stdatomic.h>` がない。`-D__STDC_NO_ATOMICS__` で避ける。
