@@ -14,6 +14,11 @@ Nothing is reachable until --allow (or --allow-any) says so. In the guest:
 
     udhcpc -i cnet0
 
+--share NAME=PATH shares a directory of this computer over 9P (hostshare.py).
+In the guest:
+
+    mount -t 9p -o trans=tcp,version=9p2000.L,aname=NAME 10.77.0.1 /mnt
+
 One thread (Gateway.run) owns all state. Frames, resolver answers and pings
 come from other threads through a queue.
 """
@@ -34,6 +39,8 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'l3p'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hostshare  # noqa: E402
 import l3p  # noqa: E402
 
 GATEWAY_NODE = 0xFF05
@@ -147,7 +154,7 @@ class TcpFlow:
     guest -> to_host -> socket;  socket -> out -> guest. ``out`` starts at the
     sequence number ``una``; what lies between una and nxt is in flight."""
 
-    def __init__(self, gateway, key, seq, window, mss):
+    def __init__(self, gateway, key, seq, window, mss, sock=None):
         self.gateway = gateway
         self.key = key  # (guest address, port, remote address, port)
         self.mss = min(mss, MSS)
@@ -165,13 +172,14 @@ class TcpFlow:
         self.timer = None
         self.advertised = 0
         self.heard = self.since = time.monotonic()
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock = sock or socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.setblocking(False)
         self.interest = 0
-        error = self.sock.connect_ex((gateway.host_address(key[2]), key[3]))
-        if error not in CONNECTING:
-            self.reset()
-            return
+        if not sock:
+            error = self.sock.connect_ex((gateway.host_address(key[2]), key[3]))
+            if error not in CONNECTING:
+                self.reset()
+                return
         self.watch()
 
     # -- the host's side --
@@ -195,7 +203,8 @@ class TcpFlow:
                 error = self.sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
                 if error:
                     raise OSError(error, 'connect')
-                self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                if self.sock.family == socket.AF_INET:
+                    self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 self.state = 'syn'
                 self.send_syn()
                 self.arm()
@@ -536,7 +545,8 @@ class Dhcp:
 
 
 class Gateway:
-    def __init__(self, node, policy, address='10.77.0.1/24', max_flows=128, resolve=None, ping=None):
+    def __init__(self, node, policy, address='10.77.0.1/24', max_flows=128, resolve=None, ping=None,
+                 shares=()):
         interface = ipaddress.IPv4Interface(address)
         self.address, self.network = interface.ip, interface.network
         if self.network.prefixlen > 30:
@@ -544,6 +554,7 @@ class Gateway:
         self.node = node
         self.policy = policy
         self.max_flows = max_flows
+        self.shares = shares  # directories, served at our own address
         self.resolve = resolve or self._resolve
         self.ping = ping or self._ping
         self.neighbors = {}  # guest address -> (CNET address, time)
@@ -831,9 +842,11 @@ class Gateway:
         if flags & RST:
             return
         if fresh:
-            allowed = dst not in self.network and self.policy.address(dst, dport)
+            share = bool(self.shares) and (dst, dport) == (self.address, hostshare.PORT)
+            allowed = share or dst not in self.network and self.policy.address(dst, dport)
             if allowed and len(self.tcp) < self.max_flows:
-                flow = TcpFlow(self, key, seq, window, self.mss(packet[20:size]))
+                sock = hostshare.connect(self.shares, lambda text: log(f'9p {src}: {text}')) if share else None
+                flow = TcpFlow(self, key, seq, window, self.mss(packet[20:size]), sock)
                 if flow.state != 'done':
                     self.tcp[key] = flow
                 return
@@ -979,22 +992,34 @@ def parser():
                         'each with an optional :PORT; repeatable')
     p.add_argument('--allow-any', action='store_true',
                    help='permit every target, including the local network of this computer')
+    p.add_argument('--share', action='append', default=[], metavar='[NAME=]PATH[:ro]',
+                   help='share a directory with every machine of the segment over 9P, writable unless ":ro"; repeatable')
     p.add_argument('--max-flows', type=int, default=128, help='TCP connections, and UDP flows, at a time')
     return p
 
 
 def main():
-    args = parser().parse_args()
-    if not args.allow and not args.allow_any:
+    p = parser()
+    args = p.parse_args()
+    try:
+        shares = [hostshare.Share.parse(text) for text in args.share]
+    except ValueError as error:
+        p.error(f'--share {error}')
+    if len({share.name for share in shares}) < len(shares):
+        p.error('--share: two directories have the same name; use NAME=PATH')
+    if not args.allow and not args.allow_any and not shares:
         log('warning: no --allow given; every connection will be refused')
     segment = l3p.Segment(l3p.parse_hostport(args.bind, 32032), segment_id=args.segment_id,
                           multicast=l3p.parse_hostport(args.multicast) if args.multicast else None,
                           peers=[l3p.parse_hostport(p) for p in args.peer])
     node = l3p.Node(segment, l3p.parse_node(args.net), l3p.parse_node(args.node))
-    gateway = Gateway(node, Policy(args.allow, args.allow_any), args.address, args.max_flows)
+    gateway = Gateway(node, Policy(args.allow, args.allow_any), args.address, args.max_flows,
+                      shares=shares)
     segment.start()
     log(f'gateway {gateway.address} for {gateway.network} at {l3p.format_addr(node.net, node.node)}, '
         f'UDP port {segment.port}')
+    for share in shares:
+        log(f'share {share.name!r}: {share.root}{" (read-only)" if share.read_only else ""}')
     try:
         gateway.run()
     except KeyboardInterrupt:
