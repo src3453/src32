@@ -41,4 +41,4 @@ wget -O - http://example.com/
 python -m unittest discover -s tools/cnet-gateway -v
 ```
 
-Linux ゲストとの通しは `tools/linux/test_net.py` です。
+Linux ゲストとの通しは別リポジトリ `cpt32-linux-tools` の `test_net.py` です。

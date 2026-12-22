@@ -1,6 +1,6 @@
 # IP over CNET 仕様
 
-> **状態: 第 1 版を実装済み。** 実装は CPT32 Linux の `cnet0`（カーネルツリーの `drivers/net/cpt32`、使い方は [`tools/linux/README.md`](../tools/linux/README.md)）、テストは `tools/linux/test_net.py` です。外部の IP ネットワークへは、ホストプログラムの [`tools/cnet-gateway`](../tools/cnet-gateway/README.md)（§6）が中継します。Foundation OS の実装はありません。
+> **状態: 第 1 版を実装済み。** 実装は CPT32 Linux の `cnet0`（カーネルツリーの `drivers/net/cpt32`、使い方は別リポジトリ `cpt32-linux-tools` の `README.md`）、テストは同リポジトリの `test_net.py` です。外部の IP ネットワークへは、ホストプログラムの [`tools/cnet-gateway`](../tools/cnet-gateway/README.md)（§6）が中継します。Foundation OS の実装はありません。
 
 ## 1. 目的と範囲
 

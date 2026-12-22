@@ -92,7 +92,7 @@ GitHub の Issue や PR の検索・作成・更新には、利用可能な GitH
 - ノベルゲームエンジン advge と libadvge（`foundation/lib/advge`、`foundation/bin/advge.c`、`tools/advge`、[仕様](doc/spec_Foundation_advge.md)）: `python3 -m unittest discover -s foundation/tests/advge`（DSL と VM はホスト C コンパイラ、画面は Clang と `src32_testbench` が必要。なければ skip）。libgui の export を変えたら `foundation/tests/libgui` も
 - スクリーンエディタ `edit` と libtcon（`foundation/bin/edit.c`、`foundation/editor`、`foundation/lib/tcon`）: `python3 -m unittest discover -s foundation/tests/edit`（Clang と `src32_testbench` が必要）。console のキーや ANSI を変えたら `foundation/tests/console` も
 - rvemu（`tools/riscvem`、外部の GPL-3.0 の riscv_em。ソースはリポジトリに含めない）: `SRC32_RISCV_EM_SOURCE` と `SRC32_NEWLIB_SOURCE` を指定して `python3 -m unittest discover -s foundation/tests/rvemu`（指定がなければ skip）
-- CNET の IP ゲートウェイ（`tools/cnet-gateway`）: `python3 -m unittest discover -s tools/cnet-gateway`。Linux ゲストとの通しは `tools/linux/test_net.py`（`SRC32_LINUX_NET_IMAGE` が必要。なければ skip）
+- CNET の IP ゲートウェイ（`tools/cnet-gateway`）: `python3 -m unittest discover -s tools/cnet-gateway`。Linux ゲストとの通しは別リポジトリ `cpt32-linux-tools`（GPL-2.0、隣の `../cpt32-linux-tools`。CPT32 Linux のビルド、ディスク作成、テストはすべてこちら）の `test_net.py`（`SRC32_LINUX_NET_IMAGE` が必要。なければ skip）
 - FS2 ホストツール: `python3 -m unittest discover -s tools/fs2`
 - Rust ゲスト（`tools/llvm-src32/cargo_src32.py`、`sdk/rust`）: `python3 -m unittest discover -s tools/llvm-src32 -p test_rust.py` と `python3 -m unittest discover -s foundation/tests/rust`（Cargo、`rust-src`、llvmlite と LLVM メジャー版が同じ rustc が必要。なければ skip するので、skip を通過と報告しない）。rustc の IR だけが使う lowering は `test_toolchain.py` の `test_rustc_intrinsics_and_constants` が Rust なしで確かめる
 - WASM SDK package builder: `python3 -m unittest discover -s sdk/wasm-expansion-card -p 'test_*.py' -v`

@@ -1,3 +1,0 @@
-CPT32 Linux with the X Window System (Xsgc, on the SGC).
-  startx.sh        start Xsgc on :0 (log in /tmp/Xsgc.log), then DISPLAY=:0 is set
-  xtest [SECONDS]  X self test        x11test.sh   both of them

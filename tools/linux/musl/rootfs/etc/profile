@@ -1,7 +1,0 @@
-export PATH=/bin:/sbin:/usr/bin:/usr/sbin
-export HOME=/root
-# Binary output can leave the VT in the line-drawing set (SO, ESC ( 0), even in
-# UTF-8 mode: every prompt goes back to the normal one (SI, ESC ( B).
-export PS1='\[\017\033(B\]\w # '
-alias ll='ls -l'
-[ -r /etc/motd ] && cat /etc/motd

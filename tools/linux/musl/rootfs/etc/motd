@@ -1,7 +1,0 @@
-
-CPT32 Linux (BusyBox ash). Drivers and demos:
-  /dev/vpu  vputest, gldemo [-t|-s]     3D (VPU, libgl)
-  /dev/sgc  sgctest                     2D (SGC, libsgc)
-  /dev/fb0  RGB555 bitmap; /dev/hwrng, /dev/rtc0, /dev/snd, /dev/idc0
-/dev/fb0 cannot be open together with vpu or sgc. Try: ls /dev, cat /proc/interrupts
-
