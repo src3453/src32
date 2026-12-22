@@ -1,6 +1,7 @@
 """Boot Linux from an IDC disk through the BIOS and the boot sector (tools/linux/boot).
 
-Needs SRC32_LINUX_IMAGE (arch/src32/boot/Image) and src32_testbench; skips otherwise.
+Needs SRC32_LINUX_IMAGE (arch/src32/boot/Image), SRC32_LINUX_DISK for the ext4 root
+(a disk made by make-disk.sh; copies are used) and src32_testbench; skips otherwise.
 Skipped is not passed.
 """
 import os
@@ -16,6 +17,7 @@ import mkdisk
 import run
 
 IMAGE = os.environ.get("SRC32_LINUX_IMAGE")
+DISK = os.environ.get("SRC32_LINUX_DISK")
 BENCH = pathlib.Path(run.testbench())
 FRAMES = 1500  # 120 frames of POST, the HDD read (~1 s) and the boot
 
@@ -79,6 +81,27 @@ class DiskBootTests(unittest.TestCase):
         disk = bytearray(mkdisk.build(pathlib.Path(IMAGE).read_bytes()))
         disk[512] ^= 0xFF  # the magic
         self.assertNotIn("Linux version", self.boot(bytes(disk), frames=300))
+
+
+@unittest.skipUnless(DISK and pathlib.Path(DISK).exists() and BENCH.exists(),
+                     "set SRC32_LINUX_DISK and build src32_testbench")
+class Ext4RootTests(unittest.TestCase):
+    def test_root_is_ext4_and_keeps_writes_on_every_cpu(self):
+        write = ("grep ' / ' /proc/mounts\ndd if=/dev/urandom of=/root/data bs=1k count=300 2>/dev/null\n"
+                 "md5sum /root/data > /root/sum; mkdir /root/d; ln /root/data /root/d/hard\npoweroff\n")
+        check = "cd /root && md5sum -c sum; md5sum /bin/busybox >/dev/null && echo READ-$((40+2))\npoweroff\n"
+        for cpu in ("scalar", "cached", "pipeline"):
+            with self.subTest(cpu=cpu), tempfile.TemporaryDirectory() as tmp:
+                after = pathlib.Path(tmp) / "after.img"
+                first = run.boot("unused", frames=6000, inputs=[(2400, write)], cpu=cpu, disks=[DISK],
+                                 disk_out=after, bios=True)[0]
+                self.assertRegex(first, r"/dev/(root|idc0p1) / ext4 rw")
+                second = run.boot("unused", frames=6000, inputs=[(2400, check)], cpu=cpu, disks=[after],
+                                  bios=True)[0]
+                self.assertIn("/root/data: OK", second)
+                self.assertIn("READ-42", second)
+                for out in (first, second):
+                    self.assertNotRegex(out, r"EXT4-fs (error|warning)|recovery complete|Oops|BUG:|WARNING:")
 
 
 if __name__ == "__main__":

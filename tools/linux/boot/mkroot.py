@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Build the ext2 root file system of the Linux disk from a gen_init_cpio list.
+"""Build the ext4 root file system of the Linux disk from a gen_init_cpio list.
 
-    python3 tools/linux/boot/mkroot.py ROOTFS_LIST -o root.ext2 [--size-mib N]
+    python3 tools/linux/boot/mkroot.py ROOTFS_LIST -o root.ext4 [--size-mib N]
 
 The list is the one the initramfs builds use (musl/make-rootfs.sh and friends),
 so the same files go to the disk. Linux only: needs mke2fs, and fakeroot (used
@@ -73,9 +73,9 @@ def populate(root, entries):
 
 
 def default_size_mib(root):
-    """The files, their inodes and block tails, and room to work in."""
+    """The files, their inodes and block tails, the journal, and room to work in."""
     used = sum((p.lstat().st_size + 4095) // 4096 * 4096 + 256 for p in root.rglob("*"))
-    return (used * 5 // 4 >> 20) + 16
+    return (used * 5 // 4 >> 20) + 32
 
 
 def main():
@@ -94,9 +94,9 @@ def main():
         populate(root, entries)
         size = args.size_mib or default_size_mib(root)
         pathlib.Path(args.output).unlink(missing_ok=True)
-        subprocess.run(["mke2fs", "-q", "-F", "-t", "ext2", "-b", "4096", "-L", "cpt32root", "-d", str(root),
+        subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-b", "4096", "-L", "cpt32root", "-d", str(root),
                         args.output, f"{size}M"], check=True)
-    print(f"{args.output}: {size} MiB ext2")
+    print(f"{args.output}: {size} MiB ext4")
 
 
 if __name__ == "__main__":

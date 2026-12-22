@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a bootable IDC disk image for Linux (tools/linux/boot/README.md).
 
-    python tools/linux/boot/mkdisk.py IMAGE [--root ROOT.EXT2 [--swap-mib N]] -o linux.img
+    python tools/linux/boot/mkdisk.py IMAGE [--root ROOT.EXT4 [--swap-mib N]] -o linux.img
 
 LBA 0 is the boot sector (boot.a, assembled here), LBA 1 the header and the
 Image follows from LBA 2. With --root the disk gets an MBR partition table and
@@ -90,7 +90,7 @@ def main():
     parser.add_argument("image")
     parser.add_argument("-o", "--output", required=True)
     parser.add_argument("--pad-mib", type=int, default=0)
-    parser.add_argument("--root", help="an ext2 image for partition 1")
+    parser.add_argument("--root", help="an ext4 image for partition 1")
     parser.add_argument("--swap-mib", type=int, default=0, help="add a swap partition (needs --root)")
     args = parser.parse_args()
     if args.swap_mib < 0 or (args.swap_mib and not args.root):

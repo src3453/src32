@@ -5,7 +5,7 @@ metadata:
   type: project
 ---
 
-`make-disk.sh` は ext2（パーティション 1）の後の 1 MiB 境界に `SWAP_MIB`（既定 64、0 でなし）のスワップ（パーティション 2、type 0x82）を足す。ヘッダは `mkdisk.py` が直接書く（ゲストに合わせて big-endian、ページは 4 KiB）。`/etc/rc.sh` が `/dev/idc0p2` があれば `swapon` する。
+`make-disk.sh` は ext4（パーティション 1）の後の 1 MiB 境界に `SWAP_MIB`（既定 64、0 でなし）のスワップ（パーティション 2、type 0x82）を足す。ヘッダは `mkdisk.py` が直接書く（ゲストに合わせて big-endian、ページは 4 KiB）。`/etc/rc.sh` が `/dev/idc0p2` があれば `swapon` する。
 
 - `CONFIG_SWAP` は defconfig に無いので `build.sh` が `scripts/config -e SWAP` する（既存の `.config` には defconfig の変更が効かないため）。arch/src32 のスワップ PTE は実装済みだった。
 - 検証: BIOS 起動、`--ram 32`、pipeline で、tmpfs に約 49 MiB 書いてスワップに退避させ、`md5sum` がストリームの値と一致した。

@@ -34,6 +34,8 @@ mk() { make -C "$KERNEL" O="$OUT" ARCH=src32 LLVM="$LLVM_BIN/" HOSTCC=gcc HOSTCX
 source=${ROOTFS_LIST:-$OUT/initramfs/list}
 [ "$source" = none ] && source=
 "$KERNEL/scripts/config" --file "$OUT/.config" --set-str INITRAMFS_SOURCE "$source"
+# the root file system of the disk system; also in a .config made before it
+[ -n "$source" ] || "$KERNEL/scripts/config" --file "$OUT/.config" -e EXT4_FS
 # for the swap partition of the disk system; also in a .config made before it
 "$KERNEL/scripts/config" --file "$OUT/.config" -e SWAP
 mk olddefconfig

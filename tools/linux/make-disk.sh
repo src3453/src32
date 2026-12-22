@@ -1,5 +1,5 @@
 #!/bin/bash
-# The disk system: a kernel with no initramfs and an ext2 root partition that is
+# The disk system: a kernel with no initramfs and an ext4 root partition that is
 # read on demand, with a swap partition, on one bootable IDC disk image. Run on Linux/WSL.
 #
 #   make-disk.sh [ROOTFS_LIST]   a gen_init_cpio list, as written by
@@ -24,5 +24,5 @@ mkdir -p "$(dirname "$DISK")"
 ROOTFS_LIST=none "$here/build.sh" >/dev/null
 grep -q 'root=/dev/idc0p1' "$KERNEL/arch/src32/boot/dts/cpt32.dts" ||
 	{ echo "cpt32.dts has no root=/dev/idc0p1" >&2; exit 1; }
-python3 "$here/boot/mkroot.py" "$list" -o "$OUT/root.ext2" ${SIZE_MIB:+--size-mib "$SIZE_MIB"}
-python3 "$here/boot/mkdisk.py" "$OUT/arch/src32/boot/Image" --root "$OUT/root.ext2" --swap-mib "${SWAP_MIB:-64}" -o "$DISK"
+python3 "$here/boot/mkroot.py" "$list" -o "$OUT/root.ext4" ${SIZE_MIB:+--size-mib "$SIZE_MIB"}
+python3 "$here/boot/mkdisk.py" "$OUT/arch/src32/boot/Image" --root "$OUT/root.ext4" --swap-mib "${SWAP_MIB:-64}" -o "$DISK"
