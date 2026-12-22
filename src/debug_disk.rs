@@ -11,6 +11,8 @@ use crate::debug_views::{HEADING, HISTORY};
 
 /// "Recent" values cover intervals of this length.
 const INTERVAL: Duration = Duration::from_millis(500);
+/// Host time covered by the averages.
+const AVERAGE_WINDOW: Duration = Duration::from_secs(30);
 const MIB: f64 = 1_048_576.0;
 
 /// What happened between two samples. Percentages; `None` without activity.
@@ -58,12 +60,41 @@ fn percent(part: u64, whole: u64) -> Option<f64> {
 #[derive(Default)]
 struct Graphs {
     recent: Recent,
+    /// Over `AVERAGE_WINDOW`, or since the window was opened.
+    average: Recent,
+    /// The samples of `AVERAGE_WINDOW`, oldest first.
+    samples: VecDeque<(Instant, DiskDebugInfo)>,
     hit: VecDeque<f32>,
     busy: VecDeque<f32>,
     stalled: VecDeque<f32>,
 }
 
 impl Graphs {
+    /// The average weighs busy intervals by their activity, because it
+    /// compares the counters at both ends of the window.
+    fn update_average(&mut self, now: Instant, disk: &DiskDebugInfo) {
+        if self
+            .samples
+            .back()
+            .is_some_and(|(_, old)| old.since_cycle != disk.since_cycle)
+        {
+            self.samples.clear();
+            self.average = Recent::default();
+        }
+        self.samples.push_back((now, disk.clone()));
+        while self
+            .samples
+            .get(1)
+            .is_some_and(|(then, _)| now.duration_since(*then) >= AVERAGE_WINDOW)
+        {
+            self.samples.pop_front();
+        }
+        let (then, oldest) = &self.samples[0];
+        if let Some(average) = Recent::between(oldest, disk, now.duration_since(*then)) {
+            self.average = average;
+        }
+    }
+
     fn push(&mut self, recent: Recent) {
         let push = |history: &mut VecDeque<f32>, value: f64| {
             if history.len() == HISTORY {
@@ -110,6 +141,9 @@ impl DiskView {
             None => true,
         };
         if due {
+            for disk in &disks {
+                self.graphs[disk.slot].update_average(now, disk);
+            }
             self.previous = Some((now, disks.clone()));
         }
         self.disks = disks;
@@ -172,6 +206,7 @@ fn draw_disk(ui: &Ui, disk: &DiskDebugInfo, graphs: &Graphs) {
             recent.busy
         ),
     );
+    bar(ui, Some(graphs.average.busy), "busy, 30 s average");
     plot(ui, "##busy", &graphs.busy);
     ui.text(format!(
         "Read {:.0} KB/s, write {:.0} KB/s  |  total {:.1} / {:.1} MiB  |  errors {}",
@@ -237,6 +272,7 @@ fn draw_cache(ui: &Ui, host: &HostImageStats, graphs: &Graphs) {
         percent(cache.hits, cache.accesses()),
         &format!("hit rate: {} of {} blocks", cache.hits, cache.accesses()),
     );
+    bar(ui, graphs.average.hit, "hit rate, 30 s average");
     plot(ui, "##hit", &graphs.hit);
     let share = |count| percent(count, cache.accesses()).unwrap_or(0.0);
     ui.text(format!(
@@ -247,9 +283,10 @@ fn draw_cache(ui: &Ui, host: &HostImageStats, graphs: &Graphs) {
         share(cache.waited)
     ));
     ui.text(format!(
-        "Emulation stopped by the host file: {:.1} ms in total, last 0.5 s: {:.1}%",
+        "Emulation stopped by the host file: {:.1} ms in total, last 0.5 s: {:.1}%, 30 s average: {:.1}%",
         host.stalls.total * 1_000.0,
-        graphs.recent.stalled
+        graphs.recent.stalled,
+        graphs.average.stalled
     ));
     plot(ui, "##stalled", &graphs.stalled);
 }
@@ -337,5 +374,30 @@ mod tests {
         reset.since_cycle = 1600;
         view.sample(start + INTERVAL * 3, vec![reset]);
         assert_eq!(view.graphs[1].busy.len(), 1);
+        assert_eq!(view.graphs[1].average, Recent::default());
+    }
+
+    #[test]
+    fn averages_cover_the_last_thirty_seconds() {
+        let mut view = DiskView::default();
+        let start = Instant::now();
+        let at = |second: u64| start + Duration::from_secs(second);
+        // One busy second with misses, then idle time.
+        view.sample(at(0), vec![disk(0, 0, 0, 0)]);
+        view.sample(at(1), vec![disk(1000, 1000, 0, 10)]);
+        view.sample(at(2), vec![disk(2000, 1000, 30, 10)]);
+        let average = view.graphs[1].average;
+        assert_eq!((average.hit, average.busy), (Some(75.0), 50.0));
+        for second in 3..=30 {
+            view.sample(at(second), vec![disk(second as u128 * 1000, 1000, 30, 10)]);
+        }
+        assert!((view.graphs[1].average.busy - 100.0 / 30.0).abs() < 1e-9);
+        // The busy second leaves the window, then the accesses do.
+        view.sample(at(31), vec![disk(31_000, 1000, 30, 10)]);
+        let average = view.graphs[1].average;
+        assert_eq!((average.hit, average.busy), (Some(100.0), 0.0));
+        view.sample(at(32), vec![disk(32_000, 1000, 30, 10)]);
+        assert_eq!(view.graphs[1].average.hit, None);
+        assert_eq!(view.graphs[1].samples.len(), 31);
     }
 }
