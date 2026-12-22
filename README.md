@@ -53,6 +53,7 @@ python3 tools/asm/asm.py program.asm -o program.wax --entry start
 - `SGC Debug`: レジスタと FIFO、コマンド列、合成出力と表示面・描画面、スプライト一覧
 - `Compositor Debug`: ソース／GP ごとのプレビュー。ソースや GP の表示切り替え（プレビューのみ）と、マウスを重ねた画素の内訳
 - `CPU Cache / JIT Statistics`: 命令デコードキャッシュ、L1 キャッシュ、JIT のネイティブ実行割合などのヒット率と履歴。`Reset totals` で累計の起点を現在にする（ゲストのカウンタは変えない）
+- `Disk I/O Statistics`: IDC のディスクごとに、ゲストから見たビジー時間と転送速度、ホスト側キャッシュのヒット率と使用量、アクセス時間の平均・ジッター（標準偏差）・最大。`Guest` の行はゲスト時間、`Host file` の行はイメージファイルの読み書きの実時間、`Emulation stopped` はホストを待ってエミュレーションが止まった実時間。統計はウィンドウを閉じていても数え、`Reset statistics` で 0 に戻す
 
 コマンド列はウィンドウを開いている間だけ記録します（直近 1024 件、1 件あたり先頭 40 ワード）。
 

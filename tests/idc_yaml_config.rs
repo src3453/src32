@@ -13,6 +13,33 @@ fn temporary_directory() -> PathBuf {
 }
 
 #[test]
+fn disk_cache_size_and_strategy_are_validated() {
+    let dir = temporary_directory();
+    fs::write(dir.join("disk.img"), [0u8; 512]).unwrap();
+    let config = dir.join("config.yaml");
+    let load = |keys: &str| {
+        let disk = "disk:\n  - slot: 0\n    type: hdd\n    image: disk.img\n";
+        fs::write(&config, format!("{disk}{keys}")).unwrap();
+        Idc::load_drives(&config).err()
+    };
+    for keys in [
+        "    cache_size_mib: 1\n    cache_strategy: lfu\n",
+        "    cache_size_mib: 65536\n    cache_strategy: lru\n",
+    ] {
+        assert_eq!(load(keys), None);
+    }
+    for value in ["0", "-1", "65537", "1.5", "big"] {
+        let error = load(&format!("    cache_size_mib: {value}\n")).unwrap();
+        assert!(error.contains("slot 0") && error.contains("cache_size_mib"));
+    }
+    for value in ["mfu", "LRU", "1"] {
+        let error = load(&format!("    cache_strategy: {value}\n")).unwrap();
+        assert!(error.contains("slot 0") && error.contains("cache_strategy"));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn yaml_disk_config_loads_a_relative_image_into_its_slot() {
     let dir = temporary_directory();
     fs::write(dir.join("disk.img"), [0u8; 512]).unwrap();

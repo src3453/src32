@@ -45,6 +45,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowAttributes};
 
 mod audio;
+mod debug_disk;
 mod debug_views;
 mod monitor;
 mod render;
@@ -1565,6 +1566,7 @@ enum DebugWindow {
     Sgc,
     Vpu,
     CpuCounters,
+    Disk,
 }
 
 impl DebugWindow {
@@ -1582,8 +1584,9 @@ impl DebugWindow {
         Self::Sgc,
         Self::Vpu,
         Self::CpuCounters,
+        Self::Disk,
     ];
-    const COUNT: usize = 13;
+    const COUNT: usize = 14;
 
     fn label(self) -> &'static str {
         match self {
@@ -1600,6 +1603,7 @@ impl DebugWindow {
             Self::Sgc => "SGC Debug",
             Self::Vpu => "VPU Debug",
             Self::CpuCounters => "CPU Cache / JIT Statistics",
+            Self::Disk => "Disk I/O Statistics",
         }
     }
 }
@@ -1812,7 +1816,10 @@ impl DebugUiState {
             DebugWindow::CpuCounters,
         ]
         .map(|window| self.visible_windows[window as usize]);
-        self.views.draw(ui, &mut sgc, &mut vpu, &mut compositor, &mut counters);
+        let mut disk = self.visible_windows[DebugWindow::Disk as usize];
+        self.views
+            .draw(ui, &mut sgc, &mut vpu, &mut compositor, &mut counters, &mut disk);
+        self.visible_windows[DebugWindow::Disk as usize] = disk;
         self.visible_windows[DebugWindow::Sgc as usize] = sgc;
         self.visible_windows[DebugWindow::Vpu as usize] = vpu;
         self.visible_windows[DebugWindow::Compositor as usize] = compositor;
@@ -2851,6 +2858,7 @@ impl DebugGui {
                 vpu: visible(DebugWindow::Vpu),
                 compositor: visible(DebugWindow::Compositor),
                 cpu: visible(DebugWindow::CpuCounters),
+                disk: visible(DebugWindow::Disk),
             };
             self.state.views.prepare(
                 visibility,

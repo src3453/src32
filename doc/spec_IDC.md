@@ -95,9 +95,11 @@ master clockは48 MHz。コマンド開始から累積転送済みbyte数`n`のs
 | `transfer_rate_bytes_per_second` | no | 正整数。省略時はtype別既定値 |
 | `access_latency_ms` | no | 非負整数。省略時はtype別既定値 |
 | `incomplete_sector_policy` | no | `"reject"`（default）/`"pad"`/`"truncate"`。512の倍数でないimageの末尾端数byteの扱い。詳細は§3 |
+| `cache_size_mib` | no | 整数1～65536、default 64。imageのブロック（64 KiB）を保持するホスト側キャッシュの最大サイズ（MiB、disk毎）。使った分だけホストのメモリを確保する |
+| `cache_strategy` | no | `"lru"`（default）/`"lfu"`。キャッシュが一杯のときに追い出すブロックの選び方。`lru`は最後の使用が最も古いもの、`lfu`は使用回数が最も少ないもの（同数なら古いもの） |
 | `sound_profile` | no | 動作音profileの`internal_name`。省略時は無音 |
 
-相対image pathはconfig fileの親directoryを基準とする。絶対pathも許可する。`config.yaml`で指定したlegacy raw imageへの書込みは引き続きimage file自体に反映する。既存configの構文/値エラー、重複または範囲外slot、不明type、存在しない/読めないimage、空のimage、`reject`時の512の倍数でない長さ、`truncate`時に完全sectorが0個になる長さ、不明な`incomplete_sector_policy`値、rate=0、負の遅延は起動時エラーとし、対象slotと原因を示す。`sound_profile`の未知名や音資産の欠落は警告のみで、起動を妨げない。
+相対image pathはconfig fileの親directoryを基準とする。絶対pathも許可する。`config.yaml`で指定したlegacy raw imageへの書込みは引き続きimage file自体に反映する。既存configの構文/値エラー、重複または範囲外slot、不明type、存在しない/読めないimage、空のimage、`reject`時の512の倍数でない長さ、`truncate`時に完全sectorが0個になる長さ、不明な`incomplete_sector_policy`値、範囲外の`cache_size_mib`、不明な`cache_strategy`値、rate=0、負の遅延は起動時エラーとし、対象slotと原因を示す。`sound_profile`の未知名や音資産の欠落は警告のみで、起動を妨げない。
 
 ```yaml
 disk:
@@ -115,6 +117,8 @@ disk:
 ```
 
 上例はslot 0をFDD既定速度で読書き可能、slot 1をHDD型のread-only媒体として8,000,000 B/s・4 msで割り当てる。`disk0.img`と`images/data.bin`はいずれも拡張子によらずraw byte列として扱う。
+
+`cache_size_mib`と`cache_strategy`はホストの速度だけに関わり、ゲストから見える内容とcycle数を変えない（§5）。`lfu`は、同じブロックへの連続したアクセスを1回と数え、容量と同じ数のブロックを追い出すごとに全ブロックの使用回数を半減する。また、どちらの方式でも、読み込んだばかりの先読みブロックは追い出さない。`.cpt32pkg`のpackage diskはこのキャッシュを使わない。
 
 ## 8. 動作音シミュレーション
 

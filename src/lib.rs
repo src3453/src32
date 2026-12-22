@@ -81,8 +81,10 @@ pub mod devices {
         pub mod timing;
         pub mod idc {
             pub mod audio;
+            mod block_cache;
             mod host_image;
             pub mod idc;
+            pub mod stats;
         }
     }
 }

@@ -1410,6 +1410,14 @@ impl Cpu {
         self.bus.mix_expansion_audio(rate, left, right);
     }
 
+    pub fn disk_debug_info(&self) -> Vec<crate::devices::pec::idc::stats::DiskDebugInfo> {
+        self.bus.disk_debug_info()
+    }
+
+    pub fn reset_disk_debug_stats(&self) {
+        self.bus.reset_disk_debug_stats();
+    }
+
     pub fn expansion_card_debug_info(
         &self,
     ) -> Vec<crate::devices::expansion::ExpansionCardDebugInfo> {

@@ -17,8 +17,10 @@ use cpt32::devices::vpu::vpu::{self, VpuSnapshot};
 use imgui::{Condition, ProgressBar, TableFlags, TextureId, Ui};
 use imgui_wgpu::{Renderer, Texture, TextureConfig};
 
-const HISTORY: usize = 180;
-const HEADING: [f32; 4] = [0.55, 0.80, 1.0, 1.0];
+use crate::debug_disk::DiskView;
+
+pub(crate) const HISTORY: usize = 180;
+pub(crate) const HEADING: [f32; 4] = [0.55, 0.80, 1.0, 1.0];
 const BAD: [f32; 4] = [1.0, 0.45, 0.45, 1.0];
 
 /// Which windows are open this frame.
@@ -28,6 +30,7 @@ pub struct Visibility {
     pub vpu: bool,
     pub compositor: bool,
     pub cpu: bool,
+    pub disk: bool,
 }
 
 // ---- textures ----------------------------------------------------------------
@@ -584,6 +587,7 @@ pub struct DebugViews {
     depth_range: Option<(f32, f32)>,
     compositor: CompositorView,
     cpu: CpuView,
+    disk: DiskView,
 }
 
 impl DebugViews {
@@ -758,6 +762,16 @@ impl DebugViews {
                 ..CpuView::default()
             };
         }
+
+        if visible.disk {
+            if self.disk.take_reset_request() {
+                cpu.reset_disk_debug_stats();
+            }
+            self.disk
+                .sample(std::time::Instant::now(), cpu.disk_debug_info());
+        } else {
+            self.disk = DiskView::default();
+        }
     }
 
     pub fn draw(
@@ -767,6 +781,7 @@ impl DebugViews {
         vpu_open: &mut bool,
         compositor_open: &mut bool,
         cpu_open: &mut bool,
+        disk_open: &mut bool,
     ) {
         // A window opened by this frame's menu click has no snapshot until the next frame.
         if self.visible.sgc && *sgc_open {
@@ -780,6 +795,9 @@ impl DebugViews {
         }
         if self.visible.cpu && *cpu_open {
             self.draw_cpu(ui, cpu_open);
+        }
+        if self.visible.disk && *disk_open {
+            self.disk.draw(ui, disk_open);
         }
     }
 

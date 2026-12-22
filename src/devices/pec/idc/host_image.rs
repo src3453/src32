@@ -10,16 +10,18 @@
 //! None of this is visible to the guest: a sector that is not cached yet is
 //! waited for, and the IDC calls [`HostImage::flush`] before it ends a WRITE.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use super::block_cache::{BlockCache, CacheStrategy};
+use super::stats::{CacheCounters, Durations, HostImageStats};
 
 const BLOCK_SIZE: usize = 64 * 1024;
-/// 64 MiB per drive.
-const CACHE_BLOCKS: usize = 1024;
 /// Blocks requested ahead of the one the guest is reading. Kept small: a miss
 /// elsewhere has to wait for the requests already queued.
 const READ_AHEAD_BLOCKS: u64 = 4;
@@ -44,27 +46,51 @@ enum Request {
 }
 
 enum Reply {
-    Read(u64, io::Result<Vec<u8>>),
-    Flushed(io::Result<()>),
+    /// Block, its data, and how long the file took.
+    Read(u64, io::Result<Vec<u8>>, Duration),
+    /// First write error, and how long the writes took.
+    Flushed(io::Result<()>, Durations),
 }
 
-struct Block {
-    data: Vec<u8>,
-    last_use: u64,
+/// `cache_size_mib` and `cache_strategy` of a configured disk.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CacheConfig {
+    pub(super) size_mib: usize,
+    pub(super) strategy: CacheStrategy,
+}
+
+impl CacheConfig {
+    pub(super) const MAX_SIZE_MIB: usize = 65_536;
+}
+
+impl Default for CacheConfig {
+    fn default() -> Self {
+        Self {
+            size_mib: 64,
+            strategy: CacheStrategy::default(),
+        }
+    }
 }
 
 pub(super) struct HostImage {
     length: u64,
-    blocks: HashMap<u64, Block>,
+    cache: BlockCache,
     /// Requested blocks whose reply has not been taken.
     in_flight: HashSet<u64>,
     /// Range of the last `prefetch`, to notice sequential access.
     last_range: Range<u64>,
-    clock: u64,
     /// Written sectors not handed to the I/O thread yet.
     pending: Option<WriteRun>,
     /// Whether a write was handed over since the last flush.
     unflushed: bool,
+    /// The block the running command counted last.
+    counted: Option<u64>,
+    counters: CacheCounters,
+    /// `BlockCache::evictions` when the statistics were reset.
+    evictions_before: u64,
+    reads: Durations,
+    writes: Durations,
+    stalls: Durations,
     requests: Option<Sender<Request>>,
     replies: Receiver<Reply>,
     thread: Option<JoinHandle<()>>,
@@ -99,19 +125,27 @@ fn write_run(file: &mut File, run: &WriteRun) -> io::Result<()> {
 /// Serves requests in order, so a read queued after a write sees its data.
 fn serve(mut file: File, requests: Receiver<Request>, replies: Sender<Reply>) {
     let mut failure = None;
+    let mut writes = Durations::default();
     for request in requests {
         let reply = match request {
             Request::Read { block, length } => {
-                Reply::Read(block, read_block(&mut file, block, length))
+                let start = Instant::now();
+                let result = read_block(&mut file, block, length);
+                Reply::Read(block, result, start.elapsed())
             }
             Request::Write(run) => {
                 // Nothing after a failed write of the same command is written.
                 if failure.is_none() {
+                    let start = Instant::now();
                     failure = write_run(&mut file, &run).err();
+                    writes.add(start.elapsed().as_secs_f64());
                 }
                 continue;
             }
-            Request::Flush => Reply::Flushed(failure.take().map_or(Ok(()), Err)),
+            Request::Flush => Reply::Flushed(
+                failure.take().map_or(Ok(()), Err),
+                std::mem::take(&mut writes),
+            ),
         };
         if replies.send(reply).is_err() {
             return;
@@ -121,7 +155,7 @@ fn serve(mut file: File, requests: Receiver<Request>, replies: Sender<Reply>) {
 
 impl HostImage {
     /// `length` is the image length found at load time; the image never grows.
-    pub(super) fn new(file: File, length: u64) -> io::Result<Self> {
+    pub(super) fn new(file: File, length: u64, cache: CacheConfig) -> io::Result<Self> {
         let (requests, request_queue) = channel();
         let (reply_queue, replies) = channel();
         let thread = thread::Builder::new()
@@ -129,16 +163,49 @@ impl HostImage {
             .spawn(move || serve(file, request_queue, reply_queue))?;
         Ok(Self {
             length,
-            blocks: HashMap::new(),
+            cache: BlockCache::new(cache.strategy, cache.size_mib * ((1 << 20) / BLOCK_SIZE)),
             in_flight: HashSet::new(),
             last_range: 0..0,
-            clock: 0,
             pending: None,
             unflushed: false,
+            counted: None,
+            counters: CacheCounters::default(),
+            evictions_before: 0,
+            reads: Durations::default(),
+            writes: Durations::default(),
+            stalls: Durations::default(),
             requests: Some(requests),
             replies,
             thread: Some(thread),
         })
+    }
+
+    /// A new command starts: the blocks it uses count anew.
+    pub(super) fn begin_command(&mut self) {
+        self.counted = None;
+    }
+
+    pub(super) fn stats(&self) -> HostImageStats {
+        HostImageStats {
+            strategy: self.cache.strategy().name(),
+            cached_bytes: (self.cache.len() * BLOCK_SIZE) as u64,
+            capacity_bytes: (self.cache.capacity() * BLOCK_SIZE) as u64,
+            cache: CacheCounters {
+                evictions: self.cache.evictions() - self.evictions_before,
+                ..self.counters
+            },
+            reads: self.reads,
+            writes: self.writes,
+            stalls: self.stalls,
+        }
+    }
+
+    pub(super) fn reset_stats(&mut self) {
+        self.counters = CacheCounters::default();
+        self.evictions_before = self.cache.evictions();
+        self.reads = Durations::default();
+        self.writes = Durations::default();
+        self.stalls = Durations::default();
     }
 
     fn send(&self, request: Request) -> io::Result<()> {
@@ -150,7 +217,7 @@ impl HostImage {
     }
 
     fn request_block(&mut self, block: u64) -> io::Result<()> {
-        if self.blocks.contains_key(&block) || self.in_flight.contains(&block) {
+        if self.cache.contains(block) || self.in_flight.contains(&block) {
             return Ok(());
         }
         let start = block * BLOCK_SIZE as u64;
@@ -158,22 +225,6 @@ impl HostImage {
         self.send(Request::Read { block, length })?;
         self.in_flight.insert(block);
         Ok(())
-    }
-
-    fn insert(&mut self, block: u64, data: Vec<u8>) {
-        if self.blocks.len() >= CACHE_BLOCKS {
-            let oldest = self
-                .blocks
-                .iter()
-                .min_by_key(|(_, block)| block.last_use)
-                .map(|(&index, _)| index);
-            if let Some(oldest) = oldest {
-                self.blocks.remove(&oldest);
-            }
-        }
-        self.clock += 1;
-        let last_use = self.clock;
-        self.blocks.insert(block, Block { data, last_use });
     }
 
     /// Start reading the blocks of `range` that the guest reaches first, and
@@ -200,29 +251,66 @@ impl HostImage {
         }
     }
 
+    /// Store a block that the I/O thread read.
+    fn take_block(
+        &mut self,
+        block: u64,
+        result: io::Result<Vec<u8>>,
+        time: Duration,
+    ) -> io::Result<()> {
+        self.in_flight.remove(&block);
+        self.reads.add(time.as_secs_f64());
+        self.cache.insert(block, result?);
+        Ok(())
+    }
+
     /// The cached block, waiting for the I/O thread if it is not there yet.
     fn block(&mut self, block: u64) -> io::Result<&mut Vec<u8>> {
-        while !self.blocks.contains_key(&block) {
+        // Blocks that are ready are taken first: they need no waiting.
+        while !self.cache.contains(block) {
+            let Ok(Reply::Read(index, result, time)) = self.replies.try_recv() else {
+                break;
+            };
+            let result = self.take_block(index, result, time);
+            if index == block {
+                result?;
+            }
+        }
+        let ready = self.cache.contains(block);
+        if self.counted != Some(block) {
+            self.counted = Some(block);
+            let counter = match (ready, self.cache.was_used(block)) {
+                (false, _) => &mut self.counters.waited,
+                (true, false) => &mut self.counters.read_ahead,
+                (true, true) => &mut self.counters.hits,
+            };
+            *counter += 1;
+        }
+        if !ready {
+            let start = Instant::now();
+            let result = self.wait_for_block(block);
+            self.stalls.add(start.elapsed().as_secs_f64());
+            result?;
+        }
+        Ok(self.cache.get(block).expect("cached above"))
+    }
+
+    fn wait_for_block(&mut self, block: u64) -> io::Result<()> {
+        while !self.cache.contains(block) {
             // A write still held back here must reach the file before a read.
             self.submit_pending()?;
             self.request_block(block)?;
             match self.replies.recv().map_err(|_| worker_gone())? {
-                Reply::Read(index, result) => {
-                    self.in_flight.remove(&index);
-                    match result {
-                        Ok(data) => self.insert(index, data),
-                        Err(error) if index == block => return Err(error),
-                        Err(_) => {}
+                Reply::Read(index, result, time) => {
+                    let result = self.take_block(index, result, time);
+                    if index == block {
+                        result?;
                     }
                 }
-                Reply::Flushed(_) => unreachable!("flush takes its own reply"),
+                Reply::Flushed(..) => unreachable!("flush takes its own reply"),
             }
         }
-        self.clock += 1;
-        let clock = self.clock;
-        let entry = self.blocks.get_mut(&block).expect("cached above");
-        entry.last_use = clock;
-        Ok(&mut entry.data)
+        Ok(())
     }
 
     /// The accesses below stay inside one block: they are sector-aligned and at
@@ -287,19 +375,22 @@ impl HostImage {
         }
         self.unflushed = false;
         self.send(Request::Flush)?;
+        let start = Instant::now();
         let result = loop {
             match self.replies.recv().map_err(|_| worker_gone())? {
-                Reply::Read(index, result) => {
-                    self.in_flight.remove(&index);
-                    if let Ok(data) = result {
-                        self.insert(index, data);
-                    }
+                Reply::Read(index, result, time) => {
+                    // A failed read ahead is retried by the access.
+                    let _ = self.take_block(index, result, time);
                 }
-                Reply::Flushed(result) => break result,
+                Reply::Flushed(result, writes) => {
+                    self.writes.merge(&writes);
+                    break result;
+                }
             }
         };
+        self.stalls.add(start.elapsed().as_secs_f64());
         if result.is_err() {
-            self.blocks.clear();
+            self.cache.clear();
         }
         result
     }
@@ -341,7 +432,7 @@ mod tests {
             .write(writable)
             .open(&path)
             .unwrap();
-        let image = HostImage::new(file, data.len() as u64).unwrap();
+        let image = HostImage::new(file, data.len() as u64, CacheConfig::default()).unwrap();
         (path, image)
     }
 
@@ -377,7 +468,7 @@ mod tests {
             data[offset..offset + SECTOR].copy_from_slice(&sector);
             // Reread from the file while the writes are still queued.
             if index % 50 == 0 {
-                image.blocks.clear();
+                image.cache.clear();
             }
             let mut read = [0; SECTOR];
             image.read(offset as u64, &mut read).unwrap();
@@ -385,6 +476,46 @@ mod tests {
         }
         image.flush().unwrap();
         assert_eq!(fs::read(&path).unwrap(), data);
+        drop(image);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn statistics_tell_hits_read_ahead_and_waits_apart() {
+        let (path, mut image) = image("stats", &pattern(BLOCK_SIZE * 3), true);
+        let mut sector = [0; SECTOR];
+        let mut read = |image: &mut HostImage, block: usize| {
+            image.begin_command();
+            for index in 0..4 {
+                let offset = block * BLOCK_SIZE + index * SECTOR;
+                image.read(offset as u64, &mut sector).unwrap();
+            }
+        };
+        let counts = |image: &HostImage| {
+            let cache = image.stats().cache;
+            (cache.hits, cache.read_ahead, cache.waited)
+        };
+        read(&mut image, 0);
+        assert_eq!(counts(&image), (0, 0, 1));
+        // A later command that uses the same block is a hit, once.
+        read(&mut image, 0);
+        assert_eq!(counts(&image), (1, 0, 1));
+        image.prefetch(BLOCK_SIZE as u64..BLOCK_SIZE as u64 * 2);
+        // The queue is served in order: after the flush the block was read.
+        image.write(0, &[1; SECTOR]).unwrap();
+        image.flush().unwrap();
+        let before = counts(&image);
+        read(&mut image, 1);
+        assert_eq!(counts(&image), (before.0, before.1 + 1, before.2));
+        let stats = image.stats();
+        assert_eq!(stats.cached_bytes, (image.cache.len() * BLOCK_SIZE) as u64);
+        assert_eq!(stats.capacity_bytes, 64 << 20);
+        assert_eq!((stats.writes.count, stats.stalls.count), (1, 2));
+        assert!(stats.reads.count >= 2 && stats.reads.mean().unwrap() > 0.0);
+        image.reset_stats();
+        assert_eq!(image.stats().cache, CacheCounters::default());
+        assert_eq!(image.stats().stalls, Durations::default());
+        assert!(image.stats().cached_bytes > 0);
         drop(image);
         fs::remove_file(path).unwrap();
     }
@@ -402,18 +533,6 @@ mod tests {
         assert_eq!(sector, data[SECTOR..SECTOR * 2]);
         drop(image);
         assert_eq!(fs::read(&path).unwrap(), data);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn cache_stays_bounded_and_drops_the_oldest_block() {
-        let (path, mut image) = image("evict", &[0; SECTOR], false);
-        for block in 0..CACHE_BLOCKS as u64 + 3 {
-            image.insert(block, Vec::new());
-        }
-        assert_eq!(image.blocks.len(), CACHE_BLOCKS);
-        assert!(!image.blocks.contains_key(&2) && image.blocks.contains_key(&3));
-        drop(image);
         fs::remove_file(path).unwrap();
     }
 }

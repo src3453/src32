@@ -735,6 +735,20 @@ impl AnyCpu {
         }
     }
 
+    pub fn disk_debug_info(&self) -> Vec<crate::devices::pec::idc::stats::DiskDebugInfo> {
+        match self {
+            AnyCpu::Scalar(cpu) | AnyCpu::Cached(cpu) | AnyCpu::Jit(cpu) => cpu.disk_debug_info(),
+            AnyCpu::Pipelined(cpu) => cpu.disk_debug_info(),
+        }
+    }
+
+    pub fn reset_disk_debug_stats(&self) {
+        match self {
+            AnyCpu::Scalar(cpu) | AnyCpu::Cached(cpu) | AnyCpu::Jit(cpu) => cpu.reset_disk_debug_stats(),
+            AnyCpu::Pipelined(cpu) => cpu.reset_disk_debug_stats(),
+        }
+    }
+
     pub fn expansion_card_debug_info(
         &self,
     ) -> Vec<crate::devices::expansion::ExpansionCardDebugInfo> {

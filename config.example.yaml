@@ -95,6 +95,11 @@
 #     read_only: true
 #     transfer_rate_bytes_per_second: 48000000
 #     access_latency_ms: 0
+#     # Host memory used to cache this image, 1..65536 MiB (default 64), and
+#     # which block is dropped when it is full: "lru" (default, least recently
+#     # used) or "lfu" (least frequently used).
+#     cache_size_mib: 256
+#     cache_strategy: "lru"
 #     # Operation sound profile (internal_name from the asset pack below).
 #     # Omit to keep the slot silent.
 #     sound_profile: "Seagate_ST3120A_3211RPM"

@@ -18,6 +18,7 @@ use crate::devices::expansion::{
 };
 use crate::devices::irqc::irqc::IrqController;
 use crate::devices::pec::idc::idc::{IDC_BASE, IDC_DATA_ADDRESS, IDC_SIZE, Idc};
+use crate::devices::pec::idc::stats::DiskDebugInfo;
 use crate::devices::pec::pec::PeCState;
 use crate::devices::pec::timing::PeCTimingState;
 use crate::devices::vdp::vdp::Vdp;
@@ -815,6 +816,19 @@ impl Bus {
             .flatten()
             .filter_map(|&index| self.devices[index].device.expansion_card_debug_info())
             .collect()
+    }
+
+    /// Debugger snapshots of the IDC disks in slot order.
+    pub fn disk_debug_info(&self) -> Vec<DiskDebugInfo> {
+        self.idc
+            .as_ref()
+            .map_or_else(Vec::new, |idc| idc.borrow().debug_info())
+    }
+
+    pub fn reset_disk_debug_stats(&self) {
+        if let Some(idc) = &self.idc {
+            idc.borrow_mut().reset_debug_stats();
+        }
     }
 
     pub fn reset_expansion_card_debug_stats(&mut self) {

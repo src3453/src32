@@ -7,7 +7,9 @@ use crate::cartridge::{CartridgeDisk, CartridgeDiskKind, CartridgeDiskMode};
 use crate::cow::{BaseImage, CowOverlay};
 
 use super::audio::IdcAudio;
-use super::host_image::HostImage;
+use super::block_cache::CacheStrategy;
+use super::host_image::{CacheConfig, HostImage};
+use super::stats::{DiskDebugInfo, GuestDiskStats};
 pub const IDC_BASE: u32 = 0x8004_1000;
 pub const IDC_SIZE: u32 = 0x1000;
 pub const IDC_DATA_ADDRESS: u32 = IDC_BASE + 0x24;
@@ -151,6 +153,13 @@ impl Drive {
         }
     }
 
+    /// A new READ or WRITE starts.
+    fn begin_command(&mut self) {
+        if let DriveImage::File(image) = &mut self.image {
+            image.begin_command();
+        }
+    }
+
     /// Announce that sectors `lba..lba + count` are about to be accessed.
     fn prefetch(&mut self, lba: u32, count: u32) {
         if let DriveImage::File(image) = &mut self.image {
@@ -258,6 +267,9 @@ pub struct Idc {
     drives: [Option<Drive>; 4],
     active: Option<ActiveCommand>,
     audio: IdcAudio,
+    /// Debug statistics per slot, since `stats_cycle`.
+    stats: [GuestDiskStats; 4],
+    stats_cycle: u128,
 }
 
 impl Idc {
@@ -281,6 +293,71 @@ impl Idc {
             drives,
             active: None,
             audio: IdcAudio::new(),
+            stats: Default::default(),
+            stats_cycle: 0,
+        }
+    }
+
+    /// Debugger snapshots of the connected drives in slot order.
+    pub fn debug_info(&self) -> Vec<DiskDebugInfo> {
+        let mut disks = Vec::new();
+        for (slot, drive) in self.drives.iter().enumerate() {
+            let Some(drive) = drive else {
+                continue;
+            };
+            let mut guest = self.stats[slot];
+            let active = self.active.as_ref().filter(|active| active.slot == slot);
+            if let Some(active) = active {
+                guest.busy_cycles += self.cycle - active.start_cycle.max(self.stats_cycle);
+            }
+            disks.push(DiskDebugInfo {
+                slot,
+                kind: drive.kind,
+                capacity_sectors: drive.capacity_sectors,
+                read_only: drive.read_only,
+                transfer_rate_bytes_per_second: drive.transfer_rate_bytes_per_second,
+                access_latency_ms: drive.access_latency_ms,
+                busy: active.is_some(),
+                cycle: self.cycle,
+                since_cycle: self.stats_cycle,
+                cycles_per_second: CYCLES_PER_SECOND as u64,
+                guest,
+                host: match &drive.image {
+                    DriveImage::File(image) => Some(image.stats()),
+                    DriveImage::Bytes(_) | DriveImage::Cow(_) => None,
+                },
+            });
+        }
+        disks
+    }
+
+    pub fn reset_debug_stats(&mut self) {
+        self.stats = Default::default();
+        self.stats_cycle = self.cycle;
+        for drive in self.drives.iter_mut().flatten() {
+            if let DriveImage::File(image) = &mut drive.image {
+                image.reset_stats();
+            }
+        }
+    }
+
+    fn record_command(&mut self, active: &ActiveCommand, succeeded: bool) {
+        let stats = &mut self.stats[active.slot];
+        stats.busy_cycles += self.cycle - active.start_cycle.max(self.stats_cycle);
+        let sectors = u64::from(active.completed_sectors);
+        let (durations, moved) = match active.direction {
+            DmaDirection::DeviceToMemory => (&mut stats.reads, &mut stats.sectors_read),
+            DmaDirection::MemoryToDevice => (&mut stats.writes, &mut stats.sectors_written),
+        };
+        *moved += sectors;
+        if !succeeded {
+            stats.errors += 1;
+            return;
+        }
+        durations.add((self.cycle - active.start_cycle) as f64);
+        if let Some(drive) = &self.drives[active.slot] {
+            let end = ActiveCommand::deadline(active.start_cycle, drive, active.sector_count);
+            stats.media_cycles += end - active.start_cycle;
         }
     }
 
@@ -430,6 +507,8 @@ impl Idc {
                         | "transfer_rate_bytes_per_second"
                         | "access_latency_ms"
                         | "incomplete_sector_policy"
+                        | "cache_size_mib"
+                        | "cache_strategy"
                         | "sound_profile"
                 ) {
                     return Err(slot_error(&format!(
@@ -494,6 +573,26 @@ impl Idc {
                 }
             };
 
+            let mut cache = CacheConfig::default();
+            if let Some(value) = table.get("cache_size_mib") {
+                cache.size_mib = value
+                    .as_u64()
+                    .and_then(|size| usize::try_from(size).ok())
+                    .filter(|size| (1..=CacheConfig::MAX_SIZE_MIB).contains(size))
+                    .ok_or_else(|| {
+                        slot_error(&format!(
+                            "`cache_size_mib` must be an integer from 1 to {}",
+                            CacheConfig::MAX_SIZE_MIB
+                        ))
+                    })?;
+            }
+            if let Some(value) = table.get("cache_strategy") {
+                cache.strategy = value
+                    .as_str()
+                    .and_then(CacheStrategy::from_config)
+                    .ok_or_else(|| slot_error("`cache_strategy` must be `lru` or `lfu`"))?;
+            }
+
             let image_path = PathBuf::from(image_name);
             let image_path = if image_path.is_absolute() {
                 image_path
@@ -554,7 +653,7 @@ impl Idc {
                     image_path.display()
                 ))
             })?;
-            let image = HostImage::new(image, length).map_err(|error| {
+            let image = HostImage::new(image, length, cache).map_err(|error| {
                 slot_error(&format!(
                     "cannot start I/O for image {}: {error}",
                     image_path.display()
@@ -1163,6 +1262,9 @@ impl Idc {
             abort_requested: false,
         });
         self.update_next_deadline();
+        if let Some(drive) = self.drives[slot].as_mut() {
+            drive.begin_command();
+        }
         self.prefetch();
         let start_lba = self.lba;
         let sector_count = self.sector_count;
@@ -1225,7 +1327,9 @@ impl Idc {
     }
 
     fn finish_success(&mut self) {
-        self.active = None;
+        if let Some(active) = self.active.take() {
+            self.record_command(&active, true);
+        }
         self.done = true;
         if self.irq_enable & 1 != 0 {
             self.irq_status |= 1;
@@ -1233,13 +1337,15 @@ impl Idc {
     }
 
     fn finish_error(&mut self, code: u32) {
-        if let Some(active) = self.active.take()
-            && active.direction == DmaDirection::MemoryToDevice
-            && let Some(drive) = self.drives[active.slot].as_mut()
-            && let Err(error) = drive.flush()
-        {
-            // The command already fails; its committed sectors were kept here.
-            tracing::warn!(%error, "IDC: writing the disk image failed");
+        if let Some(active) = self.active.take() {
+            self.record_command(&active, false);
+            if active.direction == DmaDirection::MemoryToDevice
+                && let Some(drive) = self.drives[active.slot].as_mut()
+                && let Err(error) = drive.flush()
+            {
+                // The command already fails; its committed sectors were kept here.
+                tracing::warn!(%error, "IDC: writing the disk image failed");
+            }
         }
         self.error_code = code;
         self.error = true;
@@ -1955,6 +2061,7 @@ mod tests {
                         .open(&image_path)
                         .unwrap(),
                     SECTOR_SIZE as u64 * 2,
+                    CacheConfig::default(),
                 )
                 .unwrap(),
             ),
@@ -2020,6 +2127,16 @@ mod tests {
             .unwrap();
         assert_eq!(sector, [0x5A; SECTOR_SIZE]);
         assert_ne!(idc.status() & STATUS_DONE, 0);
+        // The data bytes took no time here, so the command lasted as long as
+        // the medium asks for: one cycle per byte.
+        let info = idc.debug_info().remove(0);
+        let cycles = SECTOR_SIZE as f64 * 2.0;
+        assert_eq!(info.guest.writes.count, 1);
+        assert_eq!(info.guest.writes.mean(), Some(cycles));
+        assert_eq!(info.guest.sectors_written, 2);
+        assert_eq!(info.guest.busy_cycles, cycles as u128);
+        assert_eq!(info.guest.media_cycles, cycles as u128);
+        assert!(!info.busy && info.host.unwrap().writes.count > 0);
         // DONE means that the file has the data, not only the cache.
         let written = fs::read(&image_path).unwrap();
         assert_eq!(written[..SECTOR_SIZE], [0xA5; SECTOR_SIZE]);
@@ -2037,6 +2154,18 @@ mod tests {
         idc.write_data_byte(0x88);
         idc.execute_command(4);
         assert_eq!(idc.error_code, 5);
+        let info = idc.debug_info().remove(0);
+        assert_eq!((info.guest.errors, info.guest.writes.count), (1, 1));
+        assert_eq!(info.guest.sectors_written, 3);
+        // A command that runs across a reset counts from the reset on.
+        idc.execute_command(1);
+        idc.tick();
+        idc.reset_debug_stats();
+        idc.tick();
+        let info = idc.debug_info().remove(0);
+        assert!(info.busy);
+        assert_eq!((info.guest.errors, info.guest.busy_cycles), (0, 1));
+        idc.execute_command(4);
         let written = fs::read(&image_path).unwrap();
         assert_eq!(written[..SECTOR_SIZE], [0x77; SECTOR_SIZE]);
         assert_eq!(written[SECTOR_SIZE..], [0x5A; SECTOR_SIZE]);
