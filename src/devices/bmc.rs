@@ -149,6 +149,8 @@ impl Bmc {
             }
             0x040 => self.max_burst,
             0x08C => u32::from(self.sub_present),
+            // SYSTEM_CLOCK: the master clock in Hz (`cpu.clock_mhz`).
+            0x090 => crate::sys::master_clock(),
             0x0A0 if self.sub_present => u32::from(self.priorities[8]),
             _ => 0,
         }
@@ -328,6 +330,16 @@ mod tests {
         assert_eq!(bus.read_u32_be(BMC_BASE), 0x424D_4301);
         bus.write_u32_be(BMC_BASE + 0x020, 7);
         assert_eq!(bus.read_u32_be(BMC_BASE + 0x020), 7);
+    }
+
+    #[test]
+    fn reports_the_master_clock_read_only() {
+        let mut bus = Bus::new();
+        connect_bmc(&mut bus);
+        let clock = crate::sys::master_clock();
+        assert_eq!(bus.read_u32_be(BMC_BASE + 0x090), clock);
+        bus.write_u32_be(BMC_BASE + 0x090, 0);
+        assert_eq!(bus.read_u32_be(BMC_BASE + 0x090), clock);
     }
 
     #[test]

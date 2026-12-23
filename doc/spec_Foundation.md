@@ -347,7 +347,7 @@ S モードの R30 は、常にスタブのアドレスでなければなりま�
 - `sys_info` の sel：
   - 0 = `fnd_sysinfo`（32 bytes）。順に `abi_major`、`abi_minor`、`tick_hz`、`ram_bytes`、`free_bytes`、`proc_count`、`boot_drive`、予約。`ram_bytes` は §5.1 の Main RAM 容量、`free_bytes` は nommu ではアリーナに使われていないページの合計（仮想記憶では未使用のフレームの合計）
   - 1 = プロセス一覧。1 件 48 bytes で、順に `pid`、`parent`、`state`（0 = 実行可能、1 = BLOCKED、2 = 終了済み）、`priority`、`exit_code`、`mem_bytes`、`threads`、`fault_epc`、`name[16]`
-  - 2 = CPU 統計。16 bytes のヘッダ（`elapsed_cycles`、`kernel_cycles`、`idle_cycles`、`clock_hz`）に、プロセスごとの 8 bytes（`pid`、`user_cycles`）が続きます。すべて u32、カウンタは 2^32 で wrap します。レコード順は sel 1 と同じで、終了記録も含み、再利用時は新 PID のカウンタを 0 にします。PeC timer ch1 を IRQ なしの 48 MHz free-running clock としてカーネルが予約します。スケジューラの起動時から計測し、HALT 中の経過も idle に含みます。使用率はスナップショット間の符号なし差分で計算し、間隔は約89秒未満とします。
+  - 2 = CPU 統計。16 bytes のヘッダ（`elapsed_cycles`、`kernel_cycles`、`idle_cycles`、`clock_hz`）に、プロセスごとの 8 bytes（`pid`、`user_cycles`）が続きます。すべて u32、カウンタは 2^32 で wrap します。レコード順は sel 1 と同じで、終了記録も含み、再利用時は新 PID のカウンタを 0 にします。`clock_hz` はシステムクロックの周波数で、BMC の `SYSTEM_CLOCK`（[BMC §1.6](spec_BMC_DMAC.md)。未報告なら 48,000,000）の値です。PeC timer ch1 をこの周波数の、IRQ なしの free-running clock としてカーネルが予約します。スケジューラの起動時から計測し、HALT 中の経過も idle に含みます。使用率はスナップショット間の符号なし差分で計算し、間隔は 2^32 ÷ `clock_hz` 秒（48 MHz で約89秒）未満とします。
     - `kernel_cycles` は C の trap ハンドラ入口から scheduler 終了までの概算です。アセンブリの context save/restore と C 計測関数の境界外の命令は、前後の user/idle に含まれます。厳密な OS オーバーヘッドとは一致しません。`user_cycles` はプロセスの全スレッドの合計、syscall 処理時間は kernel 側です。ch1 による計測自体の実行コストもあります。
   - 3 = `fnd_meminfo`（16 bytes）。順に `ram_bytes`、`vram_bytes`、`pcmram_bytes`、予約（0）。ハードウェアの実装容量で、BMC のメモリ容量レジスタ（[BMC §1.5](spec_BMC_DMAC.md)）の値です。`ram_bytes` は sel 0 と同じ（容量不明なら 16 MiB）。`vram_bytes` と `pcmram_bytes` は BMC の値そのままで、0 は容量不明を表します
   - 4 = 呼び出したプロセス自身の `pid` と `parent`（8 bytes、u32 が 2 つ）。POSIX の `getpid`／`getppid` 用
@@ -499,7 +499,7 @@ C では `<foundation/sys.h>` の `fnd_sys_proc_fork()`、libfnd の `fnd_proc_f
 ### 10.1 スケジューラ
 
 - 優先度は 0 DRIVER、1 SERVICE、2 APP、3 IDLE です（値が小さいほど優先）。同じ優先度の中では FIFO のラウンドロビンにします。
-- tick は PeC timer ch0 の periodic で、100 Hz（1 tick = 10 ms、RELOAD = 480,000）です。IRQ4 で受けます。
+- tick は PeC timer ch0 の periodic で、100 Hz（1 tick = 10 ms、RELOAD = システムクロック ÷ 100。48 MHz で 480,000）です。IRQ4 で受けます。
   - timer ch0 はカーネル専用です。
   - RTC alarm は v1 では使いません。
   - IRQ0（VSync）を時刻に使ってはなりません。

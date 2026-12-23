@@ -31,10 +31,10 @@ v1/v2/v3 の読み取り契約とバイト列は変更しない。reader は ver
 | 36 | 2 | Header size: `48` |
 | 38 | 1 | カード要件数 `C`（0〜8） |
 | 39 | 1 | Reserved: 0 |
-| 40 | 4 | `frame_period`: 0 = VSync、それ以外は 1 フレームの長さ（48 MHz サイクル数、`48000`〜`48000000`） |
+| 40 | 4 | `frame_period`: 0 = VSync、それ以外は 1 フレームの長さ（1/48,000,000 秒単位、`48000`〜`48000000`。実際のシステムクロックによらない） |
 | 44 | 4 | Reserved: 0 |
 
-`frame_period` の範囲は 1 kHz〜1 Hz。0 は v1〜v3 と同じ VSync 進行。`800000` は 60 Hz だが VSync ではなくタイマで進む（VSync と位相が揃わない）。
+`frame_period` の範囲は 1 kHz〜1 Hz。システムクロックが 48 MHz でない機械で PeC タイマに設定するときは、`frame_period × SYSTEM_CLOCK ÷ 48000000`（[BMC §1.6](spec_BMC_DMAC.md)）に換算する。0 は v1〜v3 と同じ VSync 進行。`800000` は 60 Hz だが VSync ではなくタイマで進む（VSync と位相が揃わない）。
 
 ## Canonical layout
 

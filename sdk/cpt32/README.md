@@ -16,7 +16,7 @@
 | `colors.h` | `colors_tocolor` | 元ソースどおり`b + (g << 2) + (r << 4)`。RGB332への仕様変更ではない |
 | `irqc.h` | `irqc_*` | 割り込み登録、マスク、ack、IRQ番号、VSyncカウンタ・待機 |
 | `cpu.h` | `cpt32_halt`、`cpt32_syscall`、`cpt32_mfsr`/`cpt32_mtsr`、`cpt32_cpu_features`、`cpt32_run_user`、`cpt32_return_to_kernel`、`cpt32_jump`、`syscall_dispatch` | `HALT`と拡張P（SYSCALL、システムレジスタ、ユーザーモード実行）のLLVM/SRC32専用intrinsic。詳細は[ツールチェーンREADME](../../tools/llvm-src32/README.md)の「Extension P」 |
-| `bmc.h` | `bmc_main_ram_bytes`、`bmc_vram_bytes`、`bmc_pcmram_bytes` | BMCが報告するMain RAM・VRAM・PCMRAMの実装容量（byte）。0は未報告 |
+| `bmc.h` | `bmc_main_ram_bytes`、`bmc_vram_bytes`、`bmc_pcmram_bytes`、`bmc_system_clock_hz` | BMCが報告するMain RAM・VRAM・PCMRAMの実装容量（byte）。0は未報告。`bmc_system_clock_hz`はシステムクロックの周波数（Hz。未報告なら48 MHz） |
 | `dmac.h` | `dmac_has_blit`、`dmac_blit_start`、`dmac_wait`、`dmac_blit`、`dmac_fill` | DMAC BitBlt（矩形転送・ROP・カラーキー）と矩形塗りつぶし。戻り値0=成功、1〜3=DMAC `ERROR_CODE`、4=非対応・BUSY。channel 0/1はIDCとFoundationが使うので2〜5を推奨 |
 | `idc.h` | `idc_*` | IDC/DMAC ch0の同期sector I/O。戻り値0=成功、1=DMA失敗、2=IDC失敗 |
 | `dsfs.h` | `dsfs_*` | 単一mount状態、ディレクトリ・bitmap、ファイル読書き・削除、timestamp |

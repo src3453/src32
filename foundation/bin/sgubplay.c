@@ -147,7 +147,8 @@ static int32_t sgubplay(uint32_t argc) {
         result = sound_step(&sound); /* frame zero follows initialization */
     }
     uint32_t last = (uint32_t)fnd_sys_time_get(FND_TIME_TICK_LO);
-    /* Frame clock in 48 MHz cycles: VSync streams run at 60 Hz (800000),
+    /* Frame clock in 1/48,000,000 s (the unit of frame_period, independent of
+     * the system clock): VSync streams run at 60 Hz (800000),
      * SGUB v4 streams at their frame period. */
     uint64_t period = sgub_state()->frame_period ? sgub_state()->frame_period : 800000u;
     uint64_t frame_cost = (uint64_t)hz * period, phase = 0;

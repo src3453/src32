@@ -29,7 +29,8 @@ typedef struct {
   size_t frame_cursor;
   uint32_t frame_count;
   uint32_t frame_index;
-  /* v4 frame length in 48 MHz cycles; 0 = one frame per VSync (v1..v3). */
+  /* v4 frame length in 1/48,000,000 s, whatever the system clock is (scale by
+   * bmc_system_clock_hz() for a PeC timer); 0 = one frame per VSync (v1..v3). */
   uint32_t frame_period;
   uint8_t version;
   uint8_t repeat;

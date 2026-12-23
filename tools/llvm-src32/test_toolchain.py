@@ -1400,6 +1400,19 @@ int main(void) {
                             errors='replace', timeout=120)
                         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                         self.assertIn('PASS:', result.stdout)
+        # At another system clock the kernel reports it and keeps 100 Hz.
+        fast = self.work / 'clock100'
+        fast.mkdir(exist_ok=True)
+        (fast / 'config.yaml').write_text('cpu:\n  clock_mhz: 100\n', encoding='utf-8')
+        for cpu in ('cached', 'pipeline'):
+            with self.subTest(clock_mhz=100, cpu=cpu):
+                result = subprocess.run(
+                    [str(self.harness), str(self.work / 'foundationO1.wax'), '42', '--cpu', cpu,
+                     '--frames', '90', '--expect-mem-u8', '0x80060090=5'],
+                    cwd=fast, capture_output=True, text=True, encoding='utf-8',
+                    errors='replace', timeout=120)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('PASS:', result.stdout)
 
     def test_foundation_wax_loader(self):
         # Foundation WAX loader (doc/spec_WAX_v3.md §8, spec_Foundation.md

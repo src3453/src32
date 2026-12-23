@@ -4,7 +4,7 @@
 
 ## 1. 処理の流れ
 
-1. POST: 常にマップされている標準デバイスだけを調べて結果を PCG 40 桁表示へ出す。先頭の `Main CPU: SRC32 @48MHz` に続けて、BMC の `FEATURES`（[BMC §1.4](spec_BMC_DMAC.md)）の bit 0 でサブ CPU の有無を調べ、あれば `Sub CPU: SRC32u @<MHz>MHz SRAM=<KiB>K OK`（`CLOCK_HZ`・`SRAM_SIZE` と、`ID` が [`spec_SubCPU.md`](spec_SubCPU.md) §7.1 の値か。違えば `NG` で POST FAIL）、なければ `Sub CPU: none` と表示する。サブ CPU のレジスタは、`FEATURES` で存在を確かめるまで読まない（UART・タイマ/RTC・拡張カード窓は調べない）。メモリ容量は BMC の MAIN_RAM_SIZE/VRAM_SIZE/PCMRAM_SIZE（[BMC §1.5](spec_BMC_DMAC.md)）から表示する。
+1. POST: 常にマップされている標準デバイスだけを調べて結果を PCG 40 桁表示へ出す。先頭の `Main CPU: SRC32 @<MHz>MHz`（BMC の `SYSTEM_CLOCK`。[BMC §1.6](spec_BMC_DMAC.md)。既定は `48`、端数は 0.1 MHz 単位まで）に続けて、BMC の `FEATURES`（[BMC §1.4](spec_BMC_DMAC.md)）の bit 0 でサブ CPU の有無を調べ、あれば `Sub CPU: SRC32u @<MHz>MHz SRAM=<KiB>K OK`（`CLOCK_HZ`・`SRAM_SIZE` と、`ID` が [`spec_SubCPU.md`](spec_SubCPU.md) §7.1 の値か。違えば `NG` で POST FAIL）、なければ `Sub CPU: none` と表示する。サブ CPU のレジスタは、`FEATURES` で存在を確かめるまで読まない（UART・タイマ/RTC・拡張カード窓は調べない）。メモリ容量は BMC の MAIN_RAM_SIZE/VRAM_SIZE/PCMRAM_SIZE（[BMC §1.5](spec_BMC_DMAC.md)）から表示する。
 2. POST 表示保持: IRQ0（ホストフレームループの VSync）を 120 回待つ。CPU サイクル数による待ちは使わない。
 3. ブート: §2 の順に起動デバイスを試し、最初に起動できたものへ §3 の契約で分岐する。
 

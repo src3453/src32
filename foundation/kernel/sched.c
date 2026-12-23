@@ -2,6 +2,7 @@
  * round robin inside each, 100 Hz tick on PeC timer ch0 (IRQ4) and a
  * 1-tick (10 ms) time slice. The kernel itself is never preempted. */
 #include "internal.h"
+#include <cpt32/bmc.h>
 
 #define TIMER_ENABLE 0x80040184u
 #define TIMER_ACK 0x8004018Cu
@@ -23,7 +24,7 @@ static uint32_t idle_stack[64] __attribute__((aligned(8)));
 static struct fnd_thread *queue_head[PRIORITIES], *queue_tail[PRIORITIES];
 static uint32_t ticks, switches, need_resched;
 
-/* ch1 is a free-running 48 MHz accounting clock. C trap boundaries leave
+/* ch1 is a free-running accounting clock at the system clock. C trap boundaries leave
  * the assembly save/restore cost charged to the resumed context. */
 #define CPU_CLOCK_CTRL 0x80040440u
 #define CPU_CLOCK_LO 0x80040448u
@@ -35,6 +36,7 @@ static const uint32_t cpu_perf_addr[8] = {
     CPU_PERF_BASE + 32u, CPU_PERF_BASE + 40u, CPU_PERF_BASE + 48u, CPU_PERF_BASE + 56u,
 };
 #endif
+static uint32_t cpu_hz = BMC_SYSTEM_CLOCK_DEFAULT; /* set when the timers start */
 static uint32_t cpu_last, cpu_origin, cpu_kernel, cpu_idle;
 
 void sched_cpu_enter(void) {
@@ -58,7 +60,7 @@ void sched_cpu_snapshot(uint32_t info[4]) {
     info[0] = cpu_last - cpu_origin;
     info[1] = cpu_kernel;
     info[2] = cpu_idle;
-    info[3] = 48000000u;
+    info[3] = cpu_hz;
 }
 
 #ifdef FND_PLATFORM_TANG
@@ -173,12 +175,14 @@ void sched_make_ready(struct fnd_thread *thread) {
 void sched_timer_start(void) {
     if (!fnd_current)
         init_idle();
+    cpu_hz = bmc_system_clock_hz();
+    uint32_t tick_cycles = cpu_hz / FND_TICK_HZ;
     FND_REG32(TIMER0_CTRL) = TIMER_RESET;
     FND_REG32(TIMER0_PRESCALER) = 0;
     FND_REG32(TIMER0_COMPARE_HI) = 0;
-    FND_REG32(TIMER0_COMPARE_LO) = FND_TICK_CYCLES;
+    FND_REG32(TIMER0_COMPARE_LO) = tick_cycles;
     FND_REG32(TIMER0_RELOAD_HI) = 0;
-    FND_REG32(TIMER0_RELOAD_LO) = FND_TICK_CYCLES;
+    FND_REG32(TIMER0_RELOAD_LO) = tick_cycles;
     FND_REG32(TIMER_ACK) = 1u;
     FND_REG32(TIMER0_CTRL) = TIMER_PERIODIC_IRQ;
     FND_REG32(CPU_CLOCK_CTRL) = TIMER_RESET;

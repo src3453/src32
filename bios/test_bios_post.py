@@ -54,6 +54,13 @@ class PostCpuLinesTests(unittest.TestCase):
         self.assertEqual(screen[2], 'Sub CPU: none')
         self.assertIn('POST OK', screen)
 
+    def test_main_clock_follows_config(self):
+        for mhz in ('100', '33.5'):
+            with self.subTest(mhz=mhz):
+                screen = post_screen(find_testbench(), f'cpu:\n  clock_mhz: {mhz}\n')
+                self.assertEqual(screen[1], f'Main CPU: SRC32 @{mhz}MHz')
+                self.assertIn('POST OK', screen)
+
     def test_sub_cpu_present(self):
         screen = post_screen(find_testbench(), 'subcpu:\n  enabled: true\n')
         self.assertEqual(screen[1], 'Main CPU: SRC32 @48MHz')

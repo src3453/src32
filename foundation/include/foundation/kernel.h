@@ -17,7 +17,6 @@
  * regions; the vm backend only records them. */
 #define FND_PROC_REGIONS 16u
 #define FND_TICK_HZ 100u
-#define FND_TICK_CYCLES (48000000u / FND_TICK_HZ) /* PeC timer ch0 RELOAD at 48 MHz */
 #define FND_SLICE_TICKS 1u /* 10 ms, one scheduler tick */
 
 /* The fixed ranges of the old slot layout. Only processes that run code

@@ -216,6 +216,16 @@ class ShellTests(unittest.TestCase):
         self.assertEqual(self.screen('sysinfo x\\n'), BANNER + [
             '/> sysinfo x', 'usage: sysinfo', '/>'])
 
+    def test_ticks_keep_100_hz_at_another_system_clock(self):
+        # The kernel derives the tick period from the BMC's SYSTEM_CLOCK
+        # (spec_BMC_DMAC.md §1.6): 8 s of frames are 8 s of uptime. A period
+        # fixed for 48 MHz would reach STOP_TICKS before the command is typed.
+        rows = self.screen('sysinfo\\n', at_frames=[480], config=(
+            'cpu:\n  clock_mhz: 100\nmemory:\n  ram_mib: 16\n  vram_mib: 8\n'))
+        uptime = [row.split('Uptime: ')[1] for row in rows if 'Uptime: ' in row]
+        self.assertEqual(len(uptime), 1, rows)
+        self.assertIn(uptime[0], ('7s', '8s'))
+
     def test_diskinfo(self):
         # §10.3 diskinfo: the format, slot, flags and data-area capacity of
         # the volume that contains each path (FS_VOLUME_INFO).

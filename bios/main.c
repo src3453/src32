@@ -127,7 +127,14 @@ static void post(void) {
   pcg_colorfg(COLOR_TITLE);
   pcg_prnlnscr("CPT32 BIOS v0.5 POST+BOOT (C)");
   pcg_colorfg(COLOR_TEXT);
-  pcg_prnlnscr("Main CPU: SRC32 @48MHz");
+  uint32_t clock = bmc_system_clock_hz() / 100000u; /* 0.1 MHz */
+  pcg_prnscr("Main CPU: SRC32 @");
+  print_dec(clock / 10u);
+  if (clock % 10u) {
+    pcg_prnscr(".");
+    print_dec(clock % 10u);
+  }
+  pcg_prnlnscr("MHz");
   /* The BMC FEATURES register is always mapped; the sub-CPU's own registers
    * exist only when it reports the feature (unmapped access is a bus error). */
   if (bmc_has_subcpu()) {

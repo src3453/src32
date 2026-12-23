@@ -4,12 +4,14 @@
 //! whose `#[unsafe(no_mangle)] pub extern "C" fn main() -> i32` is the entry
 //! (its return value is left in R1 and the CPU halts, as with C).
 //!
+//! - [`bmc`]: the system clock frequency the BMC reports.
 //! - [`cpu`]: the HALT / Extension P intrinsics of `<cpt32/cpu.h>`.
 //! - [`mmio`]: volatile access to device registers.
 //! - [`pcg`]: the PCG text screen (a Rust port of `sdk/cpt32/src/pcg.c`).
 //! - [`uart`]: the debug UART (`sdk/cpt32/src/print.c`).
 #![no_std]
 
+pub mod bmc;
 pub mod cpu;
 pub mod mmio;
 pub mod pcg;

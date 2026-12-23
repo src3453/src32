@@ -5,6 +5,7 @@
  * The probe is gone before CHECK_TICK, so between CHECK_TICK and END_TICK
  * only the 1-tick (10 ms) time slice can move the CPU between the counters. Ends with
  * R1 = 42 at a HALT, or 0x100 + the number of failed checks. */
+#include <cpt32/bmc.h>
 #include <foundation/kernel.h>
 
 #include "tasks.h"
@@ -45,7 +46,7 @@ static uint32_t on_tick(uint32_t ticks) {
         b_mid = box(SLOT_B)[0];
         a_last = a_mid;
         b_last = b_mid;
-        clock_mid = *(volatile uint32_t *)(uintptr_t)0x80040448u; /* PeC ch1, 48 MHz */
+        clock_mid = *(volatile uint32_t *)(uintptr_t)0x80040448u; /* PeC ch1, system clock */
         check(a_mid != 0u && b_mid != 0u);
         check(a_mid != 0xDEADu); /* the faulting store never landed */
         check(probe[PROBE_BAD_POINTER] == (uint32_t)FND_E_ACCESS);
@@ -61,7 +62,7 @@ static uint32_t on_tick(uint32_t ticks) {
         check(probe[PROBE_CPU_BAD_SELECTOR] == (uint32_t)FND_E_BAD_ARG);
         check(probe[PROBE_CPU_PERF] == (uint32_t)FND_E_UNSUPPORTED);
         check(probe[PROBE_CPU_PREFIX] == 1u);
-        check(probe[PROBE_CPU_CLOCK] == 48000000u);
+        check(probe[PROBE_CPU_CLOCK] == bmc_system_clock_hz());
         check(fault && fault->cpu_cycles > 0u); /* retained after exit */
         /* The SERVICE task preempted the APP tasks as soon as each sleep ended. */
         check(box(SLOT_PROBE)[PROBE_ROUNDS] == 0u); /* zeroed on exit */
@@ -84,8 +85,9 @@ static uint32_t on_tick(uint32_t ticks) {
     /* Check the real timer period independently of the tick constants.
      * Allow two ticks for trap latency; 1 ms and 100 ms both fail. */
     uint32_t elapsed = *(volatile uint32_t *)(uintptr_t)0x80040448u - clock_mid;
-    check(elapsed >= (END_TICK - CHECK_TICK - 2u) * 480000u);
-    check(elapsed <= (END_TICK - CHECK_TICK + 2u) * 480000u);
+    uint32_t tick_cycles = bmc_system_clock_hz() / 100u;
+    check(elapsed >= (END_TICK - CHECK_TICK - 2u) * tick_cycles);
+    check(elapsed <= (END_TICK - CHECK_TICK + 2u) * tick_cycles);
     /* Both counters kept going after the fault. */
     check(box(SLOT_A)[0] > a_mid && box(SLOT_B)[0] > b_mid);
     struct fnd_proc *a = fnd_proc_get((uint32_t)pid_a), *b = fnd_proc_get((uint32_t)pid_b);
