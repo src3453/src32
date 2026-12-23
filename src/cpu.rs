@@ -18,7 +18,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", target_arch = "wasm32"))]
 #[path = "cpu_jit.rs"]
 mod jit;
 
@@ -374,8 +374,19 @@ pub struct Cpu {
     profile: Option<CpuProfile>,
     pub(crate) relaxed_devices: bool,
     relaxed_run: bool,
-    #[cfg(feature = "jit")]
+    breakpoints: Breakpoints,
+    #[cfg(any(feature = "jit", target_arch = "wasm32"))]
     jit: Option<jit::JitEngine>,
+}
+
+/// Debugger breakpoints: virtual instruction addresses `run` stops in front of.
+#[derive(Default)]
+struct Breakpoints {
+    addresses: Vec<u32>,
+    hit: Option<u32>,
+    /// `instructions_executed` at the last stop, so that continuing does not
+    /// stop at the same instruction again.
+    stopped_at: Option<u128>,
 }
 
 impl Cpu {
@@ -395,7 +406,7 @@ impl Cpu {
         Self::new_with_instruction_cache(bus, true)
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", target_arch = "wasm32"))]
     pub(crate) fn new_jit(bus: Bus, max_block_instructions: usize, relaxed: bool) -> Self {
         let mut cpu = Self::new_cached(bus);
         // Native blocks use the same bounded idle-device batching as the
@@ -409,7 +420,7 @@ impl Cpu {
 
     /// Whether this CPU runs the relaxed JIT (`jit-relaxed`).
     pub fn jit_relaxed(&self) -> bool {
-        #[cfg(feature = "jit")]
+        #[cfg(any(feature = "jit", target_arch = "wasm32"))]
         if let Some(jit) = &self.jit {
             return jit.relaxed();
         }
@@ -418,7 +429,7 @@ impl Cpu {
 
     /// Test hook: visits before the batch tier compiles, and declined batch
     /// dispatches before the strict tier compiles (0 = with the batch tier).
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", target_arch = "wasm32"))]
     pub(crate) fn set_jit_tier_thresholds(&mut self, hot: u32, strict: u32) {
         if let Some(jit) = &mut self.jit {
             jit.set_tier_thresholds(hot, strict);
@@ -426,7 +437,7 @@ impl Cpu {
     }
 
     pub fn jit_stats(&self) -> Option<JitStats> {
-        #[cfg(feature = "jit")]
+        #[cfg(any(feature = "jit", target_arch = "wasm32"))]
         if let Some(jit) = &self.jit {
             return Some(jit.stats());
         }
@@ -475,7 +486,8 @@ impl Cpu {
             profile: None,
             relaxed_devices: false,
             relaxed_run: false,
-            #[cfg(feature = "jit")]
+            breakpoints: Breakpoints::default(),
+            #[cfg(any(feature = "jit", target_arch = "wasm32"))]
             jit: None,
         };
         cpu.sync_register_block();
@@ -509,7 +521,9 @@ impl Cpu {
         self.instruction = None;
         self.cycles_left = 0;
         self.defer_register_sync = false;
-        #[cfg(feature = "jit")]
+        self.breakpoints.hit = None;
+        self.breakpoints.stopped_at = None;
+        #[cfg(any(feature = "jit", target_arch = "wasm32"))]
         if let Some(jit) = &mut self.jit {
             jit.reset();
         }
@@ -533,7 +547,7 @@ impl Cpu {
     }
 
     fn trace_cpu_name(&self) -> &'static str {
-        #[cfg(feature = "jit")]
+        #[cfg(any(feature = "jit", target_arch = "wasm32"))]
         if self.jit.is_some() {
             return "jit";
         }
@@ -2342,6 +2356,31 @@ impl Cpu {
         true
     }
 
+    /// Replace the debugger's breakpoints. `run` returns early in front of one.
+    pub fn set_breakpoints(&mut self, addresses: &[u32]) {
+        self.breakpoints.addresses = addresses.to_vec();
+        #[cfg(any(feature = "jit", target_arch = "wasm32"))]
+        if let Some(jit) = &mut self.jit {
+            jit.set_breakpoints(addresses);
+        }
+    }
+
+    /// The breakpoint that ended the last `run`, once.
+    pub fn take_breakpoint_hit(&mut self) -> Option<u32> {
+        self.breakpoints.hit.take()
+    }
+
+    fn stop_at_breakpoint(&mut self) -> bool {
+        if !self.breakpoints.addresses.contains(&self.pc)
+            || self.breakpoints.stopped_at == Some(self.instructions_executed)
+        {
+            return false;
+        }
+        self.breakpoints.stopped_at = Some(self.instructions_executed);
+        self.breakpoints.hit = Some(self.pc);
+        true
+    }
+
     pub fn run(&mut self, max_cycles: usize) {
         if self.profile.is_some() {
             self.run_inner::<true>(max_cycles);
@@ -2495,8 +2534,16 @@ impl Cpu {
         let start_cycles = self.cycles;
         let end_cycles = start_cycles.saturating_add(max_cycles as u128);
         while self.cycles < end_cycles {
+            if !self.breakpoints.addresses.is_empty()
+                && self.running
+                && self.state == CpuState::Fetch
+                && self.stop_at_breakpoint()
+            {
+                break;
+            }
             if !PROFILE
                 && self.spin.enabled
+                && self.breakpoints.addresses.is_empty()
                 && self.dispatch.is_none()
                 && self.running
                 && self.state == CpuState::Fetch
@@ -2504,7 +2551,7 @@ impl Cpu {
             {
                 continue;
             }
-            #[cfg(feature = "jit")]
+            #[cfg(any(feature = "jit", target_arch = "wasm32"))]
             if !PROFILE
                 && self.jit.is_some()
                 && self.running
@@ -2514,7 +2561,7 @@ impl Cpu {
             {
                 continue;
             }
-            #[cfg(feature = "jit")]
+            #[cfg(any(feature = "jit", target_arch = "wasm32"))]
             if let Some(jit) = &mut self.jit {
                 jit.record_fallback_cycle();
             }

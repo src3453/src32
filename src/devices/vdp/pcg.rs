@@ -129,6 +129,33 @@ pub const PCG_WIDE_KIND_LSB: u8 = 0x80;
 /// Bytes per code unit in the wide font: 16 rows x 2 bytes, as in the Unifont ROM.
 pub const PCG_WIDE_GLYPH_SIZE: usize = 32;
 
+/// The registers that decide what the text plane shows.
+#[derive(Clone, Copy)]
+pub struct PcgView {
+    pub screen_mode: PcgScreenMode,
+    pub font_bank: u8,
+    pub swap_fg_bg: bool,
+    pub cursor_pos_x: u8,
+    pub cursor_pos_y: u8,
+    pub cursor_enable: bool,
+    pub cursor_lines: u8,
+    pub cursor_blink_period: u8,
+    pub cursor_blink_tick: u64,
+    pub wide_font_base: u32,
+}
+
+/// Glyph bits (bit 15 = leftmost pixel) and [background, foreground].
+struct CellLine {
+    bits: u16,
+    colors: [(u8, u8, u8); 2],
+}
+
+impl CellLine {
+    fn pixel(&self, x: usize) -> (u8, u8, u8) {
+        self.colors[usize::from(self.bits >> (15 - x) & 1)]
+    }
+}
+
 pub struct PcgRenderer {
     vram: Rc<RefCell<Vec<u8>>>,
     unifont_rom: &'static [u8; crate::devices::vdp::chr_rom::UNIFONT_ROM_SIZE],
@@ -208,111 +235,95 @@ impl PcgRenderer {
         (vram[clut_index], vram[clut_index + 1], vram[clut_index + 2])
     }
 
-    pub fn get_pixel(
-        &self,
-        x: usize,
-        y: usize,
-        screen_mode: PcgScreenMode,
-        font_bank: u8,
-        swap_fg_bg: bool,
-        cursor_pos_x: u8,
-        cursor_pos_y: u8,
-        cursor_enable: bool,
-        cursor_lines: u8,
-        cursor_blink_period: u8,
-        cursor_blink_tick: u64,
-        wide_font_base: u32,
-    ) -> (u8, u8, u8) {
-        let width = screen_mode.width();
-        let columns = screen_mode.columns();
-        let cell_width = screen_mode.cell_width();
-        let cell_height = screen_mode.cell_height();
-        if x >= width || y >= screen_mode.height() {
+    /// One raster line of a character cell. All arguments must be in range.
+    fn cell_line(&self, vram: &[u8], view: &PcgView, col: usize, row: usize, line: usize) -> CellLine {
+        let mode = view.screen_mode;
+        let columns = mode.columns();
+        let index = row * columns + col;
+        let glyph = || vram[PCG_TEXT_ADDR + index] as usize;
+        let bits = match mode {
+            PcgScreenMode::Unifont16x16 => {
+                let text_offset = PCG_TEXT_ADDR + index * 2;
+                let code_unit = u16::from_be_bytes([vram[text_offset], vram[text_offset + 1]]);
+                let row = lookup_row(self.unifont_rom, code_unit, line)
+                    .expect("PCG mode has a 16-row glyph");
+                u16::from_be_bytes([row[0], row[1]])
+            }
+            PcgScreenMode::Font8x16 => {
+                let kind_of = |index: usize| vram[PCG_FG_ATTR_ADDR + index] & PCG_WIDE_KIND_MASK;
+                let wide_pair = match kind_of(index) {
+                    // A wide half is valid only when it is paired inside the same row.
+                    PCG_WIDE_KIND_MSB
+                        if col + 1 < columns && kind_of(index + 1) == PCG_WIDE_KIND_LSB =>
+                    {
+                        Some((index, 0))
+                    }
+                    PCG_WIDE_KIND_LSB if col > 0 && kind_of(index - 1) == PCG_WIDE_KIND_MSB => {
+                        Some((index - 1, 1))
+                    }
+                    _ => None,
+                };
+                let byte = if let Some((msb_index, half)) = wide_pair {
+                    let code_unit = (vram[PCG_TEXT_ADDR + msb_index] as usize) << 8
+                        | vram[PCG_TEXT_ADDR + msb_index + 1] as usize;
+                    let font_offset = (view.wide_font_base as usize)
+                        .saturating_add(code_unit * PCG_WIDE_GLYPH_SIZE + line * 2 + half);
+                    vram.get(font_offset).copied().unwrap_or(0)
+                } else {
+                    vram[PCG_FONT_8X16_ADDR + glyph() * 16 + line]
+                };
+                u16::from(byte) << 8
+            }
+            _ => {
+                let bank_base = if view.font_bank & 1 == 0 {
+                    PCG_FONT_BANK0_ADDR
+                } else {
+                    PCG_FONT_BANK1_ADDR
+                };
+                u16::from(vram[bank_base + glyph() * PCG_CELL_HEIGHT + line]) << 8
+            }
+        };
+        let mut colors = [
+            Self::clut_rgb(vram, vram[PCG_BG_ATTR_ADDR + index] & 0x3F),
+            Self::clut_rgb(vram, vram[PCG_FG_ATTR_ADDR + index] & 0x3F),
+        ];
+        if view.swap_fg_bg {
+            colors.swap(0, 1);
+        }
+        if view.cursor_enable
+            && col == view.cursor_pos_x as usize
+            && row == view.cursor_pos_y as usize
+        {
+            let cursor_line = if mode.cell_height() == 16 { line / 2 } else { line };
+            let line_visible = ((view.cursor_lines >> (7 - cursor_line)) & 1) == 0;
+            let cursor_visible = view.cursor_blink_period == 0
+                || ((view.cursor_blink_tick / view.cursor_blink_period as u64) & 1) == 0;
+            if line_visible && cursor_visible {
+                // Exchange the cell's palette colors after SWAP_FGBG.
+                colors.swap(0, 1);
+            }
+        }
+        CellLine { bits, colors }
+    }
+
+    /// Appends one line of the text plane, left to right, before scrolling.
+    pub fn append_row(&self, y: usize, view: &PcgView, out: &mut Vec<[u8; 3]>) {
+        let vram = self.vram.borrow();
+        let mode = view.screen_mode;
+        let (row, line) = (y / mode.cell_height(), y % mode.cell_height());
+        for col in 0..mode.columns() {
+            let cell = self.cell_line(&vram, view, col, row, line);
+            out.extend((0..mode.cell_width()).map(|x| <[u8; 3]>::from(cell.pixel(x))));
+        }
+    }
+
+    pub fn get_pixel(&self, x: usize, y: usize, view: &PcgView) -> (u8, u8, u8) {
+        let mode = view.screen_mode;
+        if x >= mode.width() || y >= mode.height() {
             return (0, 0, 0);
         }
-
-        let vram = self.vram.borrow();
-        let char_col = x / cell_width;
-        let char_row = y / cell_height;
-        let char_index = char_row * columns + char_col;
-        let row_in_char = y % cell_height;
-        let local_x = x % cell_width;
-        let is_unifont_mode = screen_mode == PcgScreenMode::Unifont16x16;
-        let bit_set = if is_unifont_mode {
-            let text_offset = PCG_TEXT_ADDR + char_index * 2;
-            let code_unit = u16::from_be_bytes([vram[text_offset], vram[text_offset + 1]]);
-            let row = lookup_row(self.unifont_rom, code_unit, row_in_char)
-                .expect("PCG mode has a 16-row glyph");
-            row[local_x / 8] & (1 << (7 - local_x % 8)) != 0
-        } else if screen_mode == PcgScreenMode::Font8x16 {
-            let kind_of = |index: usize| vram[PCG_FG_ATTR_ADDR + index] & PCG_WIDE_KIND_MASK;
-            let wide_pair = match kind_of(char_index) {
-                // A wide half is valid only when it is paired inside the same row.
-                PCG_WIDE_KIND_MSB
-                    if char_col + 1 < columns && kind_of(char_index + 1) == PCG_WIDE_KIND_LSB =>
-                {
-                    Some((char_index, 0))
-                }
-                PCG_WIDE_KIND_LSB
-                    if char_col > 0 && kind_of(char_index - 1) == PCG_WIDE_KIND_MSB =>
-                {
-                    Some((char_index - 1, 1))
-                }
-                _ => None,
-            };
-            if let Some((msb_index, half)) = wide_pair {
-                let code_unit = (vram[PCG_TEXT_ADDR + msb_index] as usize) << 8
-                    | vram[PCG_TEXT_ADDR + msb_index + 1] as usize;
-                let font_offset = (wide_font_base as usize)
-                    .saturating_add(code_unit * PCG_WIDE_GLYPH_SIZE + row_in_char * 2 + half);
-                vram.get(font_offset)
-                    .is_some_and(|row_bits| row_bits & (1 << (7 - local_x)) != 0)
-            } else {
-                let glyph = vram[PCG_TEXT_ADDR + char_index] as usize;
-                let font_offset = PCG_FONT_8X16_ADDR + glyph * 16 + row_in_char;
-                vram[font_offset] & (1 << (7 - local_x)) != 0
-            }
-        } else {
-            let glyph = vram[PCG_TEXT_ADDR + char_index] as usize;
-            let bank_base = if font_bank & 1 == 0 {
-                PCG_FONT_BANK0_ADDR
-            } else {
-                PCG_FONT_BANK1_ADDR
-            };
-            let font_offset = bank_base + glyph * PCG_CELL_HEIGHT + row_in_char;
-            let row_bits = vram[font_offset];
-            row_bits & (1 << (PCG_CELL_WIDTH - 1 - local_x)) != 0
-        };
-        let fg = vram[PCG_FG_ATTR_ADDR + char_index] & 0x3F;
-        let bg = vram[PCG_BG_ATTR_ADDR + char_index] & 0x3F;
-        let use_fg = if swap_fg_bg { !bit_set } else { bit_set };
-        let color = if use_fg { fg } else { bg };
-        let mut rgb = Self::clut_rgb(&vram, color);
-
-        if cursor_enable {
-            let cursor_x = cursor_pos_x as usize;
-            let cursor_y = cursor_pos_y as usize;
-            if cursor_x < screen_mode.columns() && cursor_y < screen_mode.rows() {
-                let cell_x = x / cell_width;
-                let cell_y = y / cell_height;
-                if cell_x == cursor_x && cell_y == cursor_y {
-                    let line = y % cell_height;
-                    let cursor_line = if cell_height == 16 { line / 2 } else { line };
-                    let line_visible = ((cursor_lines >> (7 - cursor_line)) & 1) == 0;
-                    let cursor_visible = if cursor_blink_period == 0 {
-                        true
-                    } else {
-                        ((cursor_blink_tick / cursor_blink_period as u64) & 1) == 0
-                    };
-
-                    if line_visible && cursor_visible {
-                        // Exchange the cell's palette colors after SWAP_FGBG.
-                        rgb = Self::clut_rgb(&vram, if use_fg { bg } else { fg });
-                    }
-                }
-            }
-        }
-
-        rgb
+        let (width, height) = (mode.cell_width(), mode.cell_height());
+        self.cell_line(&self.vram.borrow(), view, x / width, y / height, y % height)
+            .pixel(x % width)
     }
 }

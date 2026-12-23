@@ -102,6 +102,10 @@ pub struct DiskDebugInfo {
     pub transfer_rate_bytes_per_second: u64,
     pub access_latency_ms: u64,
     pub busy: bool,
+    /// The command in progress is a WRITE.
+    pub writing: bool,
+    /// The sector being transferred.
+    pub lba: Option<u32>,
     /// The IDC clock now and when the statistics were last reset.
     pub cycle: u128,
     pub since_cycle: u128,

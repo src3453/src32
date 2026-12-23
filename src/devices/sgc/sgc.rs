@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use crate::devices::gpu_timing::{ClipBox, CommandTimer, sgc_command_cycles};
 
+use crate::devices::vpu::vram_sync;
 use crate::devices::vdp::chr_rom::{lookup_row, UNIFONT_BMP_ROM};
 
 pub const SGC_MMIO_BASE: u32 = 0x8001_0000;
@@ -237,9 +238,11 @@ impl Sgc {
     fn clear_surface(&self) {
         let mut vram = self.vram.borrow_mut();
         if let Some(range) = self.draw_range(vram.len()) {
+            vram_sync::before_write(&mut vram, range.start, range.len());
             vram[range].fill(0);
         }
         if let Some(range) = self.surface_range(self.display_base, vram.len()) {
+            vram_sync::before_write(&mut vram, range.start, range.len());
             vram[range].fill(0);
         }
     }
@@ -274,6 +277,8 @@ impl Sgc {
         if !valid_sat {
             self.set_error(STATUS_INVALID_CONFIG);
         }
+        let display_bytes = (frame_width * frame_height) as usize * self.bytes_per_pixel();
+        vram_sync::before_read_cell(&self.vram, self.display_base as usize, display_bytes);
         let vram = self.vram.borrow();
         let mut output = vec![[0, 0, 0, 0]; (frame_width * frame_height) as usize];
         if valid_sat && count != 0 {
@@ -385,6 +390,9 @@ impl Sgc {
         let mut fifo = self.fifo.borrow_mut();
         let mut vram = self.vram.borrow_mut();
         let range = self.draw_range(vram.len());
+        if let (Some(range), false) = (&range, fifo.is_empty()) {
+            vram_sync::before_write(&mut vram, range.start, range.len());
+        }
         // With an invalid SURFACE_BASE the commands are consumed and their
         // pixels are discarded.
         let mut discarded = Vec::new();
@@ -529,6 +537,7 @@ impl Sgc {
                         continue;
                     }
                     let Some(range) = &range else { continue };
+                    vram_sync::before_read(&mut vram, src, (h - 1) * stride + w);
                     let at = at.unwrap();
                     let (x0, y0) = (at[0], at[1]);
                     let clip = self.clip();

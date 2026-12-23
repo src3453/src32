@@ -70,7 +70,7 @@ IDCは512-byte sector staging bufferを使う。READでは各sectorのtransfer t
 
 DMAC abort、DMA失敗、またはmedia I/O errorではcommit済みの完全sectorを保持し、staging中の不完全sectorは破棄する。READ中のmedia I/O errorではRAMに転送済みのprefixを保持し、残りの転送を停止する。READ/WRITE全体の事前LBA検査に失敗した場合はDMAを始めず、RAM/mediaのいずれも変更しない。
 
-ホストのraw imageファイルへの反映は、sectorのcommitより遅れてよい。ただし、遅くともWRITEコマンドの終了（DONE、ERROR、ABORT）までに反映し、反映に失敗したときはDONEを立てずERROR_CODE=6で終了する。この場合、同じコマンドでcommit済みだったsectorも元の内容に戻ることがある。ホスト側の先読み、キャッシュ、書込みの結合は、§6のcycle数とゲストから見える内容を変えない。エミュレータの実行中に、同じimageを他のプログラムや別のslotから書き換えた場合、その内容が見えることは保証しない。
+ホストのraw imageファイルへの反映は、sectorのcommitより遅れてよい。ただし、遅くともWRITEコマンドの終了（DONE、ERROR、ABORT）までに反映し、反映に失敗したときはDONEを立てずERROR_CODE=6で終了する。この場合、同じコマンドでcommit済みだったsectorも元の内容に戻ることがある。ホスト側の先読み、キャッシュ、書込みの結合は、§6のcycle数とゲストから見える内容を変えない。エミュレータの実行中に、同じimageを他のプログラムや別のslotから書き換えた場合、その内容が見えることは保証しない。mediaを交換したり取り出したりしたときは、そのslotで実行中のコマンドをERROR_CODE=6で終了する。
 
 ## 6. 転送速度とサイクル
 

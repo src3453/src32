@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<title>VPU: WebGPU と CPU の比較</title>
+<pre id="log"></pre>
+<script type="module">
+// Runs guests twice, with the VPU on WebGPU and on the CPU, and compares the
+// screens. Open http://127.0.0.1:8000/tests/vpu.html (web/serve.py).
+const log = document.getElementById('log');
+const gpu = new Worker('/gpu.js', { type: 'module' });
+const { port1, port2 } = new MessageChannel();
+const control = new Int32Array(new SharedArrayBuffer(8));
+globalThis.result = new Promise((resolve) => {
+  gpu.onmessage = ({ data }) => {
+    if (!data.ready) {
+      log.textContent = `WebGPU を使えません: ${data.reason}`;
+      resolve(data);
+      return;
+    }
+    const worker = new Worker('vpu.js', { type: 'module' });
+    const results = [];
+    worker.onerror = (event) => resolve({ error: event.message });
+    worker.onmessage = ({ data }) => {
+      if (data === 'done') {
+        resolve(results);
+        return;
+      }
+      results.push(data);
+      log.textContent += `${JSON.stringify(data)}\n`;
+    };
+    worker.postMessage({ port: port2, control }, [port2]);
+  };
+});
+gpu.postMessage({ port: port1, control }, [port1]);
+</script>
+</html>

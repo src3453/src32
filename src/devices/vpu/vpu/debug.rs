@@ -146,6 +146,7 @@ impl Vpu {
 
     /// The draw color target, as stored.
     pub fn debug_color_target(&self) -> Option<DebugImage> {
+        vram_sync::before_read_cell(&self.vram, 0, usize::MAX);
         let t = self.target;
         DebugImage::from_surface(
             &self.vram.borrow(),
@@ -158,6 +159,7 @@ impl Vpu {
 
     /// The surface at DISPLAY_BASE.
     pub fn debug_display(&self) -> Option<DebugImage> {
+        vram_sync::before_read_cell(&self.vram, 0, usize::MAX);
         let (width, height) = self.resolution();
         DebugImage::from_surface(
             &self.vram.borrow(),
@@ -172,6 +174,7 @@ impl Vpu {
     /// pixels in front of the far plane. Far pixels are black.
     pub fn debug_depth_target(&self) -> Option<(DebugImage, Option<(f32, f32)>)> {
         let t = self.target;
+        vram_sync::before_read_cell(&self.vram, 0, usize::MAX);
         let vram = self.vram.borrow();
         let (width, height) = (t.width as usize, t.height as usize);
         let end = (height.checked_sub(1)?)
@@ -210,6 +213,7 @@ impl Vpu {
 
     /// One face and level of a texture; float formats are converted to 8 bits.
     pub fn debug_texture(&self, id: u32, face: usize, level: u32) -> Option<DebugImage> {
+        vram_sync::before_read_cell(&self.vram, 0, usize::MAX);
         let texture = self.textures.get(&id)?;
         let level = level.min(texture.levels.saturating_sub(1));
         let (width, height, rgba) = texture.rgba8(&self.vram.borrow(), face, level);

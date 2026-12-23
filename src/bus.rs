@@ -246,7 +246,7 @@ pub struct Bus {
     hazard_pages: Box<[Cell<u64>; HAZARD_WORDS]>,
     /// `dma_epoch` of a transfer during which native code accessed memory.
     /// Those addresses are not recorded, so every page counts as accessed.
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", target_arch = "wasm32"))]
     native_hazard_epoch: Option<u32>,
     /// Device index + 1 for every 64 KiB page that one device covers
     /// entirely, 0 where a page is unmapped or shared by smaller devices
@@ -288,7 +288,7 @@ impl Bus {
             dma_epoch: Rc::new(Cell::new(0)),
             hazard_epoch: Cell::new(0),
             hazard_pages: Box::new(std::array::from_fn(|_| Cell::new(0))),
-            #[cfg(feature = "jit")]
+            #[cfg(any(feature = "jit", target_arch = "wasm32"))]
             native_hazard_epoch: None,
             page_devices: vec![0; 1 << (32 - DEVICE_PAGE_SHIFT)].into_boxed_slice(),
         }
@@ -375,7 +375,7 @@ impl Bus {
         if lo_window != hi_window {
             return true;
         }
-        #[cfg(feature = "jit")]
+        #[cfg(any(feature = "jit", target_arch = "wasm32"))]
         if self.native_hazard_epoch == Some(self.dma_epoch.get()) {
             return true;
         }
@@ -685,7 +685,7 @@ impl Bus {
     }
 
     /// Set the RTC power-on state (`rtc` in config.yaml); no-op without PeC timing.
-    pub(crate) fn configure_rtc(&mut self, settings: crate::devices::pec::timing::RtcSettings) {
+    pub fn configure_rtc(&mut self, settings: crate::devices::pec::timing::RtcSettings) {
         if let Some(state) = &self.pec_timing {
             state.borrow_mut().configure_rtc(settings);
         }
@@ -1051,7 +1051,7 @@ impl Bus {
     /// Cycles that cannot cause device progress, IRQ changes, or DMA writes.
     /// Leave the deadline cycle to the ordinary per-instruction path. A batch
     /// must contain no bus accesses, and may only be reserved by exclusive CPU run.
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", target_arch = "wasm32"))]
     pub(crate) fn native_idle_budget(&self) -> u64 {
         if self.relaxed_cycles != 0 {
             return self.relaxed_limit.saturating_sub(self.relaxed_cycles + 1);
@@ -1059,7 +1059,7 @@ impl Bus {
         self.relaxed_window().map_or(0, |window| window - 1)
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", target_arch = "wasm32"))]
     pub(crate) fn defer_native_idle_cycles(&mut self, cycles: u64) {
         debug_assert!(cycles <= self.native_idle_budget());
         if self.relaxed_cycles == 0 && cycles != 0 {
@@ -1068,14 +1068,14 @@ impl Bus {
         self.relaxed_cycles += cycles;
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", target_arch = "wasm32"))]
     pub(crate) fn has_deferred_cycles(&self) -> bool {
         self.relaxed_cycles != 0
     }
 
     /// `Device::native_page` for the physical page at `page` (4 KiB aligned)
     /// when the whole page is timing-insensitive plain memory.
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", target_arch = "wasm32"))]
     pub(crate) fn native_page(&mut self, page: u32) -> Option<(*mut u8, *mut u64)> {
         if !self.is_timing_insensitive_range(page, 4096) {
             return None;
@@ -1090,14 +1090,14 @@ impl Bus {
     }
 
     /// Counter that native stores bump like a value-changing plain store.
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", target_arch = "wasm32"))]
     pub(crate) fn effectful_accesses_ptr(&mut self) -> *mut u64 {
         &mut self.effectful_accesses
     }
 
     /// Bus state after native plain-memory accesses: the same idempotent
     /// arbitration a timing-insensitive CPU access leaves behind.
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", target_arch = "wasm32"))]
     pub(crate) fn note_native_memory_access(&mut self) {
         if self.dma_busy.get() != 0 {
             self.native_hazard_epoch = Some(self.dma_epoch.get());
@@ -1568,7 +1568,7 @@ impl Bus {
 
     /// Whether `addr..addr+width` lies in one timing-insensitive device, so a
     /// CPU access there needs no device synchronization.
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", target_arch = "wasm32"))]
     pub(crate) fn is_timing_insensitive_range(&self, addr: u32, width: u32) -> bool {
         if !self.honor_timing_insensitive {
             return self.find_device_index(addr).is_some_and(|index| {
@@ -1671,7 +1671,7 @@ impl Bus {
     }
 
     /// Return the executable-memory generation at an address without a bus read.
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", target_arch = "wasm32"))]
     pub(crate) fn instruction_cache_generation(&self, addr: u32) -> Option<u64> {
         self.note_cpu_access(addr, 1);
         let (mapped, offset) = self.instruction_device(addr)?;
@@ -1701,7 +1701,7 @@ impl Bus {
 
     /// Generation at `addr` plus the inclusive address range sharing it. A
     /// caller may reuse the token for that range until memory can change.
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", target_arch = "wasm32"))]
     pub(crate) fn instruction_cache_generation_span(&self, addr: u32) -> Option<(u64, u32, u32)> {
         self.note_cpu_access(addr, 1);
         let (mapped, offset) = self.instruction_device(addr)?;
@@ -1743,7 +1743,7 @@ impl Bus {
         Some((mapped, addr - mapped.region.start))
     }
 
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", target_arch = "wasm32"))]
     pub(crate) fn peek_instruction_u8(&self, addr: u32) -> Option<u8> {
         let (mapped, offset) = self.instruction_device(addr)?;
         mapped.device.peek_instruction_u8(offset)

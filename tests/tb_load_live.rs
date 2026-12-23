@@ -34,7 +34,11 @@ fn boot() -> (
     let input = connect_pec_input_sync(&mut bus);
     connect_rng(&mut bus);
     let vdp = connect_devices_with_vdp(&mut bus);
-    let root = std::env::temp_dir().join(format!("tb-loadlive-{}", std::process::id()));
+    // Tests run in parallel, so each boot has its own files.
+    static BOOTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let boot = BOOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let root =
+        std::env::temp_dir().join(format!("tb-loadlive-{}-{boot}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("disk0.bas"), b"10 print 99\n").unwrap();
     std::fs::write(

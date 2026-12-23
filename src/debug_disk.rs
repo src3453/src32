@@ -343,6 +343,8 @@ mod tests {
             transfer_rate_bytes_per_second: 1,
             access_latency_ms: 0,
             busy: false,
+            writing: false,
+            lba: None,
             cycle,
             since_cycle: 0,
             cycles_per_second: 1000,

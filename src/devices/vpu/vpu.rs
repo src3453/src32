@@ -20,6 +20,7 @@ use crate::devices::vpu::shader::{
     self, ATTRIBUTES, Bank, CONSTANTS, LANES, Machine, Op, Program, SAMPLERS, Stage, VARYINGS,
 };
 use crate::devices::vpu::texture::{SamplerMode, Texture};
+use crate::devices::vpu::vram_sync;
 use crate::devices::vpu::wgsl;
 
 pub(crate) const VPU_MMIO_BASE: u32 = 0x80030000;
@@ -147,6 +148,10 @@ pub struct Vpu {
     work_cycles: u64,
     /// Approximate GPU path for v2 draws (`doc/plan_VPU_wgsl_recompiler.md`).
     gpu: bool,
+    /// The last draw ran on the GPU. A guest that draws with v1 commands only
+    /// should not have its clears sent there.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    gpu_drew: bool,
 }
 
 fn gpu_requested() -> bool {
@@ -242,9 +247,17 @@ impl Target {
         vram[index..index + 4].copy_from_slice(&bits.to_be_bytes());
     }
 
+    /// `vram_sync::before_write` for both planes.
+    fn before_write(&self, vram: &mut [u8]) {
+        let len = |stride: u32| ((self.height - 1) * stride + self.width * 4) as usize;
+        vram_sync::before_write(vram, self.color_base as usize, len(self.color_stride));
+        vram_sync::before_write(vram, self.z_base as usize, len(self.z_stride));
+    }
+
     /// Fills every row of the color target with transparent black and every row
     /// of the Z target with the far depth. Stride padding is not touched.
     fn initialize(&self, vram: &mut [u8]) {
+        self.before_write(vram);
         let (width, height) = self.size();
         for y in 0..height {
             let color = self.color_offset(0, y);
@@ -293,6 +306,8 @@ fn zero_constants() -> &'static [[f32; 4]; CONSTANTS] {
 impl Vpu {
     /// `vram` is the VDP's VRAM, which must hold the default targets (8 MiB or more).
     pub fn new(vram: Rc<RefCell<Vec<u8>>>) -> Self {
+        #[cfg(target_arch = "wasm32")]
+        wgsl::engine::reset();
         let target = Target::default_for(false);
         target.initialize(&mut vram.borrow_mut());
         Self {
@@ -325,6 +340,7 @@ impl Vpu {
             timer: None,
             work_cycles: 0,
             gpu: gpu_requested(),
+            gpu_drew: false,
         }
     }
 
@@ -426,6 +442,18 @@ impl Vpu {
         self.target.initialize(&mut self.vram.borrow_mut());
     }
 
+    /// VRAM offset and length of the surface that `pixel` reads.
+    pub(crate) fn display_range(&self) -> (usize, usize) {
+        (self.display_base as usize, self.width() * self.height() * 4)
+    }
+
+    /// Nothing on the scanned-out surface is visible.
+    pub(crate) fn display_is_transparent(&self) -> bool {
+        let (base, bytes) = self.display_range();
+        let vram = self.vram.borrow();
+        vram[base..base + bytes].chunks_exact(4).all(|pixel| pixel[3] == 0)
+    }
+
     pub(crate) fn display_base(&self) -> u32 {
         self.display_base
     }
@@ -515,6 +543,13 @@ impl Vpu {
             self.status &= !debug::STATUS_ERROR_BITS;
             errors
         });
+        // The v1 draws run on the CPU, over the targets and maybe a texture.
+        if matches!(opcode, 0x12 | 0x14 | 0x16 | 0x18 | 0x19 | 0x1b) {
+            self.gpu_drew = false;
+            let len = mem.len();
+            vram_sync::before_read(mem, 0, len);
+            self.target.before_write(mem);
+        }
         let ok = match opcode {
             0x01 if p.len() == 2 => self.set_state(p[0], p[1]),
             0x02 if p.len() == 17 && p[0] <= 2 => {
@@ -623,6 +658,22 @@ impl Vpu {
     }
 
     fn clear(&mut self, mem: &mut [u8], p: &[u32]) {
+        #[cfg(target_arch = "wasm32")]
+        if self.gpu && self.gpu_drew {
+            let color = (p[0] & 1 != 0).then(|| {
+                let [r, g, b, a] = p[1].to_be_bytes();
+                std::array::from_fn(|i| {
+                    let rgb = [r, g, b];
+                    let [r, g, b] = if self.rop.color888 { rgb } else { rgb555_dither(rgb, i % 4, i / 4) };
+                    [r, g, b, a]
+                })
+            });
+            let depth = (p[0] & 2 != 0).then_some(FAR_DEPTH);
+            if wgsl::engine::clear_target(mem, &self.target, color, depth) {
+                return;
+            }
+        }
+        self.target.before_write(mem);
         let (width, height) = self.target.size();
         if p[0] & 1 != 0 {
             let rgba = p[1].to_be_bytes();
@@ -1057,6 +1108,7 @@ impl Vpu {
         if u64::from(vbase) + u64::from(vcount) * layout.stride as u64 > mem.len() as u64 {
             return false;
         }
+        vram_sync::before_read(mem, vbase as usize, vcount as usize * layout.stride);
         let indexed = ibase != NO_ID;
         let index_size = if topology & 0x100 != 0 { 4u64 } else { 2 };
         let indices: Vec<u32> = if indexed {
@@ -1066,6 +1118,7 @@ impl Vpu {
             {
                 return false;
             }
+            vram_sync::before_read(mem, ibase as usize, icount as usize * index_size as usize);
             let read = |k: usize| {
                 let at = ibase as usize + k * index_size as usize;
                 if index_size == 4 {
@@ -1125,6 +1178,7 @@ impl Vpu {
                 }
             }
             if let Some(stats) = wgsl::draw_target(mem, &state, &vs, &self.constants[0], &attributes, &indices, topology) {
+                self.gpu_drew = true;
                 // The GPU does not count executed instructions: charge the worst case.
                 self.work_cycles += vpu_v2_draw_cycles(
                     u64::from(vcount),
@@ -1138,6 +1192,9 @@ impl Vpu {
             }
         }
 
+        let len = mem.len();
+        vram_sync::before_read(mem, 0, len);
+        self.target.before_write(mem);
         // Vertex stage: every vertex of the range, four at a time.
         let mut clip = Vec::with_capacity(vcount as usize);
         let mut vs_executed = 0u64;

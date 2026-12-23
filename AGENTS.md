@@ -76,6 +76,7 @@ GitHub の Issue や PR の検索・作成・更新には、利用可能な GitH
 - Rust 版 solc／asm（`tools/solc-rs`、Python 版が正で出力は一致させる）: `python3 -m unittest discover -s tools/solc-rs`。Foundation 上の実行は `python3 -m unittest discover -s foundation/tests/solc`（Rust ツールチェーンと `src32_testbench` が必要）
 - sol VS Code 拡張（`tools/vscode-sol-syntax/` で実行）: `npm run compile`、`npx vsce package --no-dependencies`
 - PCG scroll: `cargo test --test vdp_pcg_scroll`
+- ブラウザ版（`web/`、[使い方](web/README.md)）: `python web/build.py` のあと `node --test web/tests/emulator.test.mjs`。JIT の WASM 出力は `cargo test --features jit --lib jit`。VPU を変えたら `python web/serve.py` で `/tests/vpu.html` を WebGPU 対応ブラウザで開く。wasm32 専用コードはネイティブの `cargo check` に出ないので、必ずビルドする
 - VPU（v2 パイプライン、`src/devices/vpu`）: `cargo test --lib vpu` と `python -m unittest discover -s tools/vpu -p "test_*.py"`（シェーダアセンブラ、超越関数の表、C ゲストでの `DRAW_V2`。最後は Clang と `src32_testbench` がなければ skip）。表を変えたら `python tools/vpu/gen_tables.py`。`/dev/vpu` を変えたら `foundation/tests/vpu` も
 - VPU Shader Studio（`src/vpu_studio`、`src/vpu_studio_ui`、[使い方](doc/vpu_shader_studio.md)）: `cargo test --features vpu-studio --lib vpu` と `cargo test --features vpu-studio --bin vpu_studio`（ホスト C コンパイラが必要）。libgl の GLSL コンパイラ（`glsl*.c`、`glsl.h`）か `tools/vpu/vpuasm.py` を変えたときも実行する
 - Foundation WAX ローダ（ホスト）: `python3 -m unittest discover -s foundation/tests/wax`。testbench での実行は `tools/llvm-src32/test_toolchain.py` の `test_foundation_wax_loader`

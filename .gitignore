@@ -31,3 +31,7 @@ tools/rtl-timing/build/
 /web/target/
 /web/www/cpt32_web.wasm
 /web/www/tinybasic.wax
+/web/www/foundation.img
+/web/www/bios.rom
+/web/www/media.json
+/web/www/shaders/

@@ -1,6 +1,7 @@
 use std::cell::{RefCell, RefMut};
 use std::path::Path;
 use std::rc::Rc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::bus::{Bus, Device};
@@ -448,6 +449,12 @@ impl PeCTimingState {
         self.rtc_control & RTC_REALTIME != 0
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn host_time_ns() -> i128 {
+        crate::web_host::unix_time().as_nanos() as i128
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn host_time_ns() -> i128 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)

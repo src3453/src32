@@ -85,6 +85,9 @@ enum DriveImage {
     File(HostImage),
     Bytes(Arc<[u8]>),
     Cow(CowOverlay),
+    /// An image the web page holds, by its disk number there.
+    #[cfg(target_arch = "wasm32")]
+    Page(u32),
 }
 
 pub struct Drive {
@@ -99,6 +102,37 @@ pub struct Drive {
 }
 
 impl Drive {
+    /// A drive with the default speed of its kind. `None` unless the image is
+    /// a whole number of sectors the LBA registers can address.
+    fn with_defaults(kind: DriveType, image: DriveImage, bytes: u64, read_only: bool) -> Option<Self> {
+        let capacity_sectors = u32::try_from(bytes / SECTOR_SIZE as u64).ok()?;
+        if bytes == 0 || bytes % SECTOR_SIZE as u64 != 0 {
+            return None;
+        }
+        let (transfer_rate_bytes_per_second, access_latency_ms) = kind.defaults();
+        Some(Self {
+            kind,
+            image,
+            capacity_sectors,
+            trailing_bytes: 0,
+            read_only,
+            transfer_rate_bytes_per_second,
+            access_latency_ms,
+        })
+    }
+
+    /// A write-protected drive on an image in memory.
+    pub fn from_bytes(kind: DriveType, image: Arc<[u8]>) -> Option<Self> {
+        let bytes = image.len() as u64;
+        Self::with_defaults(kind, DriveImage::Bytes(image), bytes, true)
+    }
+
+    /// A drive on disk `number` of the web page (`web_host::disk_read`).
+    #[cfg(target_arch = "wasm32")]
+    pub fn from_page(kind: DriveType, number: u32, bytes: u64, read_only: bool) -> Option<Self> {
+        Self::with_defaults(kind, DriveImage::Page(number), bytes, read_only)
+    }
+
     /// Length of the zero-padded final sector for `lba`, when this
     /// drive carries a partial trailing sector and `lba` is that
     /// last sector.
@@ -128,6 +162,10 @@ impl Drive {
                 Ok(())
             }
             DriveImage::Cow(image) => image.read_at(offset, buffer).map_err(cow_io_error),
+            #[cfg(target_arch = "wasm32")]
+            DriveImage::Page(number) => {
+                page_result(crate::web_host::disk_read(*number, offset, buffer))
+            }
         }
     }
     fn write_sector(&mut self, lba: u32, buffer: &[u8; SECTOR_SIZE]) -> std::io::Result<()> {
@@ -150,6 +188,10 @@ impl Drive {
             DriveImage::Cow(image) => image
                 .write_block(u64::from(lba), buffer)
                 .map_err(cow_io_error),
+            #[cfg(target_arch = "wasm32")]
+            DriveImage::Page(number) => {
+                page_result(crate::web_host::disk_write(*number, offset, buffer))
+            }
         }
     }
 
@@ -174,8 +216,16 @@ impl Drive {
             DriveImage::File(image) => image.flush(),
             // A COW overlay commits every block by itself.
             DriveImage::Bytes(_) | DriveImage::Cow(_) => Ok(()),
+            #[cfg(target_arch = "wasm32")]
+            DriveImage::Page(_) => Ok(()),
         }
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn page_result(done: bool) -> std::io::Result<()> {
+    done.then_some(())
+        .ok_or_else(|| std::io::Error::other("the page could not access the disk image"))
 }
 
 fn cow_io_error(error: crate::cow::CowError) -> std::io::Error {
@@ -298,6 +348,15 @@ impl Idc {
         }
     }
 
+    /// Change the medium of a slot (`None` ejects it). A command running on
+    /// the old one ends with a media error, as if the disk had been pulled out.
+    pub fn set_drive(&mut self, slot: usize, drive: Option<Drive>) {
+        if self.active.as_ref().is_some_and(|active| active.slot == slot) {
+            self.finish_error(6);
+        }
+        self.drives[slot] = drive;
+    }
+
     /// Debugger snapshots of the connected drives in slot order.
     pub fn debug_info(&self) -> Vec<DiskDebugInfo> {
         let mut disks = Vec::new();
@@ -318,6 +377,8 @@ impl Idc {
                 transfer_rate_bytes_per_second: drive.transfer_rate_bytes_per_second,
                 access_latency_ms: drive.access_latency_ms,
                 busy: active.is_some(),
+                writing: active.is_some_and(|active| active.direction == DmaDirection::MemoryToDevice),
+                lba: active.map(|active| active.start_lba + active.completed_sectors),
                 cycle: self.cycle,
                 since_cycle: self.stats_cycle,
                 cycles_per_second: CYCLES_PER_SECOND as u64,
@@ -325,6 +386,8 @@ impl Idc {
                 host: match &drive.image {
                     DriveImage::File(image) => Some(image.stats()),
                     DriveImage::Bytes(_) | DriveImage::Cow(_) => None,
+                    #[cfg(target_arch = "wasm32")]
+                    DriveImage::Page(_) => None,
                 },
             });
         }
@@ -1559,6 +1622,28 @@ mod tests {
         for _ in 0..ticks {
             bus.tick_devices();
         }
+    }
+
+    #[test]
+    fn changing_the_medium_ends_the_command_on_it() {
+        let image: Arc<[u8]> = Arc::from(vec![0x5a; SECTOR_SIZE * 4]);
+        let drive = |image: &Arc<[u8]>| Drive::from_bytes(DriveType::Fdd, Arc::clone(image));
+        assert!(Drive::from_bytes(DriveType::Fdd, Arc::from(vec![0; 100])).is_none());
+        let mut idc = Idc::new([drive(&image), None, None, None]);
+        idc.sector_count = 2;
+        idc.execute_command(1);
+        assert!(idc.is_busy());
+        // Another slot does not disturb the command.
+        idc.set_drive(1, drive(&image));
+        assert!(idc.is_busy());
+        idc.set_drive(0, None);
+        assert!(!idc.is_busy());
+        assert_eq!((idc.error, idc.error_code), (true, 6));
+        idc.execute_command(3);
+        assert_eq!(idc.error_code, 2, "no media");
+        idc.set_drive(0, drive(&image));
+        idc.execute_command(3);
+        assert_eq!((idc.error_code, idc.capacity_sectors), (0, 4));
     }
 
     #[test]

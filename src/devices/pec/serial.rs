@@ -171,6 +171,11 @@ impl UartHandle {
         self.lock().capture.clone().unwrap_or_default()
     }
 
+    /// Take what was captured since the last call.
+    pub fn take_captured(&self) -> Vec<u8> {
+        self.lock().capture.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
     pub fn set_echo_stdout(&self, echo: bool) {
         self.lock().echo_stdout = echo;
     }

@@ -1,5 +1,5 @@
 use cpt32::bus::Bus;
-use cpt32::devices::vdp::pcg::{PcgRenderer, PcgScreenMode};
+use cpt32::devices::vdp::pcg::{PcgRenderer, PcgScreenMode, PcgView};
 use cpt32::devices::vdp::vdp::{VDP_REG_BASE, VDP_VRAM_BASE, connect_vdp};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -36,8 +36,19 @@ fn pcg_cursor_exchanges_palette_colors_in_all_modes() {
             for y in 0..mode.cell_height() {
                 for x in 0..mode.cell_width() {
                     let pixel = |enabled, lines, period, tick, cx| {
-                        renderer
-                            .get_pixel(x, y, mode, 0, swap, cx, 0, enabled, lines, period, tick, 0)
+                        let view = PcgView {
+                            screen_mode: mode,
+                            font_bank: 0,
+                            swap_fg_bg: swap,
+                            cursor_pos_x: cx,
+                            cursor_pos_y: 0,
+                            cursor_enable: enabled,
+                            cursor_lines: lines,
+                            cursor_blink_period: period,
+                            cursor_blink_tick: tick,
+                            wide_font_base: 0,
+                        };
+                        renderer.get_pixel(x, y, &view)
                     };
                     let normal = pixel(false, 0, 0, 0, 0);
                     seen[usize::from(normal == fg)] = true;
@@ -61,23 +72,19 @@ fn pcg_cursor_exchanges_palette_colors_in_all_modes() {
     }
     // Equal cell colors must remain equal, even while the cursor is visible.
     vram.borrow_mut()[0x2000] = 1;
-    assert_eq!(
-        renderer.get_pixel(
-            0,
-            0,
-            PcgScreenMode::Columns40,
-            0,
-            false,
-            0,
-            0,
-            true,
-            0,
-            0,
-            0,
-            0
-        ),
-        fg
-    );
+    let view = PcgView {
+        screen_mode: PcgScreenMode::Columns40,
+        font_bank: 0,
+        swap_fg_bg: false,
+        cursor_pos_x: 0,
+        cursor_pos_y: 0,
+        cursor_enable: true,
+        cursor_lines: 0,
+        cursor_blink_period: 0,
+        cursor_blink_tick: 0,
+        wide_font_base: 0,
+    };
+    assert_eq!(renderer.get_pixel(0, 0, &view), fg);
 }
 
 #[test]

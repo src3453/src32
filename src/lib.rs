@@ -22,6 +22,8 @@ pub mod sys;
 pub mod vpu_studio;
 pub mod wav;
 pub mod wax;
+#[cfg(target_arch = "wasm32")]
+pub mod web_host;
 pub mod devices {
     pub mod bios;
     pub mod bmc;
@@ -67,16 +69,12 @@ pub mod devices {
         pub mod shader;
         pub mod shader_tables;
         pub mod texture;
-        #[cfg(not(target_arch = "wasm32"))]
-        pub mod wgsl;
-        #[cfg(target_arch = "wasm32")]
-        #[path = "wgsl_wasm.rs"]
+        pub mod vram_sync;
         pub mod wgsl;
     }
     pub mod pec {
         pub mod pec;
         pub mod rng;
-        #[cfg(not(target_arch = "wasm32"))]
         pub mod serial;
         pub mod timing;
         pub mod idc {

@@ -77,6 +77,7 @@ impl Sgc {
     }
 
     pub fn debug_snapshot(&self) -> SgcSnapshot {
+        vram_sync::before_read_cell(&self.vram, 0, usize::MAX);
         let vram = self.vram.borrow();
         let sat = self.sat_base as usize;
         let sprites = (0..(self.sprite_count as usize).min(SGC_MAX_SPRITES))
@@ -124,6 +125,7 @@ impl Sgc {
         } else {
             self.surface_base
         };
+        vram_sync::before_read_cell(&self.vram, 0, usize::MAX);
         let vram = self.vram.borrow();
         let range = self.surface_range(base, vram.len())?;
         let (width, height, stride) = self.draw_geometry();

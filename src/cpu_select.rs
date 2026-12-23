@@ -57,7 +57,7 @@ impl FromStr for CpuKind {
             "cached-relaxed" => Ok(CpuKind::CachedRelaxed),
             "jit" if cfg!(feature = "jit") => Ok(CpuKind::Jit),
             "jit" => Err("CPU JIT requires a build with --features jit".into()),
-            "jit-relaxed" if cfg!(feature = "jit") => Ok(CpuKind::JitRelaxed),
+            "jit-relaxed" if cfg!(any(feature = "jit", target_arch = "wasm32")) => Ok(CpuKind::JitRelaxed),
             "jit-relaxed" => Err("CPU JIT requires a build with --features jit".into()),
             "dispatch" => Ok(CpuKind::Dispatch),
             "pipeline" | "pipelined" => Ok(CpuKind::Pipelined),
@@ -314,7 +314,7 @@ impl AnyCpu {
     /// declined batch dispatches before the strict tier compiles (0 compiles
     /// both together). No effect on other CPU kinds.
     #[doc(hidden)]
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", target_arch = "wasm32"))]
     pub fn set_jit_tier_thresholds(&mut self, hot: u32, strict: u32) {
         if let Self::Jit(cpu) = self {
             cpu.set_jit_tier_thresholds(hot, strict);
@@ -373,7 +373,7 @@ impl AnyCpu {
                 AnyCpu::Cached(cpu)
             }
             CpuKind::Jit | CpuKind::JitRelaxed => {
-                #[cfg(feature = "jit")]
+                #[cfg(any(feature = "jit", target_arch = "wasm32"))]
                 {
                     AnyCpu::Jit(Cpu::new_jit(
                         bus,
@@ -381,7 +381,7 @@ impl AnyCpu {
                         kind == CpuKind::JitRelaxed,
                     ))
                 }
-                #[cfg(not(feature = "jit"))]
+                #[cfg(not(any(feature = "jit", target_arch = "wasm32")))]
                 {
                     panic!("CPU JIT requires a build with --features jit")
                 }
@@ -815,6 +815,28 @@ impl AnyCpu {
         match self {
             AnyCpu::Scalar(cpu) | AnyCpu::Cached(cpu) | AnyCpu::Jit(cpu) => cpu.tick(),
             AnyCpu::Pipelined(cpu) => cpu.tick(),
+        }
+    }
+
+    /// Replace the debugger's breakpoints (virtual instruction addresses).
+    /// Returns false for the pipeline, whose `run` does not support them.
+    pub fn set_breakpoints(&mut self, addresses: &[u32]) -> bool {
+        match self {
+            AnyCpu::Scalar(cpu) | AnyCpu::Cached(cpu) | AnyCpu::Jit(cpu) => {
+                cpu.set_breakpoints(addresses);
+                true
+            }
+            AnyCpu::Pipelined(_) => false,
+        }
+    }
+
+    /// The breakpoint that ended the last `run`, once.
+    pub fn take_breakpoint_hit(&mut self) -> Option<u32> {
+        match self {
+            AnyCpu::Scalar(cpu) | AnyCpu::Cached(cpu) | AnyCpu::Jit(cpu) => {
+                cpu.take_breakpoint_hit()
+            }
+            AnyCpu::Pipelined(_) => None,
         }
     }
 

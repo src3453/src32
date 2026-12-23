@@ -24,9 +24,10 @@ use crate::devices::vdp::compositor::{compose_gp, source_over, Rgba};
 use crate::devices::vdp::gp::{
     Gp0, CLUT_ENTRY_SIZE, CLUT_START_ADDR, GP_HD_HEIGHT, GP_HD_WIDTH, GP_HEIGHT, GP_WIDTH,
 };
-use crate::devices::vdp::pcg::{PcgRenderer, PcgScreenMode};
+use crate::devices::vdp::pcg::{PcgRenderer, PcgView};
 use crate::devices::vdp::reg::VdpRegs;
 use crate::devices::vdp::reg::{BitmapColorMode, DisplayMode};
+use crate::devices::vpu::vram_sync;
 use crate::devices::vpu::vpu::{Vpu, VPU_MMIO_BASE, VPU_MMIO_SIZE};
 
 pub const VDP_VRAM_BASE: u32 = 0x10000000;
@@ -129,36 +130,18 @@ pub enum VdpFramebuffer<'a> {
         vpu_height: usize,
         pcg: &'a PcgRenderer,
         pcg_overlay_enable: bool,
-        pcg_screen_mode: PcgScreenMode,
-        pcg_font_bank: u8,
-        pcg_swap_fg_bg: bool,
-        pcg_cursor_pos_x: u8,
-        pcg_cursor_pos_y: u8,
-        pcg_cursor_enable: bool,
-        pcg_cursor_lines: u8,
-        pcg_cursor_blink_period: u8,
-        pcg_cursor_blink_tick: u64,
+        pcg_view: PcgView,
         pcg_scroll_x: u16,
         pcg_scroll_y: u16,
-        pcg_wide_font_base: u32,
         pcg_output_gp: u8,
         composed_pixels: OnceLock<Vec<[u8; 3]>>,
     },
     Pcg {
         vram: &'a RefCell<Vec<u8>>,
         renderer: &'a PcgRenderer,
-        screen_mode: PcgScreenMode,
-        font_bank: u8,
-        swap_fg_bg: bool,
-        cursor_pos_x: u8,
-        cursor_pos_y: u8,
-        cursor_enable: bool,
-        cursor_lines: u8,
-        cursor_blink_period: u8,
-        cursor_blink_tick: u64,
+        view: PcgView,
         scroll_x: u16,
         scroll_y: u16,
-        wide_font_base: u32,
         border_color: u8,
         vpu: &'a RefCell<Vpu>,
         sgc_pixels: Vec<Rgba>,
@@ -173,7 +156,7 @@ impl<'a> VdpFramebuffer<'a> {
     pub fn dimensions(&self) -> (usize, usize) {
         match self {
             VdpFramebuffer::Graphics { width, height, .. } => (*width, *height),
-            VdpFramebuffer::Pcg { screen_mode, .. } => (screen_mode.width(), screen_mode.height()),
+            VdpFramebuffer::Pcg { view, .. } => (view.screen_mode.width(), view.screen_mode.height()),
             VdpFramebuffer::Blank => (VDP_FRAMEBUFFER_WIDTH, VDP_FRAMEBUFFER_HEIGHT),
         }
     }
@@ -195,6 +178,14 @@ impl<'a> VdpFramebuffer<'a> {
         if x >= width || y >= height {
             return (0, 0, 0);
         }
+        let [r, g, b] = self.pixels().map_or([0; 3], |pixels| pixels[y * width + x]);
+        (r, g, b)
+    }
+
+    /// The composed frame, row by row. `None` with the display disabled
+    /// (black).
+    pub fn pixels(&self) -> Option<&[[u8; 3]]> {
+        let (width, height) = self.dimensions();
         let (composed_pixels, vpu) = match self {
             VdpFramebuffer::Graphics {
                 composed_pixels,
@@ -206,10 +197,13 @@ impl<'a> VdpFramebuffer<'a> {
                 vpu,
                 ..
             } => (composed_pixels, *vpu),
-            VdpFramebuffer::Blank => return (0, 0, 0),
+            VdpFramebuffer::Blank => return None,
         };
-        let pixels = composed_pixels.get_or_init(|| {
+        Some(composed_pixels.get_or_init(|| {
             let vpu = vpu.borrow();
+            if let Some(pixels) = self.text_only(&vpu) {
+                return pixels;
+            }
             let mut pixels = Vec::with_capacity(width * height);
             for py in 0..height {
                 for px in 0..width {
@@ -218,9 +212,36 @@ impl<'a> VdpFramebuffer<'a> {
                 }
             }
             pixels
-        });
-        let [r, g, b] = pixels[y * width + x];
-        (r, g, b)
+        }))
+    }
+
+    /// The whole frame when only the text plane is visible, the usual state
+    /// of a console. `None` when something may cover it.
+    fn text_only(&self, vpu: &Vpu) -> Option<Vec<[u8; 3]>> {
+        let VdpFramebuffer::Pcg {
+            renderer,
+            view,
+            scroll_x,
+            scroll_y,
+            sgc_pixels,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let transparent = |pixels: &[Rgba]| pixels.iter().all(|pixel| pixel[3] == 0);
+        if !transparent(sgc_pixels) || !vpu.display_is_transparent() {
+            return None;
+        }
+        let (width, height) = self.dimensions();
+        let mut pixels = Vec::with_capacity(width * height);
+        for y in 0..height {
+            let start = pixels.len();
+            let row = Self::scroll_coordinate(y, *scroll_y, height);
+            renderer.append_row(row, view, &mut pixels);
+            pixels[start..].rotate_left(usize::from(*scroll_x) % width);
+        }
+        Some(pixels)
     }
 
     fn scroll_coordinate(coordinate: usize, offset: u16, extent: usize) -> usize {
@@ -241,7 +262,12 @@ impl<'a> VdpFramebuffer<'a> {
     }
 
     fn sample_pixel(&self, x: usize, y: usize, vpu: &Vpu) -> (u8, u8, u8) {
-        let planes = self.sample_sources(x, y, vpu).planes([true; 4]);
+        let sources = self.sample_sources(x, y, vpu);
+        let [(_, base), rest @ ..] = &sources.0;
+        if base[3] == 255 && rest.iter().all(|(_, pixel)| pixel[3] == 0) {
+            return (base[0], base[1], base[2]);
+        }
+        let planes = sources.planes([true; 4]);
         let composed = compose_gp(planes, [0, 0, 0, 255]);
         (composed[0], composed[1], composed[2])
     }
@@ -280,32 +306,14 @@ impl<'a> VdpFramebuffer<'a> {
             }
             VdpFramebuffer::Pcg {
                 renderer,
-                screen_mode,
-                font_bank,
-                swap_fg_bg,
-                cursor_pos_x,
-                cursor_pos_y,
-                cursor_enable,
-                cursor_lines,
-                cursor_blink_period,
-                cursor_blink_tick,
+                view,
                 scroll_x,
                 scroll_y,
-                wide_font_base,
                 ..
             } => renderer.get_pixel(
-                Self::scroll_coordinate(x, *scroll_x, screen_mode.width()),
-                Self::scroll_coordinate(y, *scroll_y, screen_mode.height()),
-                *screen_mode,
-                *font_bank,
-                *swap_fg_bg,
-                *cursor_pos_x,
-                *cursor_pos_y,
-                *cursor_enable,
-                *cursor_lines,
-                *cursor_blink_period,
-                *cursor_blink_tick,
-                *wide_font_base,
+                Self::scroll_coordinate(x, *scroll_x, view.screen_mode.width()),
+                Self::scroll_coordinate(y, *scroll_y, view.screen_mode.height()),
+                view,
             ),
             VdpFramebuffer::Blank => return PixelSources::default(),
         };
@@ -329,18 +337,9 @@ impl<'a> VdpFramebuffer<'a> {
         if let VdpFramebuffer::Graphics {
             pcg,
             pcg_overlay_enable: true,
-            pcg_screen_mode,
-            pcg_font_bank,
-            pcg_swap_fg_bg,
-            pcg_cursor_pos_x,
-            pcg_cursor_pos_y,
-            pcg_cursor_enable,
-            pcg_cursor_lines,
-            pcg_cursor_blink_period,
-            pcg_cursor_blink_tick,
+            pcg_view,
             pcg_scroll_x,
             pcg_scroll_y,
-            pcg_wide_font_base,
             pcg_output_gp,
             width,
             height,
@@ -348,28 +347,19 @@ impl<'a> VdpFramebuffer<'a> {
         } = self
         {
             let pcg_x = Self::scroll_coordinate(
-                Self::map_coordinate(x, pcg_screen_mode.width(), *width),
+                Self::map_coordinate(x, pcg_view.screen_mode.width(), *width),
                 *pcg_scroll_x,
-                pcg_screen_mode.width(),
+                pcg_view.screen_mode.width(),
             );
             let pcg_y = Self::scroll_coordinate(
-                Self::map_coordinate(y, pcg_screen_mode.height(), *height),
+                Self::map_coordinate(y, pcg_view.screen_mode.height(), *height),
                 *pcg_scroll_y,
-                pcg_screen_mode.height(),
+                pcg_view.screen_mode.height(),
             );
             let rgb = pcg.get_pixel(
                 pcg_x,
                 pcg_y,
-                *pcg_screen_mode,
-                *pcg_font_bank,
-                *pcg_swap_fg_bg,
-                *pcg_cursor_pos_x,
-                *pcg_cursor_pos_y,
-                *pcg_cursor_enable,
-                *pcg_cursor_lines,
-                *pcg_cursor_blink_period,
-                *pcg_cursor_blink_tick,
-                *pcg_wide_font_base,
+                pcg_view,
             );
             sources.0[PixelSources::OVERLAY] = (*pcg_output_gp, [rgb.0, rgb.1, rgb.2, 255]);
         }
@@ -460,6 +450,8 @@ impl Vdp {
             return VdpFramebuffer::Blank;
         }
 
+        let (display_base, display_bytes) = self.vpu.borrow().display_range();
+        vram_sync::before_read_cell(&self.vram, display_base, display_bytes);
         let sgc_pixels = if self.sgc.enabled() {
             self.sgc.render_frame()
         } else {
@@ -475,6 +467,18 @@ impl Vdp {
             } else {
                 (VDP_FRAMEBUFFER_WIDTH, VDP_FRAMEBUFFER_HEIGHT)
             };
+        let pcg_view = PcgView {
+            screen_mode: self.regs.pcg_screen_mode,
+            font_bank: self.regs.pcg_font_bank,
+            swap_fg_bg: self.regs.pcg_swap_fg_bg,
+            cursor_pos_x: self.regs.pcg_cursor_pos_x,
+            cursor_pos_y: self.regs.pcg_cursor_pos_y,
+            cursor_enable: self.regs.pcg_cursor_enable,
+            cursor_lines: self.regs.pcg_cursor_lines,
+            cursor_blink_period: self.regs.pcg_cursor_blink_period,
+            cursor_blink_tick: self.state.pcg_cursor_blink_tick,
+            wide_font_base: self.regs.pcg_wide_font_base,
+        };
         match self.regs.display_mode {
             DisplayMode::Graphics => VdpFramebuffer::Graphics {
                 vram: self.vram.as_ref(),
@@ -493,36 +497,18 @@ impl Vdp {
                 vpu_height,
                 pcg: &self.pcg,
                 pcg_overlay_enable: self.regs.pcg_overlay_enable,
-                pcg_screen_mode: self.regs.pcg_screen_mode,
-                pcg_font_bank: self.regs.pcg_font_bank,
-                pcg_swap_fg_bg: self.regs.pcg_swap_fg_bg,
-                pcg_cursor_pos_x: self.regs.pcg_cursor_pos_x,
-                pcg_cursor_pos_y: self.regs.pcg_cursor_pos_y,
-                pcg_cursor_enable: self.regs.pcg_cursor_enable,
-                pcg_cursor_lines: self.regs.pcg_cursor_lines,
-                pcg_cursor_blink_period: self.regs.pcg_cursor_blink_period,
-                pcg_cursor_blink_tick: self.state.pcg_cursor_blink_tick,
+                pcg_view,
                 pcg_scroll_x: self.regs.pcg_scroll_x,
                 pcg_scroll_y: self.regs.pcg_scroll_y,
-                pcg_wide_font_base: self.regs.pcg_wide_font_base,
                 pcg_output_gp: self.regs.pcg_output_gp,
                 composed_pixels: OnceLock::new(),
             },
             DisplayMode::PCG => VdpFramebuffer::Pcg {
                 vram: self.vram.as_ref(),
                 renderer: &self.pcg,
-                screen_mode: self.regs.pcg_screen_mode,
-                font_bank: self.regs.pcg_font_bank,
-                swap_fg_bg: self.regs.pcg_swap_fg_bg,
-                cursor_pos_x: self.regs.pcg_cursor_pos_x,
-                cursor_pos_y: self.regs.pcg_cursor_pos_y,
-                cursor_enable: self.regs.pcg_cursor_enable,
-                cursor_lines: self.regs.pcg_cursor_lines,
-                cursor_blink_period: self.regs.pcg_cursor_blink_period,
-                cursor_blink_tick: self.state.pcg_cursor_blink_tick,
+                view: pcg_view,
                 scroll_x: self.regs.pcg_scroll_x,
                 scroll_y: self.regs.pcg_scroll_y,
-                wide_font_base: self.regs.pcg_wide_font_base,
                 border_color: self.regs.border_color,
                 vpu: self.vpu.as_ref(),
                 sgc_pixels,
@@ -790,7 +776,11 @@ impl Device for VdpDevice {
 
     fn debug_read(&mut self, addr: u32) -> Option<u8> {
         match self.port {
-            VdpPort::Vram => self.vdp.borrow().vram.borrow().get(addr as usize).copied(),
+            VdpPort::Vram => {
+                let vdp = self.vdp.borrow();
+                vram_sync::before_read_cell(&vdp.vram, addr as usize, 1);
+                vdp.vram.borrow().get(addr as usize).copied()
+            }
             VdpPort::Regs => {
                 let vdp = self.vdp.borrow();
                 Some(if addr < 0x0100 {
@@ -808,7 +798,11 @@ impl Device for VdpDevice {
 
     fn read(&mut self, addr: u32) -> u8 {
         match self.port {
-            VdpPort::Vram => self.vdp.borrow().vram.borrow()[addr as usize],
+            VdpPort::Vram => {
+                let vdp = self.vdp.borrow();
+                vram_sync::before_read_cell(&vdp.vram, addr as usize, 1);
+                vdp.vram.borrow()[addr as usize]
+            }
             VdpPort::Sgc => self.vdp.borrow().read_sgc_register(addr),
             VdpPort::Regs => {
                 let vdp = self.vdp.borrow();
@@ -830,8 +824,9 @@ impl Device for VdpDevice {
             });
         }
         let vdp = self.vdp.borrow();
-        let vram = vdp.vram.borrow();
         let start = addr as usize;
+        vram_sync::before_read_cell(&vdp.vram, start, usize::from(width));
+        let vram = vdp.vram.borrow();
         vram[start..start + usize::from(width)]
             .iter()
             .fold(0, |value, &byte| (value << 8) | u32::from(byte))
@@ -850,13 +845,19 @@ impl Device for VdpDevice {
         let vdp = self.vdp.borrow_mut();
         let mut vram = vdp.vram.borrow_mut();
         let start = addr as usize;
+        vram_sync::before_write(&mut vram, start, usize::from(width));
         let bytes = value.to_be_bytes();
         vram[start..start + usize::from(width)].copy_from_slice(&bytes[4 - usize::from(width)..]);
     }
 
     fn write(&mut self, addr: u32, value: u8) {
         match self.port {
-            VdpPort::Vram => self.vdp.borrow_mut().vram.borrow_mut()[addr as usize] = value,
+            VdpPort::Vram => {
+                let vdp = self.vdp.borrow_mut();
+                let mut vram = vdp.vram.borrow_mut();
+                vram_sync::before_write(&mut vram, addr as usize, 1);
+                vram[addr as usize] = value;
+            }
             VdpPort::Sgc => self.vdp.borrow_mut().write_sgc_register(addr, value),
             VdpPort::Regs => {
                 let mut vdp = self.vdp.borrow_mut();
@@ -877,6 +878,49 @@ impl Device for VdpDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::devices::vdp::pcg::PcgScreenMode;
+
+    /// Drawing the text plane by rows gives what sampling each pixel gives.
+    #[test]
+    fn text_rows_match_pixel_sampling() {
+        let mut vdp = Vdp::new();
+        {
+            let mut state = 1u32;
+            for byte in &mut vdp.vram.borrow_mut()[..0x40000] {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *byte = (state >> 24) as u8;
+            }
+        }
+        vdp.regs.display_enable = true;
+        vdp.regs.display_mode = DisplayMode::PCG;
+        vdp.regs.pcg_cursor_enable = true;
+        vdp.regs.pcg_cursor_pos_x = 3;
+        vdp.regs.pcg_cursor_pos_y = 2;
+        vdp.regs.pcg_scroll_x = 325;
+        vdp.regs.pcg_scroll_y = 499;
+        vdp.regs.pcg_wide_font_base = 0x3000;
+        for mode in [
+            PcgScreenMode::Columns40,
+            PcgScreenMode::Columns80,
+            PcgScreenMode::Unifont16x16,
+            PcgScreenMode::Font8x16,
+        ] {
+            for swap in [false, true] {
+                vdp.regs.pcg_screen_mode = mode;
+                vdp.regs.pcg_swap_fg_bg = swap;
+                let vpu = vdp.vpu.borrow();
+                let frame = vdp.framebuffer();
+                let rows = frame.text_only(&vpu).expect("only the text plane is visible");
+                let (width, height) = frame.dimensions();
+                assert_eq!(rows.len(), width * height);
+                for (at, &[r, g, b]) in rows.iter().enumerate() {
+                    let sampled = frame.sample_pixel(at % width, at / width, &vpu);
+                    assert_eq!((r, g, b), sampled, "{mode:?} at {at}");
+                }
+            }
+        }
+    }
+
 
     #[test]
     fn framebuffer_dimensions_match_active_area() {
